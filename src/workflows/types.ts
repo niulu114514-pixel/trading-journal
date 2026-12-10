@@ -3,7 +3,8 @@ export type MaintenanceAction =
   | 'verify_backup'
   | 'restore_backup'
   | 'delete_folder'
-  | 'reconcile_images';
+  | 'reconcile_images'
+  | 'gc_backup_objects';
 
 export type BackupWorkflowParams = {
   action?: MaintenanceAction;

@@ -1,0 +1,7 @@
+node_modules
+dist
+.wrangler
+pnpm-lock.yaml
+schema.sql
+migrations
+*.log

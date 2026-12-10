@@ -31,6 +31,7 @@ beforeEach(async () => {
     env.DB.prepare('DELETE FROM trading_rules'),
     env.DB.prepare('DELETE FROM sessions'),
     env.DB.prepare('DELETE FROM login_attempts'),
+    env.DB.prepare('DELETE FROM mcp_tokens'),
     env.DB.prepare('DELETE FROM users')
   ]);
 });
@@ -151,6 +152,32 @@ describe('modular route registration', () => {
     expect(removed.status).toBe(200);
     const after = await SELF.fetch('https://example.com/api/trades?month=2026-10', { headers: { Cookie: cookie } });
     expect((await after.json<{ trades: Array<{ daily_chart_image: null }> }>()).trades.every(trade => trade.daily_chart_image === null)).toBe(true);
+  });
+
+  it('rejects admin MCP tokens and blocks write tools for read-only tokens', async () => {
+    const cookie = await setupOwner();
+    const headers = { 'Content-Type': 'application/json', Cookie: cookie };
+
+    const admin = await SELF.fetch('https://example.com/api/mcp/tokens', {
+      method: 'POST', headers,
+      body: JSON.stringify({ name: 'admin', permissions: 'admin' })
+    });
+    expect(admin.status).toBe(400);
+
+    const created = await SELF.fetch('https://example.com/api/mcp/tokens', {
+      method: 'POST', headers,
+      body: JSON.stringify({ name: 'reader', permissions: 'read' })
+    });
+    expect(created.status).toBe(201);
+    const token = await created.json<{ token: string }>();
+
+    const forbidden = await SELF.fetch('https://example.com/api/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token.token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'add_rule', params: { title: '测试', content: '测试内容' } })
+    });
+    expect(forbidden.status).toBe(403);
+    expect(await forbidden.json<{ error: { code: number } }>()).toMatchObject({ error: { code: -32002 } });
   });
 
   it('exposes only the compact core MCP tool set', () => {

@@ -51,6 +51,17 @@ function isCalendarDate(value: string): boolean {
 }
 
 export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteDependencies): void {
+  app.get('/api/daily-charts/missing-dates', async context => {
+    const dates = await context.env.DB.prepare(
+      `SELECT DISTINCT substr(t.entry_time,1,10) AS date
+       FROM trades t
+       WHERE t.entry_time IS NOT NULL AND t.entry_time != ''
+         AND NOT EXISTS (SELECT 1 FROM daily_chart_images d WHERE d.trade_date=substr(t.entry_time,1,10))
+       ORDER BY date DESC LIMIT 90`
+    ).all<{ date: string }>();
+    return context.json({ dates: dates.results.map(row => row.date) });
+  });
+
   app.get('/api/daily-charts/:date', async context => {
     const tradeDate = context.req.param('date');
     if (!isCalendarDate(tradeDate)) return context.json({ error: '日期必须使用有效的 YYYY-MM-DD 格式' }, 400);

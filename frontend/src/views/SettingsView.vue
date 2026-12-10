@@ -282,6 +282,20 @@ async function createBackup() {
     backupBusy.value = false;
   }
 }
+async function cleanBackupStorage() {
+  backupBusy.value = true;
+  try {
+    const result = await api.post<any>('/backups/gc', {});
+    message.info('备份对象清理已进入后台，可安全离开页面');
+    if (result.job_id)
+      monitorMaintenance(result.job_id, (job) => {
+        const summary = job.result || {};
+        message.success(`清理完成：扫描 ${summary.scanned || 0} 个对象，删除 ${summary.deleted || 0} 个未引用对象`);
+      });
+  } finally {
+    backupBusy.value = false;
+  }
+}
 async function verifyBackup(item: BackupEntry) {
   backupBusy.value = true;
   try {
@@ -394,7 +408,7 @@ onBeforeUnmount(() => {
             ><div class="panel-head">
               <h3>{{ categories[active] }}</h3>
               <span class="subtle"
-                >双击任意选项可修改；开关可快速启用或停用</span
+                >点击「编辑」可修改；开关可快速启用或停用</span
               >
             </div>
             <div class="settings-items">
@@ -530,6 +544,10 @@ onBeforeUnmount(() => {
                 :loading="backupBusy"
                 @click="createBackup"
                 >立即完整备份</n-button
+              ><n-button
+                :loading="backupBusy"
+                @click="cleanBackupStorage"
+                >清理未引用对象</n-button
               >
             </div>
             <n-alert type="info" :bordered="false"

@@ -422,7 +422,8 @@ app.get('/i/:publicId', async (c) => {
     }
     const headers = new Headers();
     object.writeHttpMetadata(headers);
-    headers.set('Cache-Control', 'public, max-age=86400');
+    // public_id 对应内容不会变化，但删除图片后链接需要尽快失效，因此设置 7 天缓存 + 后台再验证。
+    headers.set('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
     const baseName = image.display_name || image.filename || 'image';
     const originalExt = String(image.filename || '').match(/\.[a-z0-9]+$/i)?.[0];
     const mimeExt = image.mime_type === 'image/jpeg' ? '.jpg' : `.${String(image.mime_type || 'image/png').split('/')[1] || 'png'}`;
@@ -875,6 +876,47 @@ async function verifyBackupWithSteps(env:Bindings,step:WorkflowStep,backupId:str
   return {valid:true,table_count:manifest.table_count,row_count:manifest.row_count,object_count:manifest.object_count};
 }
 
+const BACKUP_OBJECT_PREFIX = `${BACKUP_PREFIX}objects/`;
+// 备份任务可能正在写入共享对象池；只回收至少 2 小时未更新的对象，避免误删进行中的备份。
+const BACKUP_OBJECT_GC_MIN_AGE_MS = 2 * 60 * 60 * 1000;
+
+async function collectReferencedBackupObjectKeys(env:Bindings):Promise<Set<string>>{
+  const referenced=new Set<string>();
+  const backups=await env.DB.prepare("SELECT manifest_key FROM backups WHERE status='completed'").all<{manifest_key:string}>();
+  for(const row of backups.results){
+    const object=await env.BUCKET.get(row.manifest_key);
+    if(!object)continue;
+    const manifest=await object.json<BackupManifest>();
+    if(isChunkedBackup(manifest)){
+      for(const chunk of manifest.object_chunks){
+        const page=await env.BUCKET.get(chunk.key);
+        if(!page)continue;
+        const items=await page.json<BackupObject[]>();
+        for(const item of items)referenced.add(item.backup_key);
+      }
+    }else for(const item of manifest.objects)referenced.add(item.backup_key);
+  }
+  return referenced;
+}
+
+export async function runBackupObjectGc(env:Bindings,minAgeMs=BACKUP_OBJECT_GC_MIN_AGE_MS):Promise<{scanned:number;deleted:number;referenced:number;skipped_recent:number}>{
+  const referenced=await collectReferencedBackupObjectKeys(env);
+  const cutoff=Date.now()-minAgeMs;
+  let cursor:string|undefined,scanned=0,deleted=0,skippedRecent=0;
+  do{
+    const listed=await env.BUCKET.list({prefix:BACKUP_OBJECT_PREFIX,cursor,limit:200});
+    for(const object of listed.objects){
+      scanned++;
+      if(object.uploaded.getTime()>cutoff){skippedRecent++;continue;}
+      if(referenced.has(object.key))continue;
+      await env.BUCKET.delete(object.key);
+      deleted++;
+    }
+    cursor=listed.truncated?listed.cursor:undefined;
+  }while(cursor);
+  return {scanned,deleted,referenced:referenced.size,skipped_recent:skippedRecent};
+}
+
 async function pruneBackups(env:Bindings,keep:number){
   const rows=await env.DB.prepare("SELECT id FROM backups WHERE status='completed' ORDER BY created_at DESC").all<{id:string}>();
   const stale=rows.results.slice(Math.max(1,Math.min(30,keep)));
@@ -978,6 +1020,19 @@ export class BackupWorkflow extends WorkflowEntrypoint<Bindings,BackupWorkflowPa
       if(!params.jobId)throw new Error('图片对账任务参数无效');
       try{return await runReconcileImagesWorkflow(this.env,step,params.jobId);}
       catch(error){await updateMaintenanceJob(this.env,params.jobId,'failed',{error:String(error instanceof Error?error.message:error).slice(0,500)});throw error;}
+    }
+    if(action==='gc_backup_objects'){
+      // 定时触发没有 jobId；手动触发才有，用于前端轮询任务状态。
+      const jobId=params.jobId;
+      if(jobId)await step.do('登记备份对象清理任务',()=>updateMaintenanceJob(this.env,jobId!,'running',{progress:0,total:1}));
+      try{
+        const result=await step.do('清理未引用备份对象',{retries:{limit:2,delay:'10 seconds',backoff:'exponential'},timeout:'20 minutes'},()=>runBackupObjectGc(this.env));
+        if(jobId)await step.do('完成备份对象清理',()=>updateMaintenanceJob(this.env,jobId!,'completed',{progress:1,total:1,result}));
+        return result;
+      }catch(error){
+        if(jobId)await updateMaintenanceJob(this.env,jobId,'failed',{error:String(error instanceof Error?error.message:error).slice(0,500)});
+        throw error;
+      }
     }
     if(action==='verify_backup'){
       if(!params.jobId||!params.backupId)throw new Error('备份校验任务参数无效');
@@ -1202,6 +1257,17 @@ app.post('/api/backups/:id/restore', async (c) => {
   }catch(error){
     await updateMaintenanceJob(c.env,jobId,'failed',{error:error instanceof Error?error.message:String(error)});
     return c.json({error:'无法启动备份恢复任务'},500);
+  }
+});
+
+app.post('/api/backups/gc', async (c) => {
+  const jobId=await createMaintenanceJob(c.env,'gc_backup_objects','备份对象清理');
+  try{
+    await c.env.BACKUP_WORKFLOW.create({id:jobId,params:{action:'gc_backup_objects',jobId},retention:{successRetention:'7 days',errorRetention:'30 days'},locationHint:'apac'});
+    return c.json({success:true,status:'queued',job_id:jobId},202);
+  }catch(error){
+    await updateMaintenanceJob(c.env,jobId,'failed',{error:error instanceof Error?error.message:String(error)});
+    return c.json({error:'无法启动备份对象清理任务'},500);
   }
 });
 
@@ -1972,6 +2038,8 @@ export default {
   },
   async scheduled(controller:ScheduledController,env:Bindings,ctx:ExecutionContext){
     const id=`scheduled-${controller.scheduledTime}`;
+    // 单个 cron 同时完成备份与未引用对象回收，避免占用额外的 cron 触发器额度。
     ctx.waitUntil(env.BACKUP_WORKFLOW.create({id,params:{backupId:id,scheduled:true,retention:7},retention:{successRetention:'14 days',errorRetention:'30 days'},locationHint:'apac'}));
+    ctx.waitUntil(env.BACKUP_WORKFLOW.create({id:`gc-${id}`,params:{action:'gc_backup_objects'},retention:{successRetention:'7 days',errorRetention:'30 days'},locationHint:'apac'}));
   }
 };

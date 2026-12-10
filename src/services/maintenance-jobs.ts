@@ -4,7 +4,8 @@ export type MaintenanceJobKind =
   | 'verify_backup'
   | 'restore_backup'
   | 'delete_folder'
-  | 'reconcile_images';
+  | 'reconcile_images'
+  | 'gc_backup_objects';
 
 export async function createMaintenanceJob(
   env: Bindings,

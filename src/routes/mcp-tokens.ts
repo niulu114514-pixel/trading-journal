@@ -15,7 +15,7 @@ type McpTokenRow = {
 
 const createTokenSchema = z.object({
   name: z.string().trim().min(1).max(80),
-  permissions: z.enum(['read', 'write', 'admin']).default('read')
+  permissions: z.enum(['read', 'write']).default('read')
 });
 
 export function registerMcpTokenRoutes(app: Hono<AppEnv>): void {
