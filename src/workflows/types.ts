@@ -2,6 +2,7 @@ export type MaintenanceAction =
   | 'backup'
   | 'verify_backup'
   | 'restore_backup'
+  | 'export_backup'
   | 'delete_folder'
   | 'reconcile_images'
   | 'gc_backup_objects';

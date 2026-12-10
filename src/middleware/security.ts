@@ -28,6 +28,8 @@ export function registerSecurityMiddleware(app: Hono<AppEnv>): void {
     context.header('X-Frame-Options', 'DENY');
     context.header('Referrer-Policy', 'no-referrer');
     context.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    // 私人系统：明确拒绝搜索引擎收录（HTML 里也有同名的 meta robots）。
+    context.header('X-Robots-Tag', 'noindex, nofollow, noarchive');
     if (new URL(context.req.url).protocol === 'https:') {
       context.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }

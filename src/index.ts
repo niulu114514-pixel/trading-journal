@@ -1,13 +1,13 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
 import type { AppEnv, Bindings } from './app-types';
-import type { MindmapSnapshot } from './domain/mindmap';
-import { generateToken, sha256Text } from './lib/crypto';
+import { generateToken, sha256Bytes, sha256Text } from './lib/crypto';
 import { d1SessionConstraint, sessionBackedDatabase } from './lib/d1-session';
-import { monthBounds, statsPeriodSql } from './lib/stats';
-import { normalizeTradeTimeframes } from './lib/trades';
+import { effectiveRiskRewardSql, finalizeTradeSummary, isValidDateKey, journalDateKey, monthBounds, statsPeriodBounds, statsPeriodSql, tradeSummarySql } from './lib/stats';
+import { deriveTradeResult } from './lib/trades';
 import { MCP_TOOLS, MCP_WRITE_METHODS } from './mcp/catalog';
+import { tradeFieldsSchema } from './routes/trades';
 import { authenticateMcpRequest } from './mcp/auth';
 import {
   jsonRpcError,
@@ -18,7 +18,8 @@ import {
   MCP_SERVER_INFO,
   MCP_SUPPORTED_VERSIONS,
   type JsonRpcRequest,
-  type JsonRpcResponse
+  type JsonRpcResponse,
+  type McpPermission
 } from './mcp/protocol';
 import { registerSecurityMiddleware } from './middleware/security';
 import { registerAuthRoutes } from './routes/auth';
@@ -29,8 +30,9 @@ import { registerTradeRoutes } from './routes/trades';
 import { registerMcpTokenRoutes } from './routes/mcp-tokens';
 import { registerSystemRoutes } from './routes/systems';
 import { registerShareRoutes } from './routes/shares';
-import { ensureSensitiveConfigEncrypted, encryptConfigValue, getAllConfig } from './services/config';
+import { ensureSensitiveConfigEncrypted, getAllConfig } from './services/config';
 import { createMaintenanceJob, updateMaintenanceJob } from './services/maintenance-jobs';
+import { exportDownloadResponse, isValidExportJobId, pruneExpiredExports, readExportMeta, readExportStatus, runBackupExport } from './services/backup-export';
 import {
   parseMindmapBatchNodes,
   type MindmapBatchNode
@@ -38,13 +40,20 @@ import {
 import {
   calculateMindmapQuality,
   captureTradeStrategySnapshot,
-  cloneMindmap,
-  isAvailableSystemNodeType,
-  loadMindmapSnapshot,
-  replaceMindmapFromSnapshot,
-  resolveActiveMindmapCategory,
-  saveMindmapVersion
+  resolveActiveMindmapCategory
 } from './services/mindmaps';
+import {
+  BACKUP_DELETE_ORDER,
+  BACKUP_PREFIX,
+  BACKUP_TABLES,
+  isChunkedBackup,
+  type BackupManifest,
+  type BackupObject,
+  type BackupObjectChunk,
+  type BackupTable,
+  type BackupTableChunk,
+  type ChunkedBackupManifest
+} from './lib/backup-format';
 import type { BackupWorkflowParams } from './workflows/types';
 
 export { hashSessionToken } from './routes/auth';
@@ -748,36 +757,14 @@ app.delete('/api/image/*', async (c) => {
   }
 });
 
-const BACKUP_PREFIX = '__backups/';
-const BACKUP_TABLES = [
-  'users','app_config','settings','trading_rules','trading_systems','trading_system_nodes','mindmap_versions',
-  'trades','trade_strategy_snapshots','trade_rule_checks','monthly_stats','image_folders','images','daily_chart_images','share_links','mcp_tokens'
-] as const;
-const BACKUP_DELETE_ORDER = [...BACKUP_TABLES].reverse();
-type BackupTable = typeof BACKUP_TABLES[number];
-type BackupObject = { key:string; backup_key:string; size:number; etag:string; uploaded:string };
-type LegacyBackupManifest = {
-  format:'trading-journal-full-backup';
-  version:1|2|3;
-  id:string;
-  label:string;
-  created_at:string;
-  tables:Record<BackupTable,Record<string,unknown>[]>;
-  objects:BackupObject[];
-};
-type BackupTableChunk={table:BackupTable;key:string;row_count:number;byte_size:number};
-type BackupObjectChunk={key:string;object_count:number;total_size:number;reused_object_count:number};
-type ChunkedBackupManifest={
-  format:'trading-journal-full-backup';version:4;id:string;label:string;created_at:string;
-  table_chunks:BackupTableChunk[];object_chunks:BackupObjectChunk[];
-  table_count:number;row_count:number;object_count:number;reused_object_count:number;total_size:number;
-};
-type BackupManifest=LegacyBackupManifest|ChunkedBackupManifest;
 
-function isChunkedBackup(manifest:BackupManifest):manifest is ChunkedBackupManifest{return manifest.version===4;}
+// 备份默认标签里的日期：按北京时间取（cron 在北京时间 02:00 运行，按 UTC 取会标成前一天），格式与历史标签一致。
+function backupLabelDate(date:Date=new Date()):string{
+  return journalDateKey(date).replace(/-/g,'/');
+}
 
 async function runChunkedBackup(env:Bindings,step:WorkflowStep,id:string,labelValue:string,stepPrefix:string){
-  const label=labelValue.trim().slice(0,80)||`完整备份 ${new Date().toLocaleDateString('zh-CN')}`;
+  const label=labelValue.trim().slice(0,80)||`完整备份 ${backupLabelDate()}`;
   const tableChunks:BackupTableChunk[]=[],objectChunks:BackupObjectChunk[]=[];
   let rowCount=0,databaseBytes=0;
   await step.do(`${stepPrefix}-加密敏感配置`,{retries:{limit:3,delay:'2 seconds'},timeout:'2 minutes'},()=>ensureSensitiveConfigEncrypted(env));
@@ -822,12 +809,61 @@ async function runChunkedBackup(env:Bindings,step:WorkflowStep,id:string,labelVa
     cursor=chunk.cursor;page++;
   }while(cursor);
 
-  const manifest:ChunkedBackupManifest={format:'trading-journal-full-backup',version:4,id,label,created_at:new Date().toISOString(),table_chunks:tableChunks,object_chunks:objectChunks,table_count:BACKUP_TABLES.length,row_count:rowCount,object_count:objectCount,reused_object_count:reusedObjectCount,total_size:totalSize};
+  // Telegram 图床的图片不在 R2 里：逐张下载后写入共享对象池。
+  // 否则「完整备份」只有数据库记录，没有图片本体。单张失败只记警告，不让整份备份失败。
+  const telegram=await backupTelegramImages(env,step,id,stepPrefix);
+  objectChunks.push(...telegram.chunks);
+  objectCount+=telegram.object_count;totalSize+=telegram.total_size;reusedObjectCount+=telegram.reused_object_count;
+  const warnings=telegram.warnings;
+
+  // 总大小 = 数据库快照 + 全部文件；只统计文件时，图片全在 Telegram 的账号会显示 0 B。
+  const totalSizeWithDatabase=totalSize+databaseBytes;
+  const warningText=warnings.length?`有 ${warnings.length} 个文件未能备份：${warnings.slice(0,2).join('；')}`.slice(0,500):null;
+  const manifest:ChunkedBackupManifest={format:'trading-journal-full-backup',version:4,id,label,created_at:new Date().toISOString(),table_chunks:tableChunks,object_chunks:objectChunks,table_count:BACKUP_TABLES.length,row_count:rowCount,object_count:objectCount,reused_object_count:reusedObjectCount,total_size:totalSizeWithDatabase,warnings};
   await step.do(`${stepPrefix}-写入清单`,{retries:{limit:3,delay:'2 seconds'},timeout:'2 minutes'},async()=>{
     await env.BUCKET.put(`${BACKUP_PREFIX}${id}/manifest.json`,JSON.stringify(manifest),{httpMetadata:{contentType:'application/json; charset=utf-8'}});
-    await env.DB.prepare(`UPDATE backups SET status='completed',table_count=?,row_count=?,object_count=?,reused_object_count=?,total_size=?,error=NULL,completed_at=datetime('now') WHERE id=?`).bind(BACKUP_TABLES.length,rowCount,objectCount,reusedObjectCount,totalSize,id).run();
+    await env.DB.prepare(`UPDATE backups SET status='completed',table_count=?,row_count=?,object_count=?,reused_object_count=?,total_size=?,error=?,completed_at=datetime('now') WHERE id=?`).bind(BACKUP_TABLES.length,rowCount,objectCount,reusedObjectCount,totalSizeWithDatabase,warningText,id).run();
   });
-  return {id,label,table_count:BACKUP_TABLES.length,row_count:rowCount,object_count:objectCount,reused_object_count:reusedObjectCount,total_size:totalSize};
+  return {id,label,table_count:BACKUP_TABLES.length,row_count:rowCount,object_count:objectCount,reused_object_count:reusedObjectCount,total_size:totalSizeWithDatabase,warnings};
+}
+
+type TelegramBackupResult={chunks:BackupObjectChunk[];object_count:number;total_size:number;reused_object_count:number;warnings:string[]};
+// 每步只处理 10 张图，避免单步内存占用过高（单张最大 10MB）。
+const TELEGRAM_BACKUP_PAGE_SIZE=10;
+// download 仅用于测试替换 Telegram 下载实现，线上保持 serveTelegramImage。
+export async function backupTelegramImages(env:Bindings,step:WorkflowStep,id:string,stepPrefix:string,download:typeof serveTelegramImage=serveTelegramImage):Promise<TelegramBackupResult>{
+  const chunks:BackupObjectChunk[]=[],warnings:string[]=[];
+  let lastId=0,page=0,objectCount=0,totalSize=0,reusedObjectCount=0;
+  while(true){
+    const chunk=await step.do(`${stepPrefix}-Telegram图片-${page}`,{retries:{limit:3,delay:'5 seconds',backoff:'exponential'},timeout:'10 minutes'},async()=>{
+      const rows=await env.DB.prepare("SELECT id,key,mime_type,filename FROM images WHERE storage='tg' AND key IS NOT NULL AND key<>'' AND id>? ORDER BY id LIMIT ?").bind(lastId,TELEGRAM_BACKUP_PAGE_SIZE).all<{id:number;key:string;mime_type:string|null;filename:string|null}>();
+      if(!rows.results.length)return {last_id:lastId,page_key:'',object_count:0,total_size:0,reused_object_count:0,failed:0,warnings:[] as string[]};
+      const metadata:BackupObject[]=[],issues:string[]=[];let reused=0,size=0,failed=0;
+      for(const image of rows.results){
+        try{
+          const response=await download(env,image.key,'no-store');
+          if(!response.ok)throw new Error((await response.text()).slice(0,120)||`下载失败 (${response.status})`);
+          const bytes=await response.arrayBuffer();
+          const fingerprint=await sha256Bytes(bytes),backupKey=`${BACKUP_PREFIX}objects/${fingerprint}-${bytes.byteLength}`;
+          if(await env.BUCKET.head(backupKey))reused++;
+          else await env.BUCKET.put(backupKey,bytes,{httpMetadata:{contentType:image.mime_type||'image/jpeg'}});
+          const extension=String(image.filename||'').match(/\.[a-z0-9]{1,5}$/i)?.[0]||'.jpg';
+          metadata.push({key:`charts/telegram/${image.id}${extension}`,backup_key:backupKey,size:bytes.byteLength,etag:fingerprint,uploaded:new Date().toISOString(),image_id:image.id,storage:'tg'});
+          size+=bytes.byteLength;
+        }catch(error){
+          failed++;issues.push(`${image.filename||`图片 ${image.id}`}：${error instanceof Error?error.message:String(error)}`);
+        }
+      }
+      const key=`${BACKUP_PREFIX}${id}/object-pages/tg-${page}.json`;
+      if(metadata.length)await env.BUCKET.put(key,JSON.stringify(metadata),{httpMetadata:{contentType:'application/json; charset=utf-8'}});
+      return {last_id:rows.results[rows.results.length-1].id,page_key:metadata.length?key:'',object_count:metadata.length,total_size:size,reused_object_count:reused,failed,warnings:issues};
+    });
+    if(chunk.object_count){chunks.push({key:chunk.page_key,object_count:chunk.object_count,total_size:chunk.total_size,reused_object_count:chunk.reused_object_count});objectCount+=chunk.object_count;totalSize+=chunk.total_size;reusedObjectCount+=chunk.reused_object_count;}
+    warnings.push(...chunk.warnings);lastId=chunk.last_id;
+    if(!chunk.object_count&&!chunk.failed)break;
+    page++;
+  }
+  return {chunks,object_count:objectCount,total_size:totalSize,reused_object_count:reusedObjectCount,warnings};
 }
 
 async function verifyFullBackup(env:Bindings,backupId:string){
@@ -899,7 +935,7 @@ async function collectReferencedBackupObjectKeys(env:Bindings):Promise<Set<strin
   return referenced;
 }
 
-export async function runBackupObjectGc(env:Bindings,minAgeMs=BACKUP_OBJECT_GC_MIN_AGE_MS):Promise<{scanned:number;deleted:number;referenced:number;skipped_recent:number}>{
+export async function runBackupObjectGc(env:Bindings,minAgeMs=BACKUP_OBJECT_GC_MIN_AGE_MS):Promise<{scanned:number;deleted:number;referenced:number;skipped_recent:number;expired_exports:number}>{
   const referenced=await collectReferencedBackupObjectKeys(env);
   const cutoff=Date.now()-minAgeMs;
   let cursor:string|undefined,scanned=0,deleted=0,skippedRecent=0;
@@ -914,7 +950,9 @@ export async function runBackupObjectGc(env:Bindings,minAgeMs=BACKUP_OBJECT_GC_M
     }
     cursor=listed.truncated?listed.cursor:undefined;
   }while(cursor);
-  return {scanned,deleted,referenced:referenced.size,skipped_recent:skippedRecent};
+  // 导出到本地的 ZIP 是临时文件，到期后一并回收；失败不影响对象清理的结果。
+  const expiredExports=await pruneExpiredExports(env).catch(()=>0);
+  return {scanned,deleted,referenced:referenced.size,skipped_recent:skippedRecent,expired_exports:expiredExports};
 }
 
 async function pruneBackups(env:Bindings,keep:number){
@@ -1034,6 +1072,11 @@ export class BackupWorkflow extends WorkflowEntrypoint<Bindings,BackupWorkflowPa
         throw error;
       }
     }
+    if(action==='export_backup'){
+      if(!params.jobId||!params.backupId)throw new Error('导出任务参数无效');
+      // 导出失败不抛出：runBackupExport 会写 failed.json 并返回 ok:false，供前端读取原因。
+      return runBackupExport(this.env,step,params.backupId,params.jobId);
+    }
     if(action==='verify_backup'){
       if(!params.jobId||!params.backupId)throw new Error('备份校验任务参数无效');
       try{
@@ -1075,7 +1118,8 @@ export class BackupWorkflow extends WorkflowEntrypoint<Bindings,BackupWorkflowPa
         throw error;
       }
     }
-    const label=(params.label||`${event.schedule?'自动定时备份':'完整备份'} ${new Date(event.timestamp).toLocaleDateString('zh-CN')}`).slice(0,80);
+    // cron 处理器是手动创建实例的，event.schedule 恒为空；是否定时任务要看 params.scheduled。
+    const label=(params.label||`${params.scheduled?'自动定时备份':'完整备份'} ${backupLabelDate(new Date(event.timestamp))}`).slice(0,80);
     try{
       await step.do('登记备份任务',{retries:{limit:3,delay:'2 seconds'},timeout:'1 minute'},async()=>{
         await this.env.DB.prepare('INSERT OR IGNORE INTO backups(id,label,status,manifest_key,workflow_instance_id,backup_mode) VALUES(?,?,?,?,?,?)').bind(id,label,'running',`${BACKUP_PREFIX}${id}/manifest.json`,event.instanceId,'incremental').run();
@@ -1130,7 +1174,7 @@ async function restoreBackupTables(db: D1Database, tables: Record<BackupTable,Re
   }
 }
 
-async function restoreChunkedBackupWithSteps(env:Bindings,step:WorkflowStep,manifest:ChunkedBackupManifest,safetyId:string){
+export async function restoreChunkedBackupWithSteps(env:Bindings,step:WorkflowStep,manifest:ChunkedBackupManifest,safetyId:string){
   await step.do('恢复-清空当前数据库',{retries:{limit:3,delay:'3 seconds'},timeout:'5 minutes'},async()=>{
     await env.DB.batch([env.DB.prepare('DELETE FROM sessions'),env.DB.prepare('DELETE FROM login_attempts'),...BACKUP_DELETE_ORDER.map(table=>env.DB.prepare(`DELETE FROM ${table}`))]);
     return {cleared:true};
@@ -1175,6 +1219,9 @@ async function restoreChunkedBackupWithSteps(env:Bindings,step:WorkflowStep,mani
         const source=await env.BUCKET.get(item.backup_key);if(!source||!('body' in source))throw new Error(`备份文件缺失：${item.key}`);
         await env.BUCKET.put(item.key,source.body,{httpMetadata:source.httpMetadata,customMetadata:source.customMetadata});
       }
+      // Telegram 图床的图片恢复后统一存放在 R2，同步切换记录的存储方式，避免恢复后图片仍然只存在于 Telegram。
+      const switched=objects.filter(item=>item.storage==='tg'&&item.image_id);
+      if(switched.length)await env.DB.batch(switched.map(item=>env.DB.prepare("UPDATE images SET storage='r2',key=? WHERE id=?").bind(item.key,item.image_id!)));
       return {objects:objects.length};
     });
     restoredObjects+=result.objects;
@@ -1221,7 +1268,7 @@ app.post('/api/backups', async (c) => {
   const running = await c.env.DB.prepare("SELECT id FROM backups WHERE status='running' LIMIT 1").first();
   if (running) return c.json({ error:'已有备份任务正在运行' },409);
   const body = await c.req.json<any>().catch(() => ({}));
-  const id=crypto.randomUUID(),label=String(body?.label||'').trim().slice(0,80)||`完整备份 ${new Date().toLocaleDateString('zh-CN')}`,manifestKey=`${BACKUP_PREFIX}${id}/manifest.json`;
+  const id=crypto.randomUUID(),label=String(body?.label||'').trim().slice(0,80)||`完整备份 ${backupLabelDate()}`,manifestKey=`${BACKUP_PREFIX}${id}/manifest.json`;
   try {
     await c.env.DB.prepare('INSERT INTO backups(id,label,status,manifest_key,workflow_instance_id,backup_mode) VALUES(?,?,?,?,?,?)').bind(id,label,'running',manifestKey,id,'incremental').run();
     await c.env.BACKUP_WORKFLOW.create({id,params:{backupId:id,label,retention:Math.max(1,Math.min(30,Number(body?.retention)||7))},retention:{successRetention:'14 days',errorRetention:'30 days'},locationHint:'apac'});
@@ -1278,6 +1325,48 @@ app.delete('/api/backups/:id', async (c) => {
   await deleteR2Prefix(c.env.BUCKET,`${BACKUP_PREFIX}${id}/`);
   await c.env.DB.prepare('DELETE FROM backups WHERE id=?').bind(id).run();
   return c.json({ success:true });
+});
+
+// 导出备份到本地：Workflow 在后台把备份打包成 ZIP 写入 R2，前端轮询进度，完成后从 download 接口流式下载。
+app.post('/api/backups/:id/export', async (c) => {
+  const backupId=c.req.param('id');
+  const backup=await c.env.DB.prepare("SELECT id FROM backups WHERE id=? AND status='completed'").bind(backupId).first();
+  if(!backup)return c.json({ error:'备份不存在或尚未完成' },404);
+  const jobId=crypto.randomUUID();
+  try{
+    await c.env.BACKUP_WORKFLOW.create({id:jobId,params:{action:'export_backup',jobId,backupId},retention:{successRetention:'7 days',errorRetention:'30 days'},locationHint:'apac'});
+    return c.json({job_id:jobId,status:'queued'},202);
+  }catch(error){
+    return c.json({ error:`无法启动导出任务：${error instanceof Error?error.message:String(error)}` },500);
+  }
+});
+
+app.get('/api/backups/:id/export', async (c) => {
+  const backupId=c.req.param('id'),jobId=c.req.query('job');
+  if(!isValidExportJobId(jobId))return c.json({ error:'导出任务不存在' },404);
+  const status=await readExportStatus(c.env,backupId,jobId);
+  if(status)return c.json(status);
+  // 还没有产生任何导出文件：用 Workflow 实例状态区分「排队中」与「任务不存在」。
+  // 不存在的实例 ID：status() 会拒绝，这里统一按「任务不存在」处理。
+  const instance=await readExportInstanceStatus(c.env,jobId);
+  if(!instance)return c.json({ error:'导出任务不存在' },404);
+  if(instance.status==='queued')return c.json({ status:'queued' });
+  if(instance.status==='running')return c.json({ status:'running',progress:{done:0,total:0} });
+  if(instance.status==='complete'){
+    const output=(instance.output||{}) as {error?:string};
+    return c.json({ status:'failed',error:output.error||'导出任务异常结束，请重试' });
+  }
+  const reason='error' in instance&&typeof instance.error==='string'?instance.error:'导出任务被中断，请重试';
+  return c.json({ status:'failed',error:reason });
+});
+
+app.get('/api/backups/:id/export/download', async (c) => {
+  const backupId=c.req.param('id'),jobId=c.req.query('job');
+  if(!isValidExportJobId(jobId))return c.json({ error:'导出任务不存在' },404);
+  const meta=await readExportMeta(c.env,backupId,jobId);
+  if(!meta)return c.json({ error:'导出包不存在或已被清理，请重新导出' },404);
+  if(Date.now()>Date.parse(meta.expires_at))return c.json({ error:'导出包已过期，请重新导出' },410);
+  return exportDownloadResponse(c.env,jobId,meta);
 });
 
 // ===================== MCP JSON-RPC 端点 =====================
@@ -1361,6 +1450,7 @@ app.post('/api/mcp', async (c) => {
   if (!auth.authorized) {
     return c.json(auth.error, 401);
   }
+  const permissions: McpPermission = auth.permissions ?? 'read';
 
   // 写权限校验
   let body: JsonRpcRequest;
@@ -1429,26 +1519,20 @@ app.post('/api/mcp', async (c) => {
   if (method === 'tools/call') {
     const toolName = String(params?.name || '');
     const toolArgs = params?.arguments || {};
-    if (!toolName || !MCP_TOOLS.some(tool => tool.name === toolName)) {
+    const tool = MCP_TOOLS.find(item => item.name === toolName);
+    if (!toolName || !tool) {
       return c.json(jsonRpcError(-32602, `Invalid params: unknown tool "${toolName}"`, id), 400);
     }
-    // 内部转发：复用完整处理器（含权限校验与 base64 附图逻辑）
-    const innerReq = new Request(new URL('/api/mcp', c.req.url), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': c.req.header('Authorization') || '',
-        ...(headerVersion ? { 'MCP-Protocol-Version': headerVersion } : {})
-      },
-      body: JSON.stringify({ jsonrpc: '2.0', id: `inner-${Date.now()}`, method: toolName, params: toolArgs })
-    });
-    const innerRes = await app.request(innerReq, undefined, c.env);
-    let inner: JsonRpcResponse;
-    try {
-      inner = await innerRes.json() as JsonRpcResponse;
-    } catch {
-      return c.json(jsonRpcError(-32000, `Tool execution failed with status ${innerRes.status}`, id), 500);
+    // 只读密钥调用写工具：按 MCP 规范返回 isError 结果（而不是 JSON-RPC error），让客户端把错误交给模型处理。
+    if (tool.write && permissions === 'read') {
+      return c.json(jsonRpcResult({
+        content: [{ type: 'text', text: 'Error: Forbidden: this tool requires write permission (token is read-only)' }],
+        isError: true,
+        resultType: 'complete'
+      }, id));
     }
+    // 直接调用工具实现：不再向自身转发一次 HTTP（会重复鉴权、重复写库）。
+    const inner = await (await executeMcpMethod(c, toolName, toolArgs, id, permissions)).json() as JsonRpcResponse;
     if (inner.error) {
       return c.json(jsonRpcResult({
         content: [{ type: 'text', text: `Error: ${inner.error.message}` }],
@@ -1469,507 +1553,561 @@ app.post('/api/mcp', async (c) => {
   }
 
   // 写方法需要 write / admin 权限
-  if (MCP_WRITE_METHODS.has(method) && auth.permissions === 'read') {
+  if (MCP_WRITE_METHODS.has(method) && permissions === 'read') {
     return c.json(jsonRpcError(-32002, 'Forbidden: this method requires write permission (token is read-only)', id), 403);
   }
 
+  return executeMcpMethod(c, method, params, id, permissions);
+});
+
+/**
+ * 执行一个 MCP 工具方法（不含鉴权与协议版本检查），返回 JSON-RPC 响应体。
+ * 两条路径共用：
+ *  - 旧式直调：POST /api/mcp { method: 'add_trade', params } —— 只读密钥越权时返回 HTTP 403 + -32002；
+ *  - 标准 tools/call：POST /api/mcp { method: 'tools/call', params: { name, arguments } } —— 越权时返回 isError 结果。
+ * 这里只做参数校验、读写库，不再向自身转发 HTTP（那会重复鉴权并重复执行写操作）。
+ */
+async function executeMcpMethod(c: Context<AppEnv>, method: string, params: any, id: string | number | null, permissions: McpPermission): Promise<Response> {
+  const db = c.env.DB;
   try {
-    switch (method) {
-      // ---------- meta ----------
-      case 'tools_list': {
-        // 同时提供 description（标准 MCP）与 desc（兼容旧客户端），附 inputSchema
-        const tools = MCP_TOOLS.map(t => ({
-          name: t.name,
-          description: t.desc,
-          desc: t.desc,
-          inputSchema: t.inputSchema || { type: 'object', properties: {} }
-        }));
-        return c.json(jsonRpcResult({ tools, permissions: auth.permissions, resultType: 'complete' }, id));
+  switch (method) {
+    // ---------- meta ----------
+    case 'tools_list': {
+      // 同时提供 description（标准 MCP）与 desc（兼容旧客户端），附 inputSchema 与 annotations
+      const tools = MCP_TOOLS.map(t => ({
+        name: t.name,
+        title: t.title,
+        description: t.desc,
+        desc: t.desc,
+        inputSchema: t.inputSchema || { type: 'object', properties: {} },
+        annotations: {
+          readOnlyHint: !t.write,
+          destructiveHint: Boolean(t.destructive),
+          idempotentHint: Boolean(t.idempotent),
+          openWorldHint: false
+        }
+      }));
+      return c.json(jsonRpcResult({ tools, permissions, resultType: 'complete' }, id));
+    }
+
+    // ---------- trades ----------
+    case 'list_trades': {
+      const p = params || {};
+      const page = boundedInteger(p.page, 1, 1, 1_000_000);
+      const limit = boundedInteger(p.limit, 50, 1, 200);
+      const offset = (page - 1) * limit;
+
+      const where: string[] = ['1=1'];
+      const queryParams: (string | number)[] = [];
+      if (p.symbol) { where.push('t.symbol = ?'); queryParams.push(String(p.symbol).trim()); }
+      if (p.result) { where.push('t.result = ?'); queryParams.push(String(p.result)); }
+      if (p.direction) { where.push('t.direction = ?'); queryParams.push(String(p.direction)); }
+      if (p.trading_system_id) { where.push('t.trading_system_id = ?'); queryParams.push(Number(p.trading_system_id)); }
+      if (p.month) {
+        if (!/^\\d{4}-(0[1-9]|1[0-2])$/.test(String(p.month))) {
+          return c.json(jsonRpcError(-32602, 'Invalid params: month must be YYYY-MM', id), 400);
+        }
+        const b = monthBounds(String(p.month));
+        where.push('t.entry_time >= ?', 't.entry_time < ?');
+        queryParams.push(b.start, b.end);
       }
-
-      // ---------- trades ----------
-      case 'list_trades': {
-        const p = params || {};
-        const page = parseInt(p.page) || 1;
-        const limit = Math.min(parseInt(p.limit) || 50, 200);
-        const offset = (page - 1) * limit;
-
-        let where = 'WHERE 1=1';
-        const queryParams: any[] = [];
-
-        if (p.symbol) { where += ' AND symbol = ?'; queryParams.push(p.symbol); }
-        if (p.result) { where += ' AND result = ?'; queryParams.push(p.result); }
-        if (p.month) {
-          const b = monthBounds(p.month);
-          where += ' AND entry_time >= ? AND entry_time < ?';
-          queryParams.push(b.start, b.end);
-        }
-
-        const countSql = `SELECT COUNT(*) as total FROM trades ${where}`;
-        const countResult = await db.prepare(countSql).bind(...queryParams).first<{ total: number }>();
-        const total = countResult?.total || 0;
-
-        const sql = `SELECT t.*, s.name AS trading_system_name,dc.image_url AS daily_chart_image
-          FROM trades t LEFT JOIN trading_systems s ON s.id = t.trading_system_id
-          LEFT JOIN daily_chart_images dc ON dc.trade_date=substr(t.entry_time,1,10)
-          ${where} ORDER BY t.entry_time DESC LIMIT ? OFFSET ?`;
-        const trades = await db.prepare(sql).bind(...queryParams, limit, offset).all();
-
-        const tradeRows = (trades.results as any[]).map(trade => ({
-          ...trade,
-          daily_chart_image: absoluteUrl(c.req.url, trade.daily_chart_image)
-        }));
-        return c.json(jsonRpcResult({ trades: tradeRows, total, page, limit }, id));
+      if (p.from || p.to) {
+        if (p.from && !isValidDateKey(p.from)) return c.json(jsonRpcError(-32602, 'Invalid params: from must be YYYY-MM-DD', id), 400);
+        if (p.to && !isValidDateKey(p.to)) return c.json(jsonRpcError(-32602, 'Invalid params: to must be YYYY-MM-DD', id), 400);
+        if (p.from) { where.push('t.entry_time >= ?'); queryParams.push(p.from); }
+        if (p.to) { where.push('t.entry_time < ?'); queryParams.push(p.to); }
       }
+      const whereSql = `WHERE ${where.join(' AND ')}`;
 
-      case 'get_trade': {
-        if (!params || !params.id) {
-          return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
-        }
-        const trade = await db.prepare(
-          `SELECT t.*,COALESCE(ss.system_name,s.name) AS trading_system_name,dc.image_url AS daily_chart_image,ss.version_id AS strategy_version_id,ss.created_at AS strategy_snapshot_at,CASE WHEN ss.id IS NULL THEN 0 ELSE 1 END AS strategy_snapshot_locked
-           FROM trades t LEFT JOIN trading_systems s ON s.id = t.trading_system_id LEFT JOIN trade_strategy_snapshots ss ON ss.trade_id=t.id LEFT JOIN daily_chart_images dc ON dc.trade_date=substr(t.entry_time,1,10) WHERE t.id = ?`
-        ).bind(String(params.id)).first();
-        if (!trade) {
-          return c.json(jsonRpcError(-32000, 'Trade not found', id), 404);
-        }
-        return c.json(jsonRpcResult({
-          ...trade as any,
-          daily_chart_image: absoluteUrl(c.req.url, (trade as any).daily_chart_image)
-        }, id));
+      const countResult = await db.prepare(`SELECT COUNT(*) as total FROM trades t ${whereSql}`).bind(...queryParams).first<{ total: number }>();
+      const total = countResult?.total || 0;
+      const trades = await db.prepare(
+        `SELECT t.*, COALESCE(ss.system_name, s.name) AS trading_system_name,
+          ${effectiveRiskRewardSql('t')} AS effective_rr,
+          dc.image_url AS daily_chart_image,
+          CASE WHEN ss.id IS NULL THEN 0 ELSE 1 END AS strategy_snapshot_locked
+         FROM trades t LEFT JOIN trading_systems s ON s.id = t.trading_system_id
+         LEFT JOIN trade_strategy_snapshots ss ON ss.trade_id = t.id
+         LEFT JOIN daily_chart_images dc ON dc.trade_date=substr(t.entry_time,1,10)
+         ${whereSql} ORDER BY t.entry_time DESC, t.id DESC LIMIT ? OFFSET ?`
+      ).bind(...queryParams, limit, offset).all();
+
+      const tradeRows = (trades.results as any[]).map(trade => ({
+        ...trade,
+        daily_chart_image: absoluteUrl(c.req.url, trade.daily_chart_image)
+      }));
+      return c.json(jsonRpcResult({ trades: tradeRows, total, page, limit }, id));
+    }
+
+    case 'get_trade': {
+      if (!params || !params.id) {
+        return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
       }
+      const trade = await db.prepare(
+        `SELECT t.*,COALESCE(ss.system_name,s.name) AS trading_system_name,
+          ${effectiveRiskRewardSql('t')} AS effective_rr,
+          dc.image_url AS daily_chart_image,ss.version_id AS strategy_version_id,ss.created_at AS strategy_snapshot_at,
+          CASE WHEN ss.id IS NULL THEN 0 ELSE 1 END AS strategy_snapshot_locked
+         FROM trades t LEFT JOIN trading_systems s ON s.id = t.trading_system_id
+         LEFT JOIN trade_strategy_snapshots ss ON ss.trade_id=t.id
+         LEFT JOIN daily_chart_images dc ON dc.trade_date=substr(t.entry_time,1,10) WHERE t.id = ?`
+      ).bind(Number(params.id)).first();
+      if (!trade) {
+        return c.json(jsonRpcError(-32000, 'Trade not found', id), 404);
+      }
+      return c.json(jsonRpcResult({
+        ...(trade as any),
+        daily_chart_image: absoluteUrl(c.req.url, (trade as any).daily_chart_image)
+      }, id));
+    }
 
-      case 'add_trade': {
-        if (!params || !params.symbol || !params.entry_time) {
-          return c.json(jsonRpcError(-32602, 'Invalid params: symbol and entry_time are required', id), 400);
-        }
-        const { symbol, code, lots, entry_price, exit_price, direction, timeframe, entry_time, trading_system_id, trade_type,
-          market_cycle, patterns, trade_logic, exit_type, return_amount,
-          risk_reward_ratio, result } = params;
-        const review = params.notes ?? params.review ?? null;
-
-        const sql = `INSERT INTO trades (symbol, code, entry_time, lots, entry_price, exit_price, direction, timeframe, trading_system_id,
+    case 'add_trade': {
+      // notes 是 MCP 侧的字段名，review 是数据库字段名。
+      const input = { ...(params || {}) };
+      if (input.notes !== undefined && input.review === undefined) { input.review = input.notes; delete input.notes; }
+      const parsed = tradeFieldsSchema.safeParse(input);
+      if (!parsed.success) {
+        return c.json(jsonRpcError(-32602, `Invalid params: ${formatZodIssues(parsed.error)}`, id), 400);
+      }
+      if (!parsed.data.symbol || !parsed.data.entry_time) {
+        return c.json(jsonRpcError(-32602, 'Invalid params: symbol and entry_time are required', id), 400);
+      }
+      const trade = parsed.data;
+      const derived = deriveTradeResult(trade.return_amount, trade.result);
+      const result = await db.prepare(
+        `INSERT INTO trades (symbol, code, entry_time, lots, entry_price, exit_price, direction, timeframe, trading_system_id,
           trade_type, market_cycle, patterns, trade_logic, exit_type, return_amount,
           risk_reward_ratio, result, review)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        trade.symbol, trade.code ?? null, trade.entry_time,
+        trade.lots ?? 1, trade.entry_price ?? null, trade.exit_price ?? null,
+        trade.direction || '多', trade.timeframe || '5M', trade.trading_system_id ?? null,
+        trade.trade_type ?? null, trade.market_cycle ?? null, trade.patterns ?? null,
+        trade.trade_logic ?? null, trade.exit_type ?? null, trade.return_amount ?? null,
+        trade.risk_reward_ratio ?? null, derived.result, trade.review ?? null
+      ).run();
 
-        const res = await db.prepare(sql).bind(
-          symbol || 'XAUUSD', code || null, entry_time || null,
-          lots || 1, entry_price ?? null, exit_price ?? null,
-          direction || '多', normalizeTradeTimeframes(timeframe, '5M'),
-          trading_system_id || null,
-          trade_type || null, market_cycle || null, patterns || null,
-          trade_logic || null, exit_type || null, return_amount ?? null,
-          risk_reward_ratio ?? null, result || null, review || null
-        ).run();
-
-        const tradeId=Number(res.meta.last_row_id);
-        await captureTradeStrategySnapshot(db,tradeId,trading_system_id?Number(trading_system_id):null);
-        await updateMonthlyStats(db, entry_time);
-
-        return c.json(jsonRpcResult({ id: tradeId, success: true }, id));
-      }
-
-      case 'update_trade': {
-        if (!params || !params.id) {
-          return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
-        }
-        const tradeId = params.id;
-        const fields: string[] = [];
-        const values: any[] = [];
-
-        const updatable = ['symbol', 'code', 'entry_time', 'lots', 'entry_price', 'exit_price', 'direction', 'timeframe', 'trading_system_id',
-          'trade_type', 'market_cycle', 'patterns', 'trade_logic', 'exit_type',
-          'return_amount', 'risk_reward_ratio', 'result', 'review'];
-
-        for (const field of updatable) {
-          if (params[field] !== undefined) {
-            fields.push(`${field} = ?`);
-            values.push(field === 'timeframe' ? normalizeTradeTimeframes(params[field], '5M') : params[field]);
-          }
-        }
-        if (params.notes !== undefined) {
-          const idx = fields.indexOf('review = ?');
-          if (idx >= 0) values[idx] = params.notes;
-          else { fields.push('review = ?'); values.push(params.notes); }
-        }
-
-        if (fields.length === 0) {
-          return c.json(jsonRpcError(-32602, 'No fields to update', id), 400);
-        }
-
-        // 记录更新前的 entry_time，跨月时重建正确月份统计
-        const beforeT = await db.prepare('SELECT entry_time,trading_system_id FROM trades WHERE id = ?').bind(String(tradeId)).first<{ entry_time: string;trading_system_id:number|null }>();
-
-        if(fields.length){
-          fields.push("updated_at = datetime('now')");
-          values.push(tradeId);
-          const sql = `UPDATE trades SET ${fields.join(', ')} WHERE id = ?`;
-          await db.prepare(sql).bind(...values).run();
-        }
-        if(params.trading_system_id!==undefined)await captureTradeStrategySnapshot(db,Number(tradeId),params.trading_system_id?Number(params.trading_system_id):null);
-        const afterT = await db.prepare('SELECT entry_time FROM trades WHERE id = ?').bind(String(tradeId)).first<{ entry_time: string }>();
-        const mSet = new Set<string>();
-        if (beforeT?.entry_time) mSet.add(String(beforeT.entry_time).substring(0, 7));
-        if (afterT?.entry_time) mSet.add(String(afterT.entry_time).substring(0, 7));
-        for (const m of mSet) await rebuildMonth(db, m);
-
-        return c.json(jsonRpcResult({ success: true }, id));
-      }
-
-      case 'delete_trade': {
-        if (!params || !params.id) {
-          return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
-        }
-        const tradeDel = await db.prepare('SELECT entry_time FROM trades WHERE id = ?').bind(String(params.id)).first<{ entry_time: string }>();
-        if (!tradeDel) {
-          return c.json(jsonRpcError(-32000, 'Trade not found', id), 404);
-        }
-        await db.prepare('DELETE FROM trades WHERE id = ?').bind(String(params.id)).run();
-        if (tradeDel.entry_time) {
-          await updateMonthlyStats(db, tradeDel.entry_time);
-        }
-        return c.json(jsonRpcResult({ success: true }, id));
-      }
-
-      // ---------- images ----------
-      case 'upload_chart_image': {
-        if (!params || !params.image_base64 || !params.trade_date) {
-          return c.json(jsonRpcError(-32602, 'Invalid params: image_base64 and trade_date are required', id), 400);
-        }
-        const tradeDate = String(params.trade_date);
-        const validDate = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(tradeDate)
-          && new Date(`${tradeDate}T00:00:00.000Z`).toISOString().slice(0, 10) === tradeDate;
-        if (!validDate) return c.json(jsonRpcError(-32602, 'Invalid params: trade_date must be a valid YYYY-MM-DD date', id), 400);
-        const filename = params.filename || `mcp-chart-${Date.now()}.png`;
-        const mime = inferMime(filename, params.mime_type);
-
-        let buffer: ArrayBuffer;
-        try {
-          buffer = base64ToArrayBuffer(String(params.image_base64));
-        } catch (err: any) {
-          return c.json(jsonRpcError(-32000, `Invalid base64: ${err.message}`, id), 400);
-        }
-
-        const imageCategory = String(params.category || '').trim();
-        if (!(await imageCategoryExists(db, imageCategory))) {
-          return c.json(jsonRpcError(-32602, 'Invalid params: image category does not exist', id), 400);
-        }
-        let imageResourceUrl: string | null;
-        try {
-          imageResourceUrl = normalizeExternalUrl(params.resource_url);
-        } catch (error) {
-          return c.json(jsonRpcError(-32602, error instanceof Error ? error.message : 'Invalid resource URL', id), 400);
-        }
-
-        const stored = await storeImageBuffer(
-          c.env,
-          buffer,
-          filename,
-          mime,
-          buffer.byteLength,
-          params.caption || 'MCP K线图',
-          {
-            displayName: params.display_name ? String(params.display_name).trim() : undefined,
-            category: imageCategory || undefined,
-            tags: params.tags ? String(params.tags).trim() : undefined,
-            resourceUrl: imageResourceUrl || undefined
-          }
-        );
-        if (!stored.ok) {
-          return c.json(jsonRpcError(-32000, `Upload failed: ${stored.error}`, id), 400);
-        }
-        await db.prepare(
-          `INSERT INTO daily_chart_images (trade_date,image_id,image_url) VALUES (?,?,?)
-           ON CONFLICT(trade_date) DO UPDATE SET image_id=excluded.image_id,image_url=excluded.image_url,updated_at=datetime('now')`
-        ).bind(tradeDate, stored.id, stored.url).run();
-
-        return c.json(jsonRpcResult({
-          success: true,
-          id: stored.id,
-          key: stored.key,
-          url: absoluteUrl(c.req.url, stored.url),
-          public_id: stored.public_id,
-          storage: stored.storage,
-          tg_uploaded: stored.tg_uploaded || false,
-          tg_error: stored.tg_error || null,
-          trade_date: tradeDate,
-          note: '该日期的全部交易会共用此图；url 可在线查看、分享或嵌入'
-        }, id));
-      }
-
-      case 'list_images': {
-        const p = params || {};
-        const page = parseInt(p.page) || 1;
-        const limit = Math.min(parseInt(p.limit) || 20, 100);
-        const offset = (page - 1) * limit;
-
-        const where: string[] = [];
-        const values: any[] = [];
-        if (p.uncategorized === true) {
-          where.push("(category IS NULL OR TRIM(category) = '')");
-        } else if (p.category) {
-          where.push('category = ?'); values.push(String(p.category));
-        }
-        if (p.q) { where.push('(filename LIKE ? OR display_name LIKE ? OR caption LIKE ? OR tags LIKE ?)'); const like=`%${String(p.q)}%`; values.push(like,like,like,like); }
-        const whereSql=where.length?`WHERE ${where.join(' AND ')}`:'';
-        const countResult = await db.prepare(`SELECT COUNT(*) as total FROM images ${whereSql}`).bind(...values).first<{ total: number }>();
-        const total = countResult?.total || 0;
-        const images = await db.prepare(
-          `SELECT id, key, public_id, storage, filename, display_name, category, tags, caption, resource_url, mime_type, size, tg_file_id, created_at FROM images ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`
-        ).bind(...values, limit, offset).all();
-
-        const results = (images.results as any[]).map(img => ({
-          ...img,
-          url: absoluteUrl(c.req.url, img.public_id ? `/i/${img.public_id}` : (img.storage === 'r2'
-            ? `/api/image/r2/${encodeURIComponent(img.key)}`
-            : `/api/image/tg/${encodeURIComponent(img.tg_file_id || img.key)}`))
-        }));
-
-        return c.json(jsonRpcResult({ images: results, total, page, limit }, id));
-      }
-
-      case 'get_image': {
-        if (!params || (!params.id && !params.key)) {
-          return c.json(jsonRpcError(-32602, 'Invalid params: id or key is required', id), 400);
-        }
-        const img = params.id
-          ? await db.prepare('SELECT id, key, public_id, storage, filename, display_name, category, tags, caption, resource_url, mime_type, size, tg_file_id, created_at FROM images WHERE id = ?').bind(String(params.id)).first<any>()
-          : await db.prepare('SELECT id, key, public_id, storage, filename, display_name, category, tags, caption, resource_url, mime_type, size, tg_file_id, created_at FROM images WHERE key = ?').bind(String(params.key)).first<any>();
-        if (!img) {
-          return c.json(jsonRpcError(-32000, 'Image not found', id), 404);
-        }
-        const url = absoluteUrl(c.req.url, img.public_id ? `/i/${img.public_id}` : (img.storage === 'r2'
-          ? `/api/image/r2/${encodeURIComponent(img.key)}`
-          : `/api/image/tg/${encodeURIComponent(img.tg_file_id || img.key)}`));
-        return c.json(jsonRpcResult({ ...img, url }, id));
-      }
-
-      case 'get_stats': {
-        const p = params || {};
-        const period = p.period; // day | week | month | year | undefined(全部)
-        let where = '';
-        const sParams: any[] = [];
-
-        const now = new Date();
-        const y = now.getFullYear(), m = now.getMonth() + 1;
-        const pad = (n: number) => String(n).padStart(2, '0');
-        const iso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-        const dayStart = (wkOffset = 0) => { const d = new Date(now); d.setDate(now.getDate() + wkOffset); return iso(d); };
-
-        if (period === 'day') {
-          where = 'WHERE entry_time >= ? AND entry_time < ?';
-          sParams.push(dayStart(0), dayStart(1));
-        } else if (period === 'week') {
-          const dow = (now.getDay() + 6) % 7; // 周一=0
-          where = 'WHERE entry_time >= ? AND entry_time < ?';
-          sParams.push(dayStart(-dow), dayStart(7 - dow));
-        } else if (period === 'month') {
-          where = 'WHERE entry_time >= ? AND entry_time < ?';
-          const ns = m === 12 ? `${y + 1}-01-01` : `${y}-${pad(m + 1)}-01`;
-          sParams.push(`${y}-${pad(m)}-01`, ns);
-        } else if (period === 'year') {
-          where = 'WHERE entry_time >= ? AND entry_time < ?';
-          sParams.push(`${y}-01-01`, `${y + 1}-01-01`);
-        }
-
-        const stats = await db.prepare(
-          `SELECT COUNT(*) as total,
-           SUM(CASE WHEN result = '胜' THEN 1 ELSE 0 END) as wins,
-           SUM(CASE WHEN result = '败' THEN 1 ELSE 0 END) as losses,
-           SUM(CASE WHEN result = '平' THEN 1 ELSE 0 END) as breakevens,
-           COALESCE(SUM(return_amount), 0) as total_return,
-           COALESCE(AVG(risk_reward_ratio), 0) as avg_rr
-           FROM trades ${where}`
-        ).bind(...sParams).first();
-        return c.json(jsonRpcResult({ ...stats as any, period: period || 'all' }, id));
-      }
-
-      case 'get_trend': {
-        const p = params || {};
-        const granularity = p.granularity || 'month';
-        const limit = Math.min(parseInt(p.limit) || 30, 120);
-        const period = statsPeriodSql(granularity);
-        if (!period) {
-          return c.json(jsonRpcError(-32602, 'Invalid params: granularity must be day/week/month/year', id), 400);
-        }
-        const statement = db.prepare(
-          `SELECT ${period.expression} as period,
-            COUNT(*) as trades,
-            SUM(CASE WHEN result = '胜' THEN 1 ELSE 0 END) as wins,
-            SUM(CASE WHEN result = '败' THEN 1 ELSE 0 END) as losses,
-            COALESCE(SUM(return_amount), 0) as total_return,
-            ROUND(AVG(risk_reward_ratio), 2) as avg_rr
-           FROM trades
-           WHERE entry_time IS NOT NULL AND entry_time != ''
-           GROUP BY period ORDER BY period DESC LIMIT ?`
-        );
-        const series = period.format
-          ? await statement.bind(period.format, limit).all()
-          : await statement.bind(limit).all();
-        return c.json(jsonRpcResult({ granularity, series: series.results }, id));
-      }
-
-      // ---------- rules ----------
-      case 'list_rules': {
-        const p = params || {};
-        let where = 'WHERE 1=1';
-        const ruleParams: any[] = [];
-        if (p.category) { where += ' AND category = ?'; ruleParams.push(p.category); }
-        if (typeof p.active === 'boolean') { where += ' AND is_active = ?'; ruleParams.push(p.active ? 1 : 0); }
-        const sql = `SELECT * FROM trading_rules ${where} ORDER BY priority DESC, created_at DESC`;
-        const rules = await db.prepare(sql).bind(...ruleParams).all();
-        return c.json(jsonRpcResult(rules.results, id));
-      }
-
-      case 'add_rule': {
-        const p = params || {};
-        if (!String(p.title || '').trim() || !String(p.content || '').trim()) {
-          return c.json(jsonRpcError(-32602, 'Invalid params: title and content are required', id), 400);
-        }
-        const res = await db.prepare(
-          `INSERT INTO trading_rules (title, category, content, tags, is_active, priority)
-           VALUES (?, ?, ?, ?, ?, ?)`
-        ).bind(
-          String(p.title).trim(), String(p.category || '入场规则').trim(), String(p.content).trim(),
-          p.tags ? String(p.tags) : null, p.is_active === false ? 0 : 1, Number.isFinite(Number(p.priority)) ? Number(p.priority) : 0
-        ).run();
-        return c.json(jsonRpcResult({ id: res.meta.last_row_id, success: true }, id));
-      }
-
-      case 'update_rule': {
-        const p = params || {};
-        if (!p.id) return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
-        const fields: string[] = [];
-        const values: any[] = [];
-        for (const field of ['title', 'category', 'content', 'tags', 'priority', 'is_active']) {
-          if (p[field] !== undefined) {
-            fields.push(`${field} = ?`);
-            values.push(field === 'is_active' ? (p[field] ? 1 : 0) : p[field]);
-          }
-        }
-        if (!fields.length) return c.json(jsonRpcError(-32602, 'No fields to update', id), 400);
-        fields.push("updated_at = datetime('now')");
-        values.push(String(p.id));
-        const res = await db.prepare(`UPDATE trading_rules SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
-        if (!res.meta.changes) return c.json(jsonRpcError(-32000, 'Rule not found', id), 404);
-        return c.json(jsonRpcResult({ success: true, id: p.id }, id));
-      }
-
-      case 'list_systems': {
-        const p = params || {};
-        const validStatus = ['draft', 'active', 'archived'].includes(String(p.status || ''));
-        const whereParts: string[] = ['s.is_template=0'];
-        const values: string[] = [];
-        if (validStatus) { whereParts.push('s.status = ?'); values.push(String(p.status)); }
-        if (p.category) { whereParts.push('s.category = ?'); values.push(String(p.category)); }
-        const where = whereParts.length ? `WHERE ${whereParts.join(' AND ')}` : '';
-        const systems = await db.prepare(
-          `SELECT s.*, COUNT(DISTINCT n.id) AS node_count, COUNT(DISTINCT t.id) AS trade_count
-           FROM trading_systems s
-           LEFT JOIN trading_system_nodes n ON n.system_id = s.id
-           LEFT JOIN trades t ON t.trading_system_id = s.id
-           ${where} GROUP BY s.id
-           ORDER BY CASE s.status WHEN 'active' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, s.updated_at DESC`
-        ).bind(...values).all();
-        return c.json(jsonRpcResult(systems.results, id));
-      }
-
-      case 'get_system': {
-        if (!params?.id) return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
-        const system = await db.prepare('SELECT * FROM trading_systems WHERE id = ?').bind(String(params.id)).first();
-        if (!system) return c.json(jsonRpcError(-32000, 'Trading system not found', id), 404);
-        const nodes = await db.prepare(
-          `SELECT n.*, r.title AS rule_title, r.category AS rule_category, r.is_active AS rule_is_active
-           FROM trading_system_nodes n LEFT JOIN trading_rules r ON r.id = n.rule_id
-           WHERE n.system_id = ? ORDER BY n.sort_order ASC, n.id ASC`
-        ).bind(String(params.id)).all();
-        return c.json(jsonRpcResult({ system, nodes: nodes.results, quality:calculateMindmapQuality(nodes.results as Record<string,any>[]) }, id));
-      }
-
-      case 'create_detailed_mindmap': {
-        const p = params || {};
-        const name = String(p.name || '').trim();
-        if (!name || name.length > 100) return c.json(jsonRpcError(-32602, 'Invalid params: name is required and must be <= 100 characters', id), 400);
-        let nodes: MindmapBatchNode[];
-        try { nodes = parseMindmapBatchNodes(p.nodes); }
-        catch (error) { return c.json(jsonRpcError(-32602, `Detailed mind map validation failed: ${error instanceof Error ? error.message : String(error)}`, id),400); }
-        const status = ['draft','active','archived'].includes(String(p.status)) ? String(p.status) : 'draft';
-        const color = /^#[0-9a-f]{6}$/i.test(String(p.color || '')) ? String(p.color) : '#3ec9c5';
-        const category = await resolveActiveMindmapCategory(db, p.category);
-        if (!category) return c.json(jsonRpcError(-32602, 'Invalid params: mind map category does not exist or is disabled', id),400);
-        let resourceUrl: string | null;
-        try { resourceUrl = normalizeExternalUrl(p.resource_url); }
-        catch (error) { return c.json(jsonRpcError(-32602,error instanceof Error ? error.message : 'Invalid resource URL',id),400); }
-        const created = await db.prepare(
-          `INSERT INTO trading_systems(name,category,description,resource_url,markets,timeframes,status,color) VALUES(?,?,?,?,?,?,?,?)`
-        ).bind(name,category,p.description ? String(p.description) : null,resourceUrl,p.markets ? String(p.markets) : null,p.timeframes ? String(p.timeframes) : null,status,color).run();
-        const systemId = Number(created.meta.last_row_id);
-        const root = await db.prepare(`INSERT INTO trading_system_nodes(system_id,title,content,node_type,sort_order) VALUES(?,?,?,'root',0)`)
-          .bind(systemId,name,p.description ? String(p.description) : '详细脑图根节点').run();
-        const rootId = Number(root.meta.last_row_id);
-        try {
-          const report = await insertMindmapBatchNodes(db,systemId,rootId,nodes);
-          return c.json(jsonRpcResult({
-            success:true,id:systemId,system_id:systemId,root_id:rootId,
-            node_count:report.created + 1,created_nodes:report.created,
-            max_depth:report.max_depth + 1,top_level_count:report.top_level_count,
-            node_ids:report.node_ids,
-            quality:'detailed',message:'详细脑图已一次性创建；请调用 get_system 检查具体内容'
-          },id));
-        } catch (error) {
-          await db.batch([
-            db.prepare('DELETE FROM trading_system_nodes WHERE system_id=?').bind(systemId),
-            db.prepare('DELETE FROM trading_systems WHERE id=?').bind(systemId)
-          ]);
-          return c.json(jsonRpcError(-32602,`Detailed mind map creation failed: ${error instanceof Error ? error.message : String(error)}`,id),400);
-        }
-      }
-
-      case 'update_system': {
-        const p = params || {};
-        if (!p.id) return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
-        if (p.status !== undefined && !['draft', 'active', 'archived'].includes(String(p.status))) {
-          return c.json(jsonRpcError(-32602, 'Invalid status', id), 400);
-        }
-        if (p.color !== undefined && !/^#[0-9a-f]{6}$/i.test(String(p.color))) {
-          return c.json(jsonRpcError(-32602, 'Invalid color', id), 400);
-        }
-        if (p.category !== undefined) {
-          const category = await resolveActiveMindmapCategory(db, p.category);
-          if (!category) return c.json(jsonRpcError(-32602, 'Invalid or disabled mind map category', id), 400);
-          p.category = category;
-        }
-        if (p.resource_url !== undefined) {
-          try { p.resource_url = normalizeExternalUrl(p.resource_url); }
-          catch (error) { return c.json(jsonRpcError(-32602, error instanceof Error ? error.message : 'Invalid resource URL', id), 400); }
-        }
-        const fields: string[] = [];
-        const values: any[] = [];
-        for (const field of ['name', 'category', 'description', 'resource_url', 'markets', 'timeframes', 'status', 'color']) {
-          if (p[field] !== undefined) { fields.push(`${field} = ?`); values.push(p[field]); }
-        }
-        if (!fields.length) return c.json(jsonRpcError(-32602, 'No fields to update', id), 400);
-        fields.push("updated_at = datetime('now')");
-        values.push(String(p.id));
-        const result = await db.prepare(`UPDATE trading_systems SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
-        if (!result.meta.changes) return c.json(jsonRpcError(-32000, 'Trading system not found', id), 404);
-        if (p.name !== undefined) {
-          await db.prepare("UPDATE trading_system_nodes SET title = ?, updated_at = datetime('now') WHERE system_id = ? AND parent_id IS NULL")
-            .bind(String(p.name), String(p.id)).run();
-        }
-        return c.json(jsonRpcResult({ success: true, id: p.id }, id));
-      }
-
-      default:
-        return c.json(jsonRpcError(-32601, `Method not found: ${method}`, id), 404);
+      const tradeId = Number(result.meta.last_row_id);
+      await captureTradeStrategySnapshot(db, tradeId, trade.trading_system_id ?? null);
+      await updateMonthlyStats(db, trade.entry_time ?? null);
+      return c.json(jsonRpcResult({
+        id: tradeId, success: true, result: derived.result,
+        ...(derived.overridden ? { warning: `传入的 result 与 return_amount 符号矛盾，已按金额记为「${derived.result}」` } : {}),
+        strategy_snapshot_locked: Boolean(trade.trading_system_id)
+      }, id));
     }
+
+    case 'update_trade': {
+      if (!params || !params.id) {
+        return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
+      }
+      const tradeId = Number(params.id);
+      if (!Number.isInteger(tradeId) || tradeId <= 0) return c.json(jsonRpcError(-32602, 'Invalid params: id must be a positive integer', id), 400);
+      const { id: _ignored, notes, ...rest } = params;
+      const input = { ...rest };
+      if (notes !== undefined && input.review === undefined) { input.review = notes; }
+      const parsed = tradeFieldsSchema.safeParse(input);
+      if (!parsed.success) {
+        return c.json(jsonRpcError(-32602, `Invalid params: ${formatZodIssues(parsed.error)}`, id), 400);
+      }
+      const trade = parsed.data;
+      const before = await db.prepare('SELECT entry_time,trading_system_id FROM trades WHERE id = ?')
+        .bind(tradeId).first<{ entry_time: string | null; trading_system_id: number | null }>();
+      if (!before) return c.json(jsonRpcError(-32000, 'Trade not found', id), 404);
+
+      const updatable = ['symbol', 'code', 'entry_time', 'lots', 'entry_price', 'exit_price', 'direction', 'timeframe', 'trading_system_id',
+        'trade_type', 'market_cycle', 'patterns', 'trade_logic', 'exit_type', 'return_amount', 'risk_reward_ratio',
+        'result', 'review'] as const;
+      const fields: string[] = [];
+      const values: unknown[] = [];
+      let warning: string | undefined;
+      for (const field of updatable) {
+        if (trade[field] === undefined) continue;
+        if (field === 'result' && trade.return_amount !== undefined) {
+          // 同时传了金额：以金额为准
+          const derived = deriveTradeResult(trade.return_amount, trade[field]);
+          if (derived.overridden) warning = `传入的 result 与 return_amount 符号矛盾，已按金额记为「${derived.result}」`;
+          fields.push('result = ?'); values.push(derived.result); continue;
+        }
+        fields.push(`${field} = ?`); values.push(trade[field]);
+      }
+      if (trade.return_amount !== undefined && !fields.some(f => f.startsWith('result'))) {
+        // 只改了金额：同步刷新 result，保持与网页行为一致
+        const current = await db.prepare('SELECT result FROM trades WHERE id = ?').bind(tradeId).first<{ result: string | null }>();
+        const derived = deriveTradeResult(trade.return_amount, current?.result);
+        fields.push('result = ?'); values.push(derived.result);
+      }
+      if (!fields.length) return c.json(jsonRpcError(-32602, 'No fields to update', id), 400);
+      fields.push("updated_at = datetime('now')");
+      values.push(tradeId);
+      await db.prepare(`UPDATE trades SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+
+      const existingSnapshot = await db.prepare('SELECT id FROM trade_strategy_snapshots WHERE trade_id = ?').bind(tradeId).first();
+      if (trade.trading_system_id !== undefined || !existingSnapshot) {
+        await captureTradeStrategySnapshot(db, tradeId, trade.trading_system_id !== undefined ? trade.trading_system_id : before.trading_system_id);
+      }
+
+      const after = await db.prepare('SELECT entry_time FROM trades WHERE id = ?').bind(tradeId).first<{ entry_time: string | null }>();
+      const months = new Set<string>();
+      if (before.entry_time) months.add(before.entry_time.substring(0, 7));
+      if (after?.entry_time) months.add(after.entry_time.substring(0, 7));
+      for (const month of months) await rebuildMonth(db, month);
+      return c.json(jsonRpcResult({ success: true, id: tradeId, ...(warning ? { warning } : {}) }, id));
+    }
+
+    case 'delete_trade': {
+      if (!params || !params.id) {
+        return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
+      }
+      const tradeDel = await db.prepare('SELECT entry_time FROM trades WHERE id = ?').bind(Number(params.id)).first<{ entry_time: string }>();
+      if (!tradeDel) {
+        return c.json(jsonRpcError(-32000, 'Trade not found', id), 404);
+      }
+      await db.prepare('DELETE FROM trades WHERE id = ?').bind(Number(params.id)).run();
+      await db.prepare('DELETE FROM trade_strategy_snapshots WHERE trade_id = ?').bind(Number(params.id)).run();
+      if (tradeDel.entry_time) {
+        await updateMonthlyStats(db, tradeDel.entry_time);
+      }
+      return c.json(jsonRpcResult({ success: true, id: Number(params.id) }, id));
+    }
+
+    // ---------- images ----------
+    case 'upload_chart_image': {
+      if (!params || !params.image_base64 || !params.trade_date) {
+        return c.json(jsonRpcError(-32602, 'Invalid params: image_base64 and trade_date are required', id), 400);
+      }
+        const tradeDate = String(params.trade_date);
+        if (!isValidDateKey(tradeDate)) return c.json(jsonRpcError(-32602, 'Invalid params: trade_date must be a valid YYYY-MM-DD date', id), 400);
+      const filename = params.filename || `mcp-chart-${Date.now()}.png`;
+      const mime = inferMime(filename, params.mime_type);
+
+      let buffer: ArrayBuffer;
+      try {
+        buffer = base64ToArrayBuffer(String(params.image_base64));
+      } catch (err: any) {
+        return c.json(jsonRpcError(-32000, `Invalid base64: ${err.message}`, id), 400);
+      }
+
+      const imageCategory = String(params.category || '').trim();
+      if (!(await imageCategoryExists(db, imageCategory))) {
+        return c.json(jsonRpcError(-32602, 'Invalid params: image category does not exist', id), 400);
+      }
+      let imageResourceUrl: string | null;
+      try {
+        imageResourceUrl = normalizeExternalUrl(params.resource_url);
+      } catch (error) {
+        return c.json(jsonRpcError(-32602, error instanceof Error ? error.message : 'Invalid resource URL', id), 400);
+      }
+
+      const stored = await storeImageBuffer(
+        c.env,
+        buffer,
+        filename,
+        mime,
+        buffer.byteLength,
+        params.caption || 'MCP K线图',
+        {
+          displayName: params.display_name ? String(params.display_name).trim() : undefined,
+          category: imageCategory || undefined,
+          tags: params.tags ? String(params.tags).trim() : undefined,
+          resourceUrl: imageResourceUrl || undefined
+        }
+      );
+      if (!stored.ok) {
+        return c.json(jsonRpcError(-32000, `Upload failed: ${stored.error}`, id), 400);
+      }
+      await db.prepare(
+        `INSERT INTO daily_chart_images (trade_date,image_id,image_url) VALUES (?,?,?)
+         ON CONFLICT(trade_date) DO UPDATE SET image_id=excluded.image_id,image_url=excluded.image_url,updated_at=datetime('now')`
+      ).bind(tradeDate, stored.id, stored.url).run();
+
+      return c.json(jsonRpcResult({
+        success: true,
+        id: stored.id,
+        key: stored.key,
+        url: absoluteUrl(c.req.url, stored.url),
+        public_id: stored.public_id,
+        storage: stored.storage,
+        tg_uploaded: stored.tg_uploaded || false,
+        tg_error: stored.tg_error || null,
+        trade_date: tradeDate,
+        note: '该日期的全部交易会共用此图；url 可在线查看、分享或嵌入'
+      }, id));
+    }
+
+    case 'list_images': {
+      const p = params || {};
+      const page = parseInt(p.page) || 1;
+      const limit = Math.min(parseInt(p.limit) || 20, 100);
+      const offset = (page - 1) * limit;
+
+      const where: string[] = [];
+      const values: any[] = [];
+      if (p.uncategorized === true) {
+        where.push("(category IS NULL OR TRIM(category) = '')");
+      } else if (p.category) {
+        where.push('category = ?'); values.push(String(p.category));
+      }
+      if (p.q) { where.push('(filename LIKE ? OR display_name LIKE ? OR caption LIKE ? OR tags LIKE ?)'); const like=`%${String(p.q)}%`; values.push(like,like,like,like); }
+      const whereSql=where.length?`WHERE ${where.join(' AND ')}`:'';
+      const countResult = await db.prepare(`SELECT COUNT(*) as total FROM images ${whereSql}`).bind(...values).first<{ total: number }>();
+      const total = countResult?.total || 0;
+      const images = await db.prepare(
+        `SELECT id, key, public_id, storage, filename, display_name, category, tags, caption, resource_url, mime_type, size, tg_file_id, created_at FROM images ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`
+      ).bind(...values, limit, offset).all();
+
+      const results = (images.results as any[]).map(img => ({
+        ...img,
+        url: absoluteUrl(c.req.url, img.public_id ? `/i/${img.public_id}` : (img.storage === 'r2'
+          ? `/api/image/r2/${encodeURIComponent(img.key)}`
+          : `/api/image/tg/${encodeURIComponent(img.tg_file_id || img.key)}`))
+      }));
+
+      return c.json(jsonRpcResult({ images: results, total, page, limit }, id));
+    }
+
+    case 'get_image': {
+      if (!params || (!params.id && !params.key)) {
+        return c.json(jsonRpcError(-32602, 'Invalid params: id or key is required', id), 400);
+      }
+      const img = params.id
+        ? await db.prepare('SELECT id, key, public_id, storage, filename, display_name, category, tags, caption, resource_url, mime_type, size, tg_file_id, created_at FROM images WHERE id = ?').bind(String(params.id)).first<any>()
+        : await db.prepare('SELECT id, key, public_id, storage, filename, display_name, category, tags, caption, resource_url, mime_type, size, tg_file_id, created_at FROM images WHERE key = ?').bind(String(params.key)).first<any>();
+      if (!img) {
+        return c.json(jsonRpcError(-32000, 'Image not found', id), 404);
+      }
+      const url = absoluteUrl(c.req.url, img.public_id ? `/i/${img.public_id}` : (img.storage === 'r2'
+        ? `/api/image/r2/${encodeURIComponent(img.key)}`
+        : `/api/image/tg/${encodeURIComponent(img.tg_file_id || img.key)}`));
+      return c.json(jsonRpcResult({ ...img, url }, id));
+    }
+
+    case 'get_stats': {
+      const p = params || {};
+      const period = p.period || 'all';
+      const where: string[] = [];
+      const sParams: string[] = [];
+      if (period !== 'all') {
+        const bounds = statsPeriodBounds(period, typeof p.anchor === 'string' ? p.anchor : undefined);
+        if (!bounds) {
+          return c.json(jsonRpcError(-32602, 'Invalid params: period must be day/week/month/year, anchor must be YYYY-MM-DD', id), 400);
+        }
+        where.push('entry_time >= ?', 'entry_time < ?');
+        sParams.push(bounds.start, bounds.end);
+      }
+      const row = await db.prepare(`SELECT ${tradeSummarySql()} FROM trades ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`)
+        .bind(...sParams).first<Record<string, any>>();
+      return c.json(jsonRpcResult({ period, ...(where.length ? { from: sParams[0], to: sParams[1] } : {}), ...finalizeTradeSummary(row) }, id));
+    }
+
+    case 'get_trend': {
+      const p = params || {};
+      const granularity = p.granularity || 'month';
+      const limit = boundedInteger(p.limit, 30, 1, 120);
+      const period = statsPeriodSql(granularity);
+      if (!period) {
+        return c.json(jsonRpcError(-32602, 'Invalid params: granularity must be day/week/month/year', id), 400);
+      }
+      const where: string[] = ["entry_time IS NOT NULL AND entry_time != ''"];
+      const range: string[] = [];
+      if (p.from || p.to) {
+        if (p.from && !isValidDateKey(p.from)) return c.json(jsonRpcError(-32602, 'Invalid params: from must be YYYY-MM-DD', id), 400);
+        if (p.to && !isValidDateKey(p.to)) return c.json(jsonRpcError(-32602, 'Invalid params: to must be YYYY-MM-DD', id), 400);
+        if (p.from) { where.push('entry_time >= ?'); range.push(p.from); }
+        if (p.to) { where.push('entry_time < ?'); range.push(p.to); }
+      }
+      // 每期字段与 get_stats / 网页看板同口径（tradeSummarySql），再由 finalizeTradeSummary 补派生指标。
+      const seriesSql = `SELECT ${period.expression} as period, ${tradeSummarySql()}
+         FROM trades WHERE ${where.join(' AND ')} GROUP BY period ORDER BY period DESC LIMIT ?`;
+      const statement = db.prepare(seriesSql);
+      const series = period.format
+        ? await statement.bind(period.format, ...range, limit).all<Record<string, any>>()
+        : await statement.bind(...range, limit).all<Record<string, any>>();
+      return c.json(jsonRpcResult({
+        granularity,
+        ...(p.from ? { from: p.from } : {}),
+        ...(p.to ? { to: p.to } : {}),
+        series: series.results.map(row => ({ period: row.period, ...finalizeTradeSummary(row) }))
+      }, id));
+    }
+
+    // ---------- rules ----------
+    case 'list_rules': {
+      const p = params || {};
+      let where = 'WHERE 1=1';
+      const ruleParams: any[] = [];
+      if (p.category) { where += ' AND category = ?'; ruleParams.push(p.category); }
+      if (typeof p.active === 'boolean') { where += ' AND is_active = ?'; ruleParams.push(p.active ? 1 : 0); }
+      const sql = `SELECT * FROM trading_rules ${where} ORDER BY priority DESC, created_at DESC`;
+      const rules = await db.prepare(sql).bind(...ruleParams).all();
+      return c.json(jsonRpcResult(rules.results, id));
+    }
+
+    case 'add_rule': {
+      const p = params || {};
+      if (!String(p.title || '').trim() || !String(p.content || '').trim()) {
+        return c.json(jsonRpcError(-32602, 'Invalid params: title and content are required', id), 400);
+      }
+      const res = await db.prepare(
+        `INSERT INTO trading_rules (title, category, content, tags, is_active, priority)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      ).bind(
+        String(p.title).trim(), String(p.category || '入场规则').trim(), String(p.content).trim(),
+        p.tags ? String(p.tags) : null, p.is_active === false ? 0 : 1, Number.isFinite(Number(p.priority)) ? Number(p.priority) : 0
+      ).run();
+      return c.json(jsonRpcResult({ id: res.meta.last_row_id, success: true }, id));
+    }
+
+    case 'update_rule': {
+      const p = params || {};
+      if (!p.id) return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
+      const fields: string[] = [];
+      const values: any[] = [];
+      for (const field of ['title', 'category', 'content', 'tags', 'priority', 'is_active']) {
+        if (p[field] !== undefined) {
+          fields.push(`${field} = ?`);
+          values.push(field === 'is_active' ? (p[field] ? 1 : 0) : p[field]);
+        }
+      }
+      if (!fields.length) return c.json(jsonRpcError(-32602, 'No fields to update', id), 400);
+      fields.push("updated_at = datetime('now')");
+      values.push(String(p.id));
+      const res = await db.prepare(`UPDATE trading_rules SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+      if (!res.meta.changes) return c.json(jsonRpcError(-32000, 'Rule not found', id), 404);
+      return c.json(jsonRpcResult({ success: true, id: p.id }, id));
+    }
+
+    case 'list_systems': {
+      const p = params || {};
+      const validStatus = ['draft', 'active', 'archived'].includes(String(p.status || ''));
+      const whereParts: string[] = ['s.is_template=0'];
+      const values: string[] = [];
+      if (validStatus) { whereParts.push('s.status = ?'); values.push(String(p.status)); }
+      if (p.category) { whereParts.push('s.category = ?'); values.push(String(p.category)); }
+      const where = whereParts.length ? `WHERE ${whereParts.join(' AND ')}` : '';
+      const systems = await db.prepare(
+        `SELECT s.*, COUNT(DISTINCT n.id) AS node_count, COUNT(DISTINCT t.id) AS trade_count
+         FROM trading_systems s
+         LEFT JOIN trading_system_nodes n ON n.system_id = s.id
+         LEFT JOIN trades t ON t.trading_system_id = s.id
+         ${where} GROUP BY s.id
+         ORDER BY CASE s.status WHEN 'active' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, s.updated_at DESC`
+      ).bind(...values).all();
+      return c.json(jsonRpcResult(systems.results, id));
+    }
+
+    case 'get_system': {
+      if (!params?.id) return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
+      const system = await db.prepare('SELECT * FROM trading_systems WHERE id = ?').bind(String(params.id)).first();
+      if (!system) return c.json(jsonRpcError(-32000, 'Trading system not found', id), 404);
+      const nodes = await db.prepare(
+        `SELECT n.*, r.title AS rule_title, r.category AS rule_category, r.is_active AS rule_is_active
+         FROM trading_system_nodes n LEFT JOIN trading_rules r ON r.id = n.rule_id
+         WHERE n.system_id = ? ORDER BY n.sort_order ASC, n.id ASC`
+      ).bind(String(params.id)).all();
+      return c.json(jsonRpcResult({ system, nodes: nodes.results, quality:calculateMindmapQuality(nodes.results as Record<string,any>[]) }, id));
+    }
+
+    case 'create_detailed_mindmap': {
+      const p = params || {};
+      const name = String(p.name || '').trim();
+      if (!name || name.length > 100) return c.json(jsonRpcError(-32602, 'Invalid params: name is required and must be <= 100 characters', id), 400);
+      let nodes: MindmapBatchNode[];
+      try { nodes = parseMindmapBatchNodes(p.nodes); }
+      catch (error) { return c.json(jsonRpcError(-32602, `Detailed mind map validation failed: ${error instanceof Error ? error.message : String(error)}`, id),400); }
+      const status = ['draft','active','archived'].includes(String(p.status)) ? String(p.status) : 'draft';
+      const color = /^#[0-9a-f]{6}$/i.test(String(p.color || '')) ? String(p.color) : '#3ec9c5';
+      const category = await resolveActiveMindmapCategory(db, p.category);
+      if (!category) return c.json(jsonRpcError(-32602, 'Invalid params: mind map category does not exist or is disabled', id),400);
+      let resourceUrl: string | null;
+      try { resourceUrl = normalizeExternalUrl(p.resource_url); }
+      catch (error) { return c.json(jsonRpcError(-32602,error instanceof Error ? error.message : 'Invalid resource URL',id),400); }
+      const created = await db.prepare(
+        `INSERT INTO trading_systems(name,category,description,resource_url,markets,timeframes,status,color) VALUES(?,?,?,?,?,?,?,?)`
+      ).bind(name,category,p.description ? String(p.description) : null,resourceUrl,p.markets ? String(p.markets) : null,p.timeframes ? String(p.timeframes) : null,status,color).run();
+      const systemId = Number(created.meta.last_row_id);
+      const root = await db.prepare(`INSERT INTO trading_system_nodes(system_id,title,content,node_type,sort_order) VALUES(?,?,?,'root',0)`)
+        .bind(systemId,name,p.description ? String(p.description) : '详细脑图根节点').run();
+      const rootId = Number(root.meta.last_row_id);
+      try {
+        const report = await insertMindmapBatchNodes(db,systemId,rootId,nodes);
+        return c.json(jsonRpcResult({
+          success:true,id:systemId,system_id:systemId,root_id:rootId,
+          node_count:report.created + 1,created_nodes:report.created,
+          max_depth:report.max_depth + 1,top_level_count:report.top_level_count,
+          node_ids:report.node_ids,
+          quality:'detailed',message:'详细脑图已一次性创建；请调用 get_system 检查具体内容'
+        },id));
+      } catch (error) {
+        await db.batch([
+          db.prepare('DELETE FROM trading_system_nodes WHERE system_id=?').bind(systemId),
+          db.prepare('DELETE FROM trading_systems WHERE id=?').bind(systemId)
+        ]);
+        return c.json(jsonRpcError(-32602,`Detailed mind map creation failed: ${error instanceof Error ? error.message : String(error)}`,id),400);
+      }
+    }
+
+    case 'update_system': {
+      const p = params || {};
+      if (!p.id) return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
+      if (p.status !== undefined && !['draft', 'active', 'archived'].includes(String(p.status))) {
+        return c.json(jsonRpcError(-32602, 'Invalid status', id), 400);
+      }
+      if (p.color !== undefined && !/^#[0-9a-f]{6}$/i.test(String(p.color))) {
+        return c.json(jsonRpcError(-32602, 'Invalid color', id), 400);
+      }
+      if (p.category !== undefined) {
+        const category = await resolveActiveMindmapCategory(db, p.category);
+        if (!category) return c.json(jsonRpcError(-32602, 'Invalid or disabled mind map category', id), 400);
+        p.category = category;
+      }
+      if (p.resource_url !== undefined) {
+        try { p.resource_url = normalizeExternalUrl(p.resource_url); }
+        catch (error) { return c.json(jsonRpcError(-32602, error instanceof Error ? error.message : 'Invalid resource URL', id), 400); }
+      }
+      const fields: string[] = [];
+      const values: any[] = [];
+      for (const field of ['name', 'category', 'description', 'resource_url', 'markets', 'timeframes', 'status', 'color']) {
+        if (p[field] !== undefined) { fields.push(`${field} = ?`); values.push(p[field]); }
+      }
+      if (!fields.length) return c.json(jsonRpcError(-32602, 'No fields to update', id), 400);
+      fields.push("updated_at = datetime('now')");
+      values.push(String(p.id));
+      const result = await db.prepare(`UPDATE trading_systems SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
+      if (!result.meta.changes) return c.json(jsonRpcError(-32000, 'Trading system not found', id), 404);
+      if (p.name !== undefined) {
+        await db.prepare("UPDATE trading_system_nodes SET title = ?, updated_at = datetime('now') WHERE system_id = ? AND parent_id IS NULL")
+          .bind(String(p.name), String(p.id)).run();
+      }
+      return c.json(jsonRpcResult({ success: true, id: p.id }, id));
+    }
+
+    default:
+      return c.json(jsonRpcError(-32601, `Method not found: ${method}`, id), 404);
+  }
   } catch (err: any) {
     return c.json(jsonRpcError(-32603, `Internal error: ${err.message}`, id), 500);
   }
-});
+}
 
 // ===================== 辅助函数 =====================
+
+// 查询导出 Workflow 实例的状态；实例不存在（或当前环境没有 Workflow 绑定）时返回 null。
+async function readExportInstanceStatus(env:Bindings,jobId:string){
+  try{return await(await env.BACKUP_WORKFLOW.get(jobId)).status();}
+  catch{return null;}
+}
+
+function boundedInteger(value: unknown, fallback: number, minimum: number, maximum: number): number {
+  const parsed = Number.parseInt(String(value ?? ''), 10);
+  return Number.isFinite(parsed) ? Math.min(Math.max(parsed, minimum), maximum) : fallback;
+}
+
+/** 把 zod 的 issues 压成一行可读文本，放进 JSON-RPC error message，方便 MCP 客户端的模型自行修正参数。 */
+function formatZodIssues(error: z.ZodError): string {
+  return error.issues.map(issue => `${issue.path.join('.') || '(root)'}: ${issue.message}`).join('; ');
+}
 
 async function updateMonthlyStats(db: D1Database, entryTime: string | null) {
   if (!entryTime) return;

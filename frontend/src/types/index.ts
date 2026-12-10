@@ -20,6 +20,7 @@ export interface Trade {
   exit_type?: string | null
   return_amount?: number | null
   risk_reward_ratio?: number | null
+  effective_rr?: number | null
   result?: '胜' | '败' | '平' | null
   review?: string | null
   daily_chart_id?: number | null

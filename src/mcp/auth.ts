@@ -1,7 +1,7 @@
 import type { Context } from 'hono';
 import type { AppEnv } from '../app-types';
 import { sha256Text } from '../lib/crypto';
-import { jsonRpcError, type JsonRpcResponse } from './protocol';
+import { jsonRpcError, type JsonRpcResponse, type McpPermission } from './protocol';
 
 export async function hashMcpToken(token: string): Promise<string> {
   return `sha256$${await sha256Text(token)}$${token.slice(-4)}`;
@@ -14,7 +14,7 @@ export function maskMcpToken(storedToken: string): string {
 
 export async function authenticateMcpRequest(
   context: Context<AppEnv>
-): Promise<{ authorized: boolean; permissions?: string; error?: JsonRpcResponse }> {
+): Promise<{ authorized: boolean; permissions?: McpPermission; error?: JsonRpcResponse }> {
   const authHeader = context.req.header('Authorization');
   if (!authHeader?.startsWith('Bearer ')) {
     return { authorized: false, error: jsonRpcError(-32001, 'Unauthorized: missing or invalid Bearer token', null) };
@@ -31,5 +31,7 @@ export async function authenticateMcpRequest(
 
   await context.env.DB.prepare("UPDATE mcp_tokens SET token = ?, last_used_at = datetime('now') WHERE id = ?")
     .bind(storedToken, record.id).run();
-  return { authorized: true, permissions: record.permissions || 'read' };
+  // 数据库里的未知权限值一律按最低权限 read 处理。
+  const permissions: McpPermission = record.permissions === 'admin' || record.permissions === 'write' ? record.permissions : 'read';
+  return { authorized: true, permissions };
 }

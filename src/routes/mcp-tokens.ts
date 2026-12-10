@@ -2,7 +2,9 @@ import type { Hono } from 'hono';
 import { z } from 'zod';
 import type { AppEnv } from '../app-types';
 import { generateToken } from '../lib/crypto';
+import { MCP_TOOLS } from '../mcp/catalog';
 import { hashMcpToken, maskMcpToken } from '../mcp/auth';
+import { MCP_INSTRUCTIONS, MCP_MODERN_VERSION, MCP_SERVER_INFO } from '../mcp/protocol';
 
 type McpTokenRow = {
   id: number;
@@ -19,6 +21,28 @@ const createTokenSchema = z.object({
 });
 
 export function registerMcpTokenRoutes(app: Hono<AppEnv>): void {
+  // 工具目录的单一数据源：MCP 设置页从这里渲染工具列表，不再在前端硬编码。
+  app.get('/api/mcp/tools', context => context.json({
+    server: MCP_SERVER_INFO,
+    protocolVersion: MCP_MODERN_VERSION,
+    instructions: MCP_INSTRUCTIONS,
+    tools: MCP_TOOLS.map(tool => ({
+      name: tool.name,
+      title: tool.title,
+      desc: tool.desc,
+      group: tool.group,
+      write: tool.write,
+      destructive: Boolean(tool.destructive),
+      required: (tool.inputSchema?.required as string[] | undefined) ?? [],
+      properties: Object.entries((tool.inputSchema?.properties as Record<string, any> | undefined) ?? {}).map(([key, schema]) => ({
+        key,
+        type: schema.type ?? (schema.anyOf ? 'string|null' : undefined),
+        enum: schema.enum,
+        description: schema.description
+      }))
+    }))
+  }));
+
   app.get('/api/mcp/tokens', async context => {
     const database = context.env.DB;
     const tokens = await database.prepare(

@@ -11,15 +11,20 @@ const dialog = useDialog()
 const collapsed = ref(window.innerWidth < 900)
 
 const glyph = (value: string) => () => h(NIcon, null, { default: () => h('span', { class: 'menu-glyph' }, value) })
+// 导航只定义一次：桌面侧栏用完整名称，手机底部标签栏用短名称。
+const navItems = [
+  { key: '/dashboard', label: '数据看板', short: '看板', icon: '▦' },
+  { key: '/journal', label: '交易日志', short: '日志', icon: '◆' },
+  { key: '/images', label: '图片图床', short: '图床', icon: '▧' },
+  { key: '/systems', label: '脑图', short: '脑图', icon: '⌘' },
+  { key: '/rules', label: '交易规则', short: '规则', icon: '▽' },
+  { key: '/settings', label: '设置', short: '设置', icon: '✦' },
+  { key: '/mcp', label: 'MCP 服务', short: 'MCP', icon: '▤' }
+]
 const menuOptions = [
-  { label: '数据看板', key: '/dashboard', icon: glyph('▦') },
-  { label: '交易日志', key: '/journal', icon: glyph('◆') },
-  { label: '图片图床', key: '/images', icon: glyph('▧') },
-  { label: '脑图', key: '/systems', icon: glyph('⌘') },
-  { label: '交易规则', key: '/rules', icon: glyph('▽') },
+  ...navItems.slice(0, 5).map(item => ({ label: item.label, key: item.key, icon: glyph(item.icon) })),
   { type: 'divider', key: 'd1' },
-  { label: '设置', key: '/settings', icon: glyph('✦') },
-  { label: 'MCP 服务', key: '/mcp', icon: glyph('▤') }
+  ...navItems.slice(5).map(item => ({ label: item.label, key: item.key, icon: glyph(item.icon) }))
 ]
 const activeKey = computed(() => route.path)
 
@@ -54,5 +59,12 @@ function logout() {
         <transition name="page" mode="out-in"><component :is="Component" /></transition>
       </router-view>
     </main>
+    <!-- 手机端主导航：固定在底部，不占用内容宽度 -->
+    <nav class="mobile-tabbar" aria-label="主导航">
+      <button v-for="item in navItems" :key="item.key" type="button" :class="{ active: route.path === item.key }" :aria-current="route.path === item.key ? 'page' : undefined" @click="router.push(item.key)">
+        <i>{{ item.icon }}</i><span>{{ item.short }}</span>
+      </button>
+      <button type="button" class="exit" aria-label="退出登录" @click="logout"><i>↪</i><span>退出</span></button>
+    </nav>
   </div>
 </template>

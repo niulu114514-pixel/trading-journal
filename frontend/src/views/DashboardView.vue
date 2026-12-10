@@ -1,23 +1,37 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
 
-interface Overview { total: number; total_return: number; wins: number; losses: number; breakevens: number; avg_rr: number; expectancy:number; gross_profit:number; gross_loss:number; best_trade:number; worst_trade:number; snapshot_trades:number }
+interface Overview { total: number; total_return: number; wins: number; losses: number; breakevens: number; avg_rr: number; expectancy:number; gross_profit:number; gross_loss:number; best_trade:number; worst_trade:number; snapshot_trades:number; total_lots:number; avg_win:number; avg_loss:number; rr_count:number; system_linked:number }
 interface SeriesItem { period: string; trades: number; wins: number; losses: number; total_return: number }
 interface SymbolStat { symbol: string; trades: number; total_return: number; avg_rr: number }
+interface DaySummary { total:number; wins:number; losses:number; breakevens:number; total_return:number; total_lots:number; expectancy:number; avg_win:number; avg_loss:number; best_trade:number; worst_trade:number; avg_rr:number }
+interface DayTrade { id:number; symbol:string; direction:string; lots:number; entry_time:string; return_amount:number|null; risk_reward_ratio:number|null; effective_rr:number|null; result:string|null; timeframe:string|null; exit_type:string|null }
 
+const router = useRouter()
+const message = useMessage()
 const today = new Date()
 const loading = ref(true)
 const calendarLoading = ref(false)
 const calendarMonth = ref(toMonthKey(today))
-const overview = ref<Overview>({ total: 0, total_return: 0, wins: 0, losses: 0, breakevens: 0, avg_rr: 0,expectancy:0,gross_profit:0,gross_loss:0,best_trade:0,worst_trade:0,snapshot_trades:0 })
+const overview = ref<Overview>({ total: 0, total_return: 0, wins: 0, losses: 0, breakevens: 0, avg_rr: 0,expectancy:0,gross_profit:0,gross_loss:0,best_trade:0,worst_trade:0,snapshot_trades:0,total_lots:0,avg_win:0,avg_loss:0,rr_count:0,system_linked:0 })
 const series = ref<SeriesItem[]>([])
 const symbols = ref<SymbolStat[]>([])
 const weekdays = ['一', '二', '三', '四', '五', '六', '日']
 let calendarRequest = 0
+const showDay = ref(false)
+const dayLoading = ref(false)
+const dayDate = ref('')
+const daySummary = ref<DaySummary | null>(null)
+const dayTrades = ref<DayTrade[]>([])
+let dayRequest = 0
 
 const winRate = computed(() => overview.value.total ? overview.value.wins / overview.value.total * 100 : 0)
 const profitFactor = computed(() => overview.value.gross_loss ? overview.value.gross_profit / overview.value.gross_loss : overview.value.gross_profit ? Infinity : 0)
+const totalLots = computed(() => Number(overview.value.total_lots || 0))
+const dayWinRate = computed(() => daySummary.value?.total ? daySummary.value.wins / daySummary.value.total * 100 : 0)
 const bestSymbol = computed(() => [...symbols.value].sort((a,b)=>Number(b.total_return)-Number(a.total_return))[0])
 const monthReturn = computed(() => series.value.reduce((sum,item)=>sum+Number(item.total_return||0),0))
 const monthTrades = computed(() => series.value.reduce((sum,item)=>sum+Number(item.trades||0),0))
@@ -25,6 +39,10 @@ const maxDailyReturn = computed(() => Math.max(1, ...series.value.map(v => Math.
 const calendarTitle = computed(() => {
   const [year, month] = calendarMonth.value.split('-').map(Number)
   return `${year}年${month}月`
+})
+const dayTitle = computed(() => {
+  if (!dayDate.value) return '当日详情'
+  return `${dayDate.value} ${weekdayLabel(dayDate.value)}`
 })
 const calendarDays = computed(() => {
   const [year, month] = calendarMonth.value.split('-').map(Number)
@@ -59,18 +77,55 @@ function nextMonthKey(monthKey: string) {
   const [year, month] = monthKey.split('-').map(Number)
   return toMonthKey(new Date(year, month, 1))
 }
+function weekdayLabel(key: string) {
+  const [year, month, day] = key.split('-').map(Number)
+  return `周${weekdays[(new Date(year, month - 1, day).getDay() + 6) % 7]}`
+}
 function money(value: number | null | undefined) { const n = Number(value || 0); return `${n >= 0 ? '+' : ''}${n.toFixed(2)}` }
+// 单笔交易可能还没有结果，null 要显示为「—」而不是 +0.00。
+function tradeMoney(value: number | null | undefined) { return value === null || value === undefined || !Number.isFinite(Number(value)) ? '—' : money(value) }
+function ratio(value: number | null | undefined) { return value === null || value === undefined || !Number.isFinite(Number(value)) ? '—' : Number(value).toFixed(2) }
+function signClass(value: number | null | undefined) { return Number(value || 0) >= 0 ? 'positive' : 'negative' }
+function resultType(result: string | null) { return result === '胜' ? 'success' : result === '败' ? 'error' : 'default' }
+function tradeClock(entryTime: string) {
+  const match = /(?:T| )(\d{2}:\d{2})/.exec(entryTime || '')
+  return match ? match[1] : '—'
+}
+function splitTimeframes(value: unknown) { return [...new Set(String(value ?? '').split(/[,，]/).map(v => v.trim()).filter(Boolean))] }
 function changeMonth(offset: number) {
   const [year, month] = calendarMonth.value.split('-').map(Number)
   calendarMonth.value = toMonthKey(new Date(year, month - 1 + offset, 1))
 }
-function dayTitle(day: { key: string; item?: SeriesItem }) {
-  return day.item ? `${day.key} · ${day.item.trades} 笔 · ${money(day.item.total_return)}` : `${day.key} · 无交易`
+function dayHint(day: { key: string; item?: SeriesItem }) {
+  return day.item ? `${day.key} · ${day.item.trades} 笔 · ${money(day.item.total_return)}，点击查看详情` : `${day.key} · 无交易`
 }
 function dayStyle(day: { item?: SeriesItem; intensity: number }) {
   if (!day.item) return undefined
   const color = Number(day.item.total_return) > 0 ? '53, 199, 122' : Number(day.item.total_return) < 0 ? '239, 98, 98' : '124, 135, 155'
   return { background: `rgba(${color}, ${day.intensity})` }
+}
+
+async function openDay(key: string) {
+  dayDate.value = key
+  showDay.value = true
+  dayLoading.value = true
+  daySummary.value = null
+  dayTrades.value = []
+  const request = ++dayRequest
+  try {
+    const data = await api.get<{ summary: DaySummary; trades: DayTrade[] }>(`/stats/day?date=${key}`)
+    if (request !== dayRequest) return
+    daySummary.value = data.summary
+    dayTrades.value = data.trades || []
+  } catch (error) {
+    if (request === dayRequest) message.error(error instanceof Error ? error.message : '当日详情加载失败')
+  } finally {
+    if (request === dayRequest) dayLoading.value = false
+  }
+}
+function openTrade(id: number) {
+  showDay.value = false
+  router.push({ path: '/journal', query: { trade: String(id) } })
 }
 
 async function loadCalendar() {
@@ -106,33 +161,69 @@ onMounted(load)
     <div v-if="loading" class="loading-center"><n-spin size="large" /></div>
     <template v-else>
       <div class="metric-grid">
-        <div class="panel metric-card"><div class="metric-label">总交易</div><div class="metric-value">{{ overview.total || 0 }}</div></div>
-        <div class="panel metric-card"><div class="metric-label">总盈亏</div><div class="metric-value" :class="overview.total_return>=0?'positive':'negative'">{{ money(overview.total_return) }}</div></div>
-        <div class="panel metric-card"><div class="metric-label">胜率</div><div class="metric-value positive">{{ winRate.toFixed(1) }}%</div><div class="metric-note">胜 {{ overview.wins }} / 败 {{ overview.losses }} / 平 {{ overview.breakevens }}</div></div>
-        <div class="panel metric-card"><div class="metric-label">平均风险/回报比</div><div class="metric-value">{{ overview.avg_rr ? Number(overview.avg_rr).toFixed(2) : '—' }}</div></div>
-        <div class="panel metric-card"><div class="metric-label">单笔期望</div><div class="metric-value" :class="overview.expectancy>=0?'positive':'negative'">{{ money(overview.expectancy) }}</div><div class="metric-note">平均每笔交易结果</div></div>
+        <div class="panel metric-card"><div class="metric-label">总交易</div><div class="metric-value">{{ overview.total || 0 }}</div><div class="metric-note">胜 {{ overview.wins }} / 败 {{ overview.losses }} / 平 {{ overview.breakevens }}</div></div>
+        <div class="panel metric-card"><div class="metric-label">总手数</div><div class="metric-value">{{ totalLots.toFixed(2) }}</div><div class="metric-note">全部交易手数合计</div></div>
+        <div class="panel metric-card"><div class="metric-label">总盈亏</div><div class="metric-value" :class="signClass(overview.total_return)">{{ money(overview.total_return) }}</div></div>
+        <div class="panel metric-card"><div class="metric-label">胜率</div><div class="metric-value positive">{{ winRate.toFixed(1) }}%</div><div class="metric-note">盈利笔数 ÷ 总交易</div></div>
+        <div class="panel metric-card"><div class="metric-label">平均风险/回报比</div><div class="metric-value">{{ ratio(overview.avg_rr) }}</div><div class="metric-note">{{ overview.rr_count ? `盈利单平均幅度 ÷ 亏损单平均幅度 · ${overview.rr_count} 笔` : '需同时填写开仓价和平仓价' }}</div></div>
+        <div class="panel metric-card"><div class="metric-label">单笔期望</div><div class="metric-value" :class="signClass(overview.expectancy)">{{ money(overview.expectancy) }}</div><div class="metric-note">平均每笔交易结果</div></div>
         <div class="panel metric-card"><div class="metric-label">利润因子</div><div class="metric-value">{{profitFactor===Infinity?'∞':profitFactor.toFixed(2)}}</div><div class="metric-note">总盈利 ÷ 总亏损</div></div>
-        <div class="panel metric-card"><div class="metric-label">系统版本锁定</div><div class="metric-value">{{overview.snapshot_trades||0}}</div><div class="metric-note">共 {{overview.total||0}} 笔历史交易</div></div>
+        <div class="panel metric-card"><div class="metric-label">系统版本锁定</div><div class="metric-value">{{overview.snapshot_trades||0}}</div><div class="metric-note">{{ overview.system_linked ? `已关联系统 ${overview.system_linked} / ${overview.total} 笔` : '暂无交易关联交易系统' }}</div></div>
       </div>
-      <div class="dashboard-insights panel"><div><span>最佳单笔</span><strong class="positive">{{money(overview.best_trade)}}</strong></div><div><span>最差单笔</span><strong class="negative">{{money(overview.worst_trade)}}</strong></div><div><span>{{calendarTitle}}盈亏</span><strong :class="monthReturn>=0?'positive':'negative'">{{money(monthReturn)}}</strong><small>{{monthTrades}} 笔交易</small></div><div><span>表现最佳品种</span><strong>{{bestSymbol?.symbol||'—'}}</strong><small v-if="bestSymbol">{{money(bestSymbol.total_return)}}</small></div></div>
+      <div class="dashboard-insights panel"><div><span>最佳单笔</span><strong class="positive">{{money(overview.best_trade)}}</strong></div><div><span>最差单笔</span><strong class="negative">{{money(overview.worst_trade)}}</strong></div><div><span>{{calendarTitle}}盈亏</span><strong :class="signClass(monthReturn)">{{money(monthReturn)}}</strong><small>{{monthTrades}} 笔交易</small></div><div><span>表现最佳品种</span><strong>{{bestSymbol?.symbol||'—'}}</strong><small v-if="bestSymbol">{{money(bestSymbol.total_return)}}</small></div></div>
       <div class="content-grid">
         <div class="panel calendar-panel">
-          <div class="panel-head calendar-head"><div><h3>盈亏日历</h3><span class="subtle">每日净盈亏与交易笔数</span></div><div class="calendar-nav"><n-button quaternary size="tiny" aria-label="上个月" @click="changeMonth(-1)">‹</n-button><button type="button" @click="calendarMonth=toMonthKey(today)">{{calendarTitle}}</button><n-button quaternary size="tiny" aria-label="下个月" @click="changeMonth(1)">›</n-button></div></div>
+          <div class="panel-head calendar-head"><div><h3>盈亏日历</h3><span class="subtle">点击有交易的日期查看当天详情</span></div><div class="calendar-nav"><n-button quaternary size="tiny" aria-label="上个月" @click="changeMonth(-1)">‹</n-button><button type="button" @click="calendarMonth=toMonthKey(today)">{{calendarTitle}}</button><n-button quaternary size="tiny" aria-label="下个月" @click="changeMonth(1)">›</n-button></div></div>
           <div class="panel-body calendar-body" :class="{loading:calendarLoading}">
             <div class="calendar-weekdays"><span v-for="weekday in weekdays" :key="weekday">{{weekday}}</span></div>
             <div class="calendar-grid">
-              <div v-for="day in calendarDays" :key="day.key" class="calendar-day" :class="{muted:!day.inMonth,today:day.isToday,profit:Number(day.item?.total_return)>0,loss:Number(day.item?.total_return)<0,flat:day.item&&Number(day.item.total_return)===0}" :style="dayStyle(day)" :title="dayTitle(day)">
+              <button v-for="day in calendarDays" :key="day.key" type="button" class="calendar-day" :class="{muted:!day.inMonth,today:day.isToday,profit:Number(day.item?.total_return)>0,loss:Number(day.item?.total_return)<0,flat:day.item&&Number(day.item.total_return)===0}" :style="dayStyle(day)" :disabled="!day.inMonth||!day.item" :aria-label="dayHint(day)" :title="dayHint(day)" @click="openDay(day.key)">
                 <span>{{day.day}}</span><strong v-if="day.item">{{money(day.item.total_return)}}</strong><small v-if="day.item">{{day.item.trades}} 笔</small>
-              </div>
+              </button>
             </div>
             <div class="calendar-legend"><span><i class="loss"></i>亏损</span><span><i class="empty"></i>无交易</span><span><i class="profit"></i>盈利</span></div>
           </div>
         </div>
         <div class="panel"><div class="panel-head"><h3>品种统计</h3><span class="subtle">按交易次数</span></div><div class="symbol-list">
-          <div v-for="item in symbols" :key="item.symbol" class="symbol-row"><strong>{{ item.symbol }}</strong><span>{{ item.trades }} 笔</span><b :class="item.total_return>=0?'positive':'negative'">{{ money(item.total_return) }}</b><small>RR {{ item.avg_rr ? Number(item.avg_rr).toFixed(2) : '—' }}</small></div>
+          <div v-for="item in symbols" :key="item.symbol" class="symbol-row"><strong>{{ item.symbol }}</strong><span>{{ item.trades }} 笔</span><b :class="signClass(item.total_return)">{{ money(item.total_return) }}</b><small>RR {{ ratio(item.avg_rr) }}</small></div>
           <div v-if="!symbols.length" class="empty-box"><strong>暂无品种数据</strong></div>
         </div></div>
       </div>
     </template>
+
+    <n-modal v-model:show="showDay" preset="card" :title="dayTitle" class="day-modal">
+      <div v-if="dayLoading" class="loading-center" style="min-height:180px"><n-spin size="small" /></div>
+      <template v-else-if="daySummary">
+        <div class="day-stats">
+          <div><span>交易笔数</span><strong>{{ daySummary.total || 0 }}</strong></div>
+          <div><span>胜率</span><strong class="positive">{{ dayWinRate.toFixed(1) }}%</strong></div>
+          <div><span>胜 / 败 / 平</span><strong>{{ daySummary.wins || 0 }} / {{ daySummary.losses || 0 }} / {{ daySummary.breakevens || 0 }}</strong></div>
+          <div><span>净盈亏</span><strong :class="signClass(daySummary.total_return)">{{ money(daySummary.total_return) }}</strong></div>
+          <div><span>总手数</span><strong>{{ Number(daySummary.total_lots || 0).toFixed(2) }}</strong></div>
+          <div><span>平均每笔</span><strong :class="signClass(daySummary.expectancy)">{{ money(daySummary.expectancy) }}</strong></div>
+          <div><span>平均风险/回报比</span><strong>{{ ratio(daySummary.avg_rr) }}</strong></div>
+          <div><span>最佳 / 最差</span><strong><b class="positive">{{ money(daySummary.best_trade) }}</b> / <b class="negative">{{ money(daySummary.worst_trade) }}</b></strong></div>
+        </div>
+        <div class="day-trade-list">
+          <button v-for="trade in dayTrades" :key="trade.id" type="button" class="day-trade" @click="openTrade(trade.id)">
+            <div class="day-trade-main">
+              <time>{{ tradeClock(trade.entry_time) }}</time>
+              <strong>{{ trade.symbol }}</strong>
+              <n-tag size="small" :type="trade.direction==='多'?'success':'error'" :bordered="false">{{ trade.direction }}</n-tag>
+              <span>{{ trade.lots }} 手</span>
+              <n-tag size="small" :type="resultType(trade.result)" :bordered="false">{{ trade.result || '待定' }}</n-tag>
+              <b class="day-trade-return" :class="signClass(trade.return_amount)">{{ tradeMoney(trade.return_amount) }}</b>
+            </div>
+            <div class="day-trade-meta">
+              <span>{{ splitTimeframes(trade.timeframe).join(' / ') || '—' }}</span>
+              <span v-if="trade.exit_type">出场：{{ trade.exit_type }}</span>
+              <span>RR {{ ratio(trade.effective_rr ?? trade.risk_reward_ratio) }}</span>
+            </div>
+          </button>
+          <div v-if="!dayTrades.length" class="empty-box compact"><strong>当天没有交易</strong></div>
+        </div>
+        <p v-if="dayTrades.length" class="day-hint">点击任意一笔可查看完整详情</p>
+      </template>
+    </n-modal>
   </section>
 </template>

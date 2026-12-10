@@ -37,6 +37,24 @@ const backups = ref<BackupEntry[]>([]);
 const backupName = ref("");
 const backupBusy = ref(false);
 let backupPoll: number | undefined;
+// 导出到本地：后台打包成 ZIP，轮询进度，完成后自动下载；24 小时内可重复下载同一份导出包。
+interface ExportResult {
+  download_url: string;
+  filename: string;
+  size: number;
+  entries: number;
+  expires_at: string;
+}
+interface ExportJob {
+  jobId: string;
+  status: "queued" | "running" | "complete" | "failed" | "expired";
+  done?: number;
+  total?: number;
+  result?: ExportResult;
+  error?: string;
+}
+const exportJobs = reactive<Record<string, ExportJob>>({});
+const exportTimers = new Set<number>();
 const maintenancePolls = new Set<number>();
 const categories: Record<string, string> = {
   symbol: "交易品种",
@@ -357,6 +375,115 @@ function backupStatus(item: BackupEntry) {
       ? "备份中"
       : "失败";
 }
+function stopExportTimer(timer: number) {
+  clearInterval(timer);
+  exportTimers.delete(timer);
+}
+function exportBusy(item: BackupEntry) {
+  const job = exportJobs[item.id];
+  return !!job && (job.status === "queued" || job.status === "running");
+}
+function exportLabel(item: BackupEntry) {
+  const job = exportJobs[item.id];
+  if (!job || job.status === "failed" || job.status === "expired")
+    return "导出到本地";
+  if (job.status === "queued") return "排队中…";
+  if (job.status === "running")
+    return `打包中 ${job.done ?? 0}/${job.total ?? "?"}`;
+  return "下载到本地";
+}
+function exportTitle(item: BackupEntry) {
+  const job = exportJobs[item.id];
+  if (job?.status === "complete" && job.result) {
+    const until = new Date(job.result.expires_at).toLocaleString("zh-CN", {
+      month: "numeric",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    return `${job.result.filename} · ${readableSize(job.result.size)} · ${until} 前可重复下载`;
+  }
+  return "把这份备份（数据库 + 全部图片）打包成 ZIP，保存到本机";
+}
+function saveExportFile(result: ExportResult) {
+  // 同源地址会带上会话 Cookie；服务端返回 attachment，浏览器直接存入「下载」。
+  const link = document.createElement("a");
+  link.href = result.download_url;
+  link.download = result.filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+async function exportBackup(item: BackupEntry) {
+  const existing = exportJobs[item.id];
+  if (existing?.status === "complete" && existing.result)
+    return saveExportFile(existing.result);
+  try {
+    const started = await api.post<{ job_id: string }>(
+      `/backups/${item.id}/export`,
+      {},
+    );
+    const jobId = started.job_id;
+    exportJobs[item.id] = { jobId, status: "queued" };
+    message.info("已开始在后台打包，完成后会自动下载");
+    const startedAt = Date.now();
+    const timer = window.setInterval(async () => {
+      try {
+        const job = await api.get<any>(
+          `/backups/${item.id}/export?job=${jobId}`,
+        );
+        if (exportJobs[item.id]?.jobId !== jobId)
+          return stopExportTimer(timer);
+        if (job.status === "queued" || job.status === "running") {
+          if (Date.now() - startedAt > 10 * 60 * 1000) {
+            stopExportTimer(timer);
+            exportJobs[item.id] = {
+              jobId,
+              status: "failed",
+              error: "导出超时，请重试",
+            };
+            return message.error("导出超时，请重试");
+          }
+          exportJobs[item.id] = {
+            jobId,
+            status: job.status,
+            done: job.progress?.done,
+            total: job.progress?.total,
+          };
+          return;
+        }
+        stopExportTimer(timer);
+        exportJobs[item.id] = {
+          jobId,
+          status: job.status,
+          result: job.result,
+          error: job.error,
+        };
+        if (job.status === "complete" && job.result) {
+          saveExportFile(job.result);
+          message.success(
+            `已导出 ${job.result.entries} 个文件（${readableSize(job.result.size)}）`,
+          );
+        } else if (job.status === "expired") {
+          message.error("导出包已过期，请重新导出");
+        } else {
+          message.error(job.error || "导出失败，请重试", { duration: 6000 });
+        }
+      } catch (error) {
+        stopExportTimer(timer);
+        exportJobs[item.id] = {
+          jobId,
+          status: "failed",
+          error: error instanceof Error ? error.message : "导出失败，请重试",
+        };
+        message.error(error instanceof Error ? error.message : "导出失败");
+      }
+    }, 1500);
+    exportTimers.add(timer);
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : "无法启动导出任务");
+  }
+}
 onMounted(() => {
   void load();
   backupPoll = window.setInterval(() => {
@@ -370,6 +497,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   clearInterval(backupPoll);
   maintenancePolls.forEach((timer) => clearInterval(timer));
+  exportTimers.forEach((timer) => clearInterval(timer));
 });
 </script>
 
@@ -552,7 +680,7 @@ onBeforeUnmount(() => {
             </div>
             <n-alert type="info" :bordered="false"
               >敏感配置使用 AES-GCM
-              加密；未变化图片按内容指纹复用。任务进入后台后可以安全离开页面，恢复前会先校验清单和全部对象。</n-alert
+              加密；未变化图片按内容指纹复用。Telegram 图床的图片会在备份时下载并一并保存，恢复后统一存回 R2。任务进入后台后可以安全离开页面，恢复前会先校验清单和全部对象。「导出到本地」会把备份打包成 ZIP 保存到你的设备，服务器上的导出包 24 小时后自动清理。</n-alert
             >
             <div class="backup-list">
               <article v-for="item in backups" :key="item.id">
@@ -579,11 +707,22 @@ onBeforeUnmount(() => {
                   "
                   size="small"
                   >{{ backupStatus(item) }}</n-tag
-                ><n-button
+                >
+              <div class="backup-actions">
+                <n-button
                   size="tiny"
                   :disabled="item.status !== 'completed' || backupBusy"
                   @click="verifyBackup(item)"
                   >校验</n-button
+                ><n-button
+                  size="tiny"
+                  type="primary"
+                  ghost
+                  :loading="exportBusy(item)"
+                  :disabled="item.status !== 'completed'"
+                  :title="exportTitle(item)"
+                  @click="exportBackup(item)"
+                  >{{ exportLabel(item) }}</n-button
                 ><n-button
                   size="tiny"
                   :disabled="item.status !== 'completed' || backupBusy"
@@ -597,6 +736,7 @@ onBeforeUnmount(() => {
                   @click="removeBackup(item)"
                   >删除</n-button
                 >
+              </div>
               </article>
               <div v-if="!backups.length" class="empty-box">
                 <strong>还没有完整备份</strong

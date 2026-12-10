@@ -30,6 +30,7 @@ describe('Worker security boundaries',()=>{
     const response=await SELF.fetch('https://example.com/api/auth/status')
     expect(response.status).toBe(200)
     expect(response.headers.get('strict-transport-security')).toContain('max-age=31536000')
+    expect(response.headers.get('x-robots-tag')).toContain('noindex')
     expect(response.headers.get('access-control-allow-origin')).toBeNull()
     expect(response.headers.get('x-request-id')).toBeTruthy()
     expect(response.headers.get('x-d1-bookmark')).toBeTruthy()

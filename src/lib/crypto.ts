@@ -8,6 +8,11 @@ export async function sha256Text(value: string): Promise<string> {
   return toHex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
 }
 
+/** 二进制内容指纹，用于备份共享对象池去重。 */
+export async function sha256Bytes(data: ArrayBuffer): Promise<string> {
+  return toHex(await crypto.subtle.digest('SHA-256', data));
+}
+
 export function toBase64Url(bytes: ArrayBuffer | Uint8Array): string {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   let binary = '';

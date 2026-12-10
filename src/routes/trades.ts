@@ -1,18 +1,25 @@
 import type { Hono } from 'hono';
 import { z } from 'zod';
 import type { AppEnv } from '../app-types';
-import { monthBounds } from '../lib/stats';
-import { normalizeTradeTimeframes } from '../lib/trades';
+import { effectiveRiskRewardSql, isValidDateKey, monthBounds } from '../lib/stats';
+import { normalizeEntryTime, normalizeTradeTimeframes } from '../lib/trades';
 
 const timeframeSchema = z.union([
   z.string().min(1).max(255),
   z.array(z.string().min(1).max(20)).min(1).max(20)
 ]).transform(value => normalizeTradeTimeframes(value)).pipe(z.string().min(1).max(255));
 
-const tradeFieldsSchema = z.object({
+const entryTimeSchema = z.string().min(1).max(60).transform((value, context) => {
+  const normalized = normalizeEntryTime(value);
+  if (!normalized) context.addIssue({ code: 'custom', message: 'entry_time 无法识别，请使用 YYYY-MM-DD HH:mm 或 ISO 8601 格式' });
+  return normalized;
+});
+
+/** 交易字段的唯一校验入口：网页表单、MCP add_trade / update_trade 共用，保证两边写入的数据形状一致。 */
+export const tradeFieldsSchema = z.object({
   symbol: z.string().min(1).max(50).optional(),
   code: z.string().min(1).max(20).nullable().optional(),
-  entry_time: z.string().min(10).max(40).nullable().optional(),
+  entry_time: entryTimeSchema.nullable().optional(),
   lots: z.number().min(0.0001).max(1e6).optional(),
   entry_price: z.number().min(0).max(1e12).nullable().optional(),
   exit_price: z.number().min(0).max(1e12).nullable().optional(),
@@ -46,8 +53,7 @@ function boundedInteger(value: string | undefined, fallback: number, minimum: nu
 }
 
 function isCalendarDate(value: string): boolean {
-  if (!/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(value)) return false;
-  return new Date(`${value}T00:00:00.000Z`).toISOString().slice(0, 10) === value;
+  return isValidDateKey(value);
 }
 
 export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteDependencies): void {
@@ -137,6 +143,7 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
       .bind(...parameters).first<{ total: number }>();
     const trades = await context.env.DB.prepare(
       `SELECT t.*, COALESCE(ss.system_name,s.name) AS trading_system_name,
+        ${effectiveRiskRewardSql('t')} AS effective_rr,
         dc.id AS daily_chart_id,dc.image_url AS daily_chart_image,
         CASE WHEN ss.id IS NULL THEN 0 ELSE 1 END AS strategy_snapshot_locked
        FROM trades t LEFT JOIN trading_systems s ON s.id=t.trading_system_id
@@ -151,6 +158,7 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
     const id = context.req.param('id');
     const trade = await context.env.DB.prepare(
       `SELECT t.*, COALESCE(ss.system_name,s.name) AS trading_system_name,
+       ${effectiveRiskRewardSql('t')} AS effective_rr,
        dc.id AS daily_chart_id,dc.image_url AS daily_chart_image,
        ss.version_id AS strategy_version_id,ss.created_at AS strategy_snapshot_at,
        CASE WHEN ss.id IS NULL THEN 0 ELSE 1 END AS strategy_snapshot_locked

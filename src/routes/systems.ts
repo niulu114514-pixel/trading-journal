@@ -6,7 +6,6 @@ import {
   calculateMindmapQuality,
   cloneMindmap,
   isAvailableSystemNodeType,
-  loadMindmapSnapshot,
   replaceMindmapFromSnapshot,
   resolveActiveMindmapCategory,
   saveMindmapVersion
