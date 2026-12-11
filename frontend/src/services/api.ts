@@ -70,6 +70,30 @@ export async function streamEvents(path:string,data:unknown,onEvent:(event:strin
   }
 }
 
+// fetch 拿不到上传进度，分块上传改用 XMLHttpRequest；会话 Cookie 同源自动携带。
+export function uploadBytes<T = unknown>(path:string,body:Blob,onProgress:(sent:number)=>void,signal?:AbortSignal):Promise<T>{
+  return new Promise<T>((resolve,reject)=>{
+    const xhr=new XMLHttpRequest()
+    xhr.open('PUT',`/api${path}`)
+    xhr.setRequestHeader('Content-Type','application/octet-stream')
+    const bookmark=readD1Bookmark()
+    if(bookmark)xhr.setRequestHeader('X-D1-Bookmark',bookmark)
+    xhr.upload.onprogress=event=>{if(event.lengthComputable)onProgress(event.loaded)}
+    xhr.onabort=()=>reject(new ApiError('已取消',0))
+    xhr.onerror=()=>reject(new ApiError('网络连接中断，请检查网络后重试',0))
+    xhr.onload=()=>{
+      saveD1Bookmark(xhr.getResponseHeader('X-D1-Bookmark'))
+      let payload:any={}
+      try{payload=JSON.parse(xhr.responseText)}catch{/* 非 JSON 响应按空内容处理 */}
+      if(xhr.status>=200&&xhr.status<300)return resolve(payload as T)
+      if(xhr.status===401)window.dispatchEvent(new CustomEvent('auth:expired'))
+      reject(new ApiError(payload?.error||payload?.message||`请求失败 (${xhr.status})`,xhr.status,payload))
+    }
+    signal?.addEventListener('abort',()=>xhr.abort(),{once:true})
+    xhr.send(body)
+  })
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, data?: unknown) => request<T>(path, { method: 'POST', body: data === undefined ? undefined : JSON.stringify(data) }),

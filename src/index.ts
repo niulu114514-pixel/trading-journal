@@ -34,6 +34,17 @@ import { ensureSensitiveConfigEncrypted, getAllConfig } from './services/config'
 import { createMaintenanceJob, updateMaintenanceJob } from './services/maintenance-jobs';
 import { exportDownloadResponse, isValidExportJobId, pruneExpiredExports, readExportMeta, readExportStatus, runBackupExport } from './services/backup-export';
 import {
+  abortImport,
+  importPartLength,
+  isValidImportJobId,
+  pruneExpiredImports,
+  readImportStatus,
+  readImportUpload,
+  runBackupImport,
+  saveImportPart,
+  startImportUpload
+} from './services/backup-import';
+import {
   parseMindmapBatchNodes,
   type MindmapBatchNode
 } from './services/mindmap-nodes';
@@ -935,7 +946,7 @@ async function collectReferencedBackupObjectKeys(env:Bindings):Promise<Set<strin
   return referenced;
 }
 
-export async function runBackupObjectGc(env:Bindings,minAgeMs=BACKUP_OBJECT_GC_MIN_AGE_MS):Promise<{scanned:number;deleted:number;referenced:number;skipped_recent:number;expired_exports:number}>{
+export async function runBackupObjectGc(env:Bindings,minAgeMs=BACKUP_OBJECT_GC_MIN_AGE_MS):Promise<{scanned:number;deleted:number;referenced:number;skipped_recent:number;expired_exports:number;expired_imports:number}>{
   const referenced=await collectReferencedBackupObjectKeys(env);
   const cutoff=Date.now()-minAgeMs;
   let cursor:string|undefined,scanned=0,deleted=0,skippedRecent=0;
@@ -952,7 +963,9 @@ export async function runBackupObjectGc(env:Bindings,minAgeMs=BACKUP_OBJECT_GC_M
   }while(cursor);
   // 导出到本地的 ZIP 是临时文件，到期后一并回收；失败不影响对象清理的结果。
   const expiredExports=await pruneExpiredExports(env).catch(()=>0);
-  return {scanned,deleted,referenced:referenced.size,skipped_recent:skippedRecent,expired_exports:expiredExports};
+  // 导入用的上传分块同样是临时文件，一并回收；失败不影响对象清理的结果。
+  const expiredImports=await pruneExpiredImports(env).catch(()=>0);
+  return {scanned,deleted,referenced:referenced.size,skipped_recent:skippedRecent,expired_exports:expiredExports,expired_imports:expiredImports};
 }
 
 async function pruneBackups(env:Bindings,keep:number){
@@ -1076,6 +1089,12 @@ export class BackupWorkflow extends WorkflowEntrypoint<Bindings,BackupWorkflowPa
       if(!params.jobId||!params.backupId)throw new Error('导出任务参数无效');
       // 导出失败不抛出：runBackupExport 会写 failed.json 并返回 ok:false，供前端读取原因。
       return runBackupExport(this.env,step,params.backupId,params.jobId);
+    }
+    if(action==='import_backup'){
+      if(!params.jobId)throw new Error('导入任务参数无效');
+      // 导入失败不抛出：runBackupImport 会写 failed.json 并返回 ok:false，供前端读取原因。
+      // 新备份用现有的校验流程完整复核一遍，通过后才算导入完成。
+      return runBackupImport(this.env,step,params.jobId,backupId=>verifyBackupWithSteps(this.env,step,backupId,'导入复核'));
     }
     if(action==='verify_backup'){
       if(!params.jobId||!params.backupId)throw new Error('备份校验任务参数无效');
@@ -1348,7 +1367,7 @@ app.get('/api/backups/:id/export', async (c) => {
   if(status)return c.json(status);
   // 还没有产生任何导出文件：用 Workflow 实例状态区分「排队中」与「任务不存在」。
   // 不存在的实例 ID：status() 会拒绝，这里统一按「任务不存在」处理。
-  const instance=await readExportInstanceStatus(c.env,jobId);
+  const instance=await readWorkflowInstanceStatus(c.env,jobId);
   if(!instance)return c.json({ error:'导出任务不存在' },404);
   if(instance.status==='queued')return c.json({ status:'queued' });
   if(instance.status==='running')return c.json({ status:'running',progress:{done:0,total:0} });
@@ -1367,6 +1386,73 @@ app.get('/api/backups/:id/export/download', async (c) => {
   if(!meta)return c.json({ error:'导出包不存在或已被清理，请重新导出' },404);
   if(Date.now()>Date.parse(meta.expires_at))return c.json({ error:'导出包已过期，请重新导出' },410);
   return exportDownloadResponse(c.env,jobId,meta);
+});
+
+// 从本地导出包导入：ZIP 先按 8 MB 分块上传到 R2，全部传完后再启动 Workflow。
+// 导入只生成一份服务器端备份，不改动当前数据；要覆盖数据仍在列表里点「恢复」。
+const importNotFound=(c:Context<AppEnv>)=>c.json({ error:'导入任务不存在' },404);
+
+app.post('/api/backups/import', async (c) => {
+  const body = await c.req.json<any>().catch(() => null);
+  const upload = body ? await startImportUpload(c.env, body.filename, body.size) : null;
+  if (!upload) return c.json({ error:'文件信息无效：请选择不超过 4 GB 的 ZIP 文件' },400);
+  return c.json({ job_id:upload.job_id, part_bytes:upload.part_bytes, parts:upload.parts, status:'uploading' },201);
+});
+
+app.put('/api/backups/import/:jobId/parts/:index', async (c) => {
+  const jobId=c.req.param('jobId'),index=Number(c.req.param('index'));
+  if(!isValidImportJobId(jobId))return importNotFound(c);
+  const upload=await readImportUpload(c.env,jobId);
+  if(!upload)return c.json({ error:'上传任务不存在或已过期，请重新选择文件' },404);
+  const expected=importPartLength(upload,index);
+  if(expected===null)return c.json({ error:'分块序号无效' },400);
+  // 先看请求头再读请求体：明显超限的分块不必读进内存。
+  if(Number(c.req.header('content-length'))>expected)return c.json({ error:'分块大小超出限制' },413);
+  const saved=await saveImportPart(c.env,upload,jobId,index,new Uint8Array(await c.req.arrayBuffer()));
+  if('error' in saved)return c.json({ error:saved.error },saved.status);
+  return c.json(saved);
+});
+
+app.post('/api/backups/import/:jobId', async (c) => {
+  const jobId=c.req.param('jobId');
+  if(!isValidImportJobId(jobId))return importNotFound(c);
+  if(!await readImportUpload(c.env,jobId))return c.json({ error:'上传任务不存在或已过期，请重新选择文件' },404);
+  // 已经提交过：直接返回当前状态，不重复启动。
+  const current=await readImportStatus(c.env,jobId);
+  if(current)return c.json(current);
+  try{
+    await c.env.BACKUP_WORKFLOW.create({id:jobId,params:{action:'import_backup',jobId},retention:{successRetention:'7 days',errorRetention:'30 days'},locationHint:'apac'});
+    return c.json({status:'queued'},202);
+  }catch(error){
+    // 同一个任务被重复提交时实例已存在：按「排队中」返回即可。
+    if(await readWorkflowInstanceStatus(c.env,jobId))return c.json({status:'queued'},202);
+    return c.json({ error:`无法启动导入任务：${error instanceof Error?error.message:String(error)}` },500);
+  }
+});
+
+app.get('/api/backups/import/:jobId', async (c) => {
+  const jobId=c.req.param('jobId');
+  if(!isValidImportJobId(jobId))return importNotFound(c);
+  const status=await readImportStatus(c.env,jobId);
+  if(status)return c.json(status);
+  // 还没有产生任何导入文件：用 Workflow 实例状态区分「排队中」「运行中」与「仍在上传」。
+  const instance=await readWorkflowInstanceStatus(c.env,jobId);
+  if(!instance)return await readImportUpload(c.env,jobId)?c.json({status:'uploading'}):importNotFound(c);
+  if(instance.status==='queued')return c.json({ status:'queued' });
+  if(instance.status==='running')return c.json({ status:'running',progress:{stage:'scan',done:0,total:0} });
+  if(instance.status==='complete'){
+    const output=(instance.output||{}) as {error?:string};
+    return c.json({ status:'failed',error:output.error||'导入任务异常结束，请重试' });
+  }
+  const reason='error' in instance&&typeof instance.error==='string'?instance.error:'导入任务被中断，请重新导入';
+  return c.json({ status:'failed',error:reason });
+});
+
+app.delete('/api/backups/import/:jobId', async (c) => {
+  const jobId=c.req.param('jobId');
+  if(!isValidImportJobId(jobId))return importNotFound(c);
+  await abortImport(c.env,jobId);
+  return c.json({ success:true });
 });
 
 // ===================== MCP JSON-RPC 端点 =====================
@@ -2093,8 +2179,8 @@ async function executeMcpMethod(c: Context<AppEnv>, method: string, params: any,
 
 // ===================== 辅助函数 =====================
 
-// 查询导出 Workflow 实例的状态；实例不存在（或当前环境没有 Workflow 绑定）时返回 null。
-async function readExportInstanceStatus(env:Bindings,jobId:string){
+// 查询导出 / 导入 Workflow 实例的状态；实例不存在（或当前环境没有 Workflow 绑定）时返回 null。
+async function readWorkflowInstanceStatus(env:Bindings,jobId:string){
   try{return await(await env.BACKUP_WORKFLOW.get(jobId)).status();}
   catch{return null;}
 }

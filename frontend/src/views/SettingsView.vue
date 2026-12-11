@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { useDialog, useMessage } from "naive-ui";
-import { api } from "../services/api";
+import { ApiError, api, uploadBytes } from "../services/api";
 import type { Setting } from "../types";
 
 interface ConfigEntry {
@@ -56,6 +56,35 @@ interface ExportJob {
 const exportJobs = reactive<Record<string, ExportJob>>({});
 const exportTimers = new Set<number>();
 const maintenancePolls = new Set<number>();
+// 导入本地备份：ZIP 按 8 MB 分块上传，再轮询后台导入进度。
+// 导入只把导出包还原成备份列表里的一份备份，不改动当前数据；要覆盖数据仍需点「恢复」。
+const importFileInput = ref<HTMLInputElement | null>(null);
+const importState = reactive({
+  active: false,
+  failed: false,
+  processing: false,
+  jobId: "",
+  filename: "",
+  size: 0,
+  sent: 0,
+  detail: "",
+});
+const importPercent = computed(() =>
+  importState.size
+    ? Math.min(100, Math.floor((importState.sent / importState.size) * 100))
+    : 0,
+);
+let importAbort: AbortController | undefined;
+let importPoll: number | undefined;
+const IMPORT_POLL_INTERVAL = 1500;
+const IMPORT_TIMEOUT_MS = 30 * 60 * 1000;
+const IMPORT_MAX_ATTEMPTS = 3;
+const IMPORT_STAGE_TEXT: Record<string, string> = {
+  scan: "正在检查压缩包",
+  tables: "正在导入数据表",
+  objects: "正在导入图片文件",
+  verify: "正在复核完整性",
+};
 const categories: Record<string, string> = {
   symbol: "交易品种",
   timeframe: "时间级别",
@@ -484,6 +513,142 @@ async function exportBackup(item: BackupEntry) {
     message.error(error instanceof Error ? error.message : "无法启动导出任务");
   }
 }
+function pickImportFile() {
+  if (!importState.active) importFileInput.value?.click();
+}
+function onImportFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  // 清空选择，下次选同一个文件也会触发 change。
+  input.value = "";
+  if (file) void importBackup(file);
+}
+function stopImportPoll() {
+  window.clearInterval(importPoll);
+  importPoll = undefined;
+}
+function failImport(text: string) {
+  stopImportPoll();
+  importState.failed = true;
+  importState.detail = text;
+  message.error(text, { duration: 8000 });
+}
+function cancelImport() {
+  importAbort?.abort();
+  stopImportPoll();
+  // 上传到一半或还在处理：让服务器删掉这次上传的数据。
+  if (!importState.failed && importState.jobId)
+    void api.del(`/backups/import/${importState.jobId}`).catch(() => {});
+  importState.active = false;
+}
+async function sendImportPart(
+  jobId: string,
+  index: number,
+  offset: number,
+  blob: Blob,
+  signal: AbortSignal,
+) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await uploadBytes(
+        `/backups/import/${jobId}/parts/${index}`,
+        blob,
+        (sent) => {
+          importState.sent = offset + sent;
+        },
+        signal,
+      );
+      return;
+    } catch (error) {
+      const status = error instanceof ApiError ? error.status : 0;
+      // 文件或请求本身有问题（4xx）重试也没用；网络抖动和服务端错误重试。
+      if (
+        signal.aborted ||
+        attempt >= IMPORT_MAX_ATTEMPTS ||
+        (status >= 400 && status < 500)
+      )
+        throw error;
+      await new Promise((resolve) => window.setTimeout(resolve, 1200 * attempt));
+    }
+  }
+}
+async function importBackup(file: File) {
+  Object.assign(importState, {
+    active: true,
+    failed: false,
+    processing: false,
+    jobId: "",
+    filename: file.name,
+    size: file.size,
+    sent: 0,
+    detail: "",
+  });
+  importAbort = new AbortController();
+  const { signal } = importAbort;
+  try {
+    const started = await api.post<{
+      job_id: string;
+      part_bytes: number;
+      parts: number;
+    }>("/backups/import", { filename: file.name, size: file.size });
+    if (signal.aborted) return;
+    importState.jobId = started.job_id;
+    for (let index = 0; index < started.parts; index++) {
+      if (signal.aborted) return;
+      const offset = index * started.part_bytes;
+      await sendImportPart(
+        started.job_id,
+        index,
+        offset,
+        file.slice(offset, Math.min(offset + started.part_bytes, file.size)),
+        signal,
+      );
+    }
+    importState.sent = file.size;
+    importState.processing = true;
+    importState.detail = "上传完成，等待服务器处理…";
+    await api.post(`/backups/import/${started.job_id}`, {});
+    monitorImport(started.job_id, signal);
+  } catch (error) {
+    if (signal.aborted) return;
+    failImport(error instanceof Error ? error.message : "导入失败，请重试");
+  }
+}
+function monitorImport(jobId: string, signal: AbortSignal) {
+  const startedAt = Date.now();
+  stopImportPoll();
+  importPoll = window.setInterval(async () => {
+    if (signal.aborted) return stopImportPoll();
+    try {
+      const job = await api.get<any>(`/backups/import/${jobId}`);
+      if (job.status === "complete" && job.result) {
+        stopImportPoll();
+        importState.active = false;
+        message.success(
+          `已导入 ${job.result.row_count} 条记录、${job.result.object_count} 个文件，已在备份列表最上方；需要时点「恢复」`,
+          { duration: 8000 },
+        );
+        void refreshBackups();
+      } else if (job.status === "failed") {
+        failImport(job.error || "导入失败，请重试");
+      } else if (Date.now() - startedAt > IMPORT_TIMEOUT_MS) {
+        failImport("导入超时，请重试");
+      } else {
+        const progress = job.progress;
+        importState.detail =
+          job.status === "running" && progress
+            ? `${IMPORT_STAGE_TEXT[progress.stage] || "正在处理"}${
+                progress.total
+                  ? ` ${Math.min(progress.done, progress.total)}/${progress.total}`
+                  : "…"
+              }`
+            : "排队中…";
+      }
+    } catch (error) {
+      failImport(error instanceof Error ? error.message : "查询导入进度失败");
+    }
+  }, IMPORT_POLL_INTERVAL);
+}
 onMounted(() => {
   void load();
   backupPoll = window.setInterval(() => {
@@ -496,6 +661,8 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   clearInterval(backupPoll);
+  importAbort?.abort();
+  stopImportPoll();
   maintenancePolls.forEach((timer) => clearInterval(timer));
   exportTimers.forEach((timer) => clearInterval(timer));
 });
@@ -667,20 +834,63 @@ onBeforeUnmount(() => {
                 v-model:value="backupName"
                 maxlength="80"
                 placeholder="备份名称（可选）"
-              /><n-button
-                type="primary"
-                :loading="backupBusy"
-                @click="createBackup"
-                >立即完整备份</n-button
-              ><n-button
-                :loading="backupBusy"
-                @click="cleanBackupStorage"
-                >清理未引用对象</n-button
+              /><div class="backup-create-actions">
+                <n-button
+                  type="primary"
+                  :loading="backupBusy"
+                  @click="createBackup"
+                  >立即完整备份</n-button
+                ><n-button
+                  :loading="backupBusy"
+                  @click="cleanBackupStorage"
+                  >清理未引用对象</n-button
+                ><n-button
+                  class="import-trigger"
+                  :disabled="importState.active"
+                  @click="pickImportFile"
+                  >导入本地备份</n-button
+                ><input
+                  ref="importFileInput"
+                  type="file"
+                  accept=".zip,application/zip"
+                  hidden
+                  @change="onImportFile"
+                />
+              </div>
+            </div>
+            <div
+              v-if="importState.active"
+              class="import-panel"
+              :class="{ failed: importState.failed }"
+            >
+              <div class="import-head">
+                <strong :title="importState.filename">{{
+                  importState.filename
+                }}</strong>
+                <span>{{ readableSize(importState.size) }}</span>
+                <button type="button" @click="cancelImport">
+                  {{ importState.failed ? "关闭" : "取消" }}
+                </button>
+              </div>
+              <div
+                class="import-bar"
+                :class="{
+                  indeterminate: importState.processing && !importState.failed,
+                }"
               >
+                <i :style="{ width: `${importPercent}%` }"></i>
+              </div>
+              <small>{{
+                importState.detail ||
+                (importState.processing ? "" : `正在上传 ${readableSize(importState.sent)}`)
+              }}</small>
             </div>
             <n-alert type="info" :bordered="false"
               >敏感配置使用 AES-GCM
-              加密；未变化图片按内容指纹复用。Telegram 图床的图片会在备份时下载并一并保存，恢复后统一存回 R2。任务进入后台后可以安全离开页面，恢复前会先校验清单和全部对象。「导出到本地」会把备份打包成 ZIP 保存到你的设备，服务器上的导出包 24 小时后自动清理。</n-alert
+              加密；未变化图片按内容指纹复用。Telegram 图床的图片会在备份时下载并一并保存，恢复后统一存回 R2。任务进入后台后可以安全离开页面，恢复前会先校验清单和全部对象。「导出到本地」会把备份打包成 ZIP 保存到你的设备，服务器上的导出包
+              24
+              小时后自动清理。「导入本地备份」可把这样的 ZIP（不超过 4 GB）重新传回服务器，逐个文件校验后还原成一份备份，不会改动当前数据；上传数据
+              24 小时后自动清理。</n-alert
             >
             <div class="backup-list">
               <article v-for="item in backups" :key="item.id">
