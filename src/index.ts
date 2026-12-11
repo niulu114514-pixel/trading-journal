@@ -2027,7 +2027,8 @@ async function executeMcpMethod(c: Context<AppEnv>, method: string, params: any,
       if (typeof p.active === 'boolean') { where += ' AND is_active = ?'; ruleParams.push(p.active ? 1 : 0); }
       const sql = `SELECT * FROM trading_rules ${where} ORDER BY priority DESC, created_at DESC`;
       const rules = await db.prepare(sql).bind(...ruleParams).all();
-      return c.json(jsonRpcResult(rules.results, id));
+      // 所有工具的结果顶层统一为对象：客户端按 Map 解析，数组会直接抛类型错误。
+      return c.json(jsonRpcResult({ rules: rules.results, total: rules.results.length }, id));
     }
 
     case 'add_rule': {
@@ -2080,7 +2081,7 @@ async function executeMcpMethod(c: Context<AppEnv>, method: string, params: any,
          ${where} GROUP BY s.id
          ORDER BY CASE s.status WHEN 'active' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, s.updated_at DESC`
       ).bind(...values).all();
-      return c.json(jsonRpcResult(systems.results, id));
+      return c.json(jsonRpcResult({ systems: systems.results, total: systems.results.length }, id));
     }
 
     case 'get_system': {

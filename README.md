@@ -138,8 +138,9 @@ MCP 使用标准 JSON-RPC 和 Streamable HTTP，同时支持 `2026-07-28` 无状
 
 MCP 只保留以上 17 个常用工具；设置维护、模板/版本管理和存储运维由网页完成。
 
-### 数据与统计口径（v2.4.0）
+### 数据与统计口径（v2.4.1）
 
+- **返回形状**：所有工具的结果顶层都是 JSON 对象（`structuredContent` 与 `content[0].text` 是同一份数据），列表工具返回 `{ trades | rules | systems | images, total }`，分页的另带 `page`、`limit`。v2.4.1 起 `list_rules`、`list_systems` 由顶层数组改为 `{ rules, total }` / `{ systems, total }`，与其他工具一致；仍按数组解析这两个工具的调用方，改取对象里的 `rules` / `systems` 即可。
 - **时间**：所有日期按北京时间（`Asia/Shanghai`）理解。`entry_time` 推荐 `YYYY-MM-DD HH:mm`，也接受 ISO 8601（含 `Z` / `+08:00`）和 Unix 时间戳，服务端统一归一化成北京时间文本；`get_stats` 的 `period=day/week/month/year` 以 `anchor`（默认北京时间的今天）所在的周期为准，周从周一起。
 - **校验**：`add_trade` / `update_trade` 与网页表单共用同一份 zod 校验；参数错误以 `-32602` 返回逐字段说明，便于模型自行修正。`notes` 会写入复盘字段 `review`。
 - **结果推导**：传入 `return_amount` 时 `result` 自动按符号推导（>0 胜、<0 败、=0 平）；若同时传入与之矛盾的 `result`，以金额为准并在响应里附 `warning`。

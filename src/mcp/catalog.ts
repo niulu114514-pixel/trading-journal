@@ -123,7 +123,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   // ---------- 规则 ----------
   {
     name: 'list_rules', title: '查询规则', group: 'rules', write: false, idempotent: true,
-    desc: '获取交易规则列表，可按分类、启用状态筛选。按优先级倒序。',
+    desc: '获取交易规则列表，可按分类、启用状态筛选。按优先级倒序。返回对象 { rules, total }。',
     inputSchema: objectSchema({
       category: { type: 'string' }, active: { type: 'boolean' }
     })
@@ -150,7 +150,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   // ---------- 脑图 ----------
   {
     name: 'list_systems', title: '脑图列表', group: 'mindmaps', write: false, idempotent: true,
-    desc: '获取脑图（交易系统）列表，含节点数与关联交易数，不含模板。按 active → draft → archived 排序。',
+    desc: '获取脑图（交易系统）列表，含节点数与关联交易数，不含模板。按 active → draft → archived 排序。返回对象 { systems, total }。',
     inputSchema: objectSchema({
       status: { type: 'string', enum: ['draft', 'active', 'archived'] }, category: { type: 'string' }
     })

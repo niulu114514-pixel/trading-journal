@@ -232,4 +232,44 @@ describe('MCP tools over JSON-RPC', () => {
     const direct = await mcp(reader, { method: 'add_trade', params: { symbol: 'XAUUSD', entry_time: '2026-10-14 10:00' } });
     expect(direct.status).toBe(403);
   });
+
+  it('returns rules and systems as objects like every other tool', async () => {
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO trading_rules (title, category, content, tags, priority) VALUES ('突破入场', '入场规则', '站上日内开盘价后回踩不破', '趋势', 10)"),
+      env.DB.prepare("INSERT INTO trading_rules (title, category, content, is_active, priority) VALUES ('单笔止损', '风控规则', '单笔亏损不超过账户的 1%', 0, 5)"),
+      env.DB.prepare("INSERT INTO trading_systems (name, category, status) VALUES ('趋势跟踪', '交易系统', 'active')"),
+      env.DB.prepare("INSERT INTO trading_systems (name, category, status) VALUES ('区间震荡', '交易系统', 'draft')"),
+      env.DB.prepare("INSERT INTO trading_systems (name, category, status, is_template) VALUES ('空白模板', '交易系统', 'active', 1)")
+    ]);
+    const system = await env.DB.prepare("SELECT id FROM trading_systems WHERE name = '趋势跟踪'").first<{ id: number }>();
+    if (!system) throw new Error('seed system missing');
+    await env.DB.prepare("INSERT INTO trading_system_nodes (system_id, title, content, node_type) VALUES (?, '趋势跟踪', '根节点说明', 'root')").bind(system.id).run();
+    await call(writer, 'add_trade', { symbol: 'XAUUSD', entry_time: '2026-10-14 10:00', trading_system_id: system.id });
+
+    // 客户端统一把结果解析成 Map：任何工具的顶层都不能是数组，否则会抛
+    // “List<dynamic> is not a subtype of Map<String, dynamic>”。
+    for (const [name, key] of [['list_rules', 'rules'], ['list_systems', 'systems'], ['list_trades', 'trades'], ['list_images', 'images']] as const) {
+      const listed = await call(reader, name);
+      expect(listed.isError).toBe(false);
+      expect(Array.isArray(listed.data)).toBe(false);
+      expect(Array.isArray(listed.data[key])).toBe(true);
+      expect(listed.data.total).toBe(listed.data[key].length);
+      // content 文本与 structuredContent 是同一份数据。
+      expect(JSON.parse(listed.text)).toEqual(listed.data);
+    }
+
+    const rules = await call(reader, 'list_rules');
+    expect(rules.data.rules.map((item: Json) => item.title)).toEqual(['突破入场', '单笔止损']);
+    const inactive = await call(reader, 'list_rules', { category: '风控规则', active: false });
+    expect(inactive.data).toMatchObject({ total: 1 });
+    expect(inactive.data.rules[0].title).toBe('单笔止损');
+
+    // active → draft，不含模板；带节点数与关联交易数。
+    const systems = await call(reader, 'list_systems');
+    expect(systems.data.systems.map((item: Json) => item.name)).toEqual(['趋势跟踪', '区间震荡']);
+    expect(systems.data.systems[0]).toMatchObject({ node_count: 1, trade_count: 1 });
+    const drafts = await call(reader, 'list_systems', { status: 'draft' });
+    expect(drafts.data).toMatchObject({ total: 1 });
+    expect(drafts.data.systems[0].name).toBe('区间震荡');
+  });
 });

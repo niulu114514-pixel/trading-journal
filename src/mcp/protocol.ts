@@ -17,7 +17,7 @@ export type McpPermission = 'read' | 'write' | 'admin';
 export const MCP_MODERN_VERSION = '2026-07-28';
 export const MCP_LEGACY_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 export const MCP_SUPPORTED_VERSIONS = [MCP_MODERN_VERSION, ...MCP_LEGACY_VERSIONS];
-export const MCP_SERVER_INFO = { name: 'trading-journal-mcp', version: '2.4.0' };
+export const MCP_SERVER_INFO = { name: 'trading-journal-mcp', version: '2.4.1' };
 export const MCP_INSTRUCTIONS = [
   '用于管理交易日志、统计、交易规则、脑图和每日 K 线截图。',
   '时间口径：所有日期按北京时间（Asia/Shanghai）理解；entry_time 推荐 YYYY-MM-DD HH:mm，也接受 ISO 8601 / 时间戳，服务端会自动归一化。',

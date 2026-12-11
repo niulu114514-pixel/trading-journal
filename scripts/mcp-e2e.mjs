@@ -101,8 +101,10 @@ try {
   const conflicting = await tool('add_trade', { symbol: 'MCP-E2E', entry_time: '2026-10-14 11:00', return_amount: 5, result: '败' })
   tradeIds.push(conflicting.id)
   expect(conflicting.result === '胜' && typeof conflicting.warning === 'string', 'Conflicting result must be overridden by the amount with a warning')
-  await tool('list_rules')
-  await tool('list_systems')
+  const rules = await tool('list_rules')
+  expect(Array.isArray(rules.rules) && rules.total === rules.rules.length, 'list_rules must return an object { rules, total }')
+  const systems = await tool('list_systems')
+  expect(Array.isArray(systems.systems) && systems.total === systems.systems.length, 'list_systems must return an object { systems, total }')
   await tool('list_images', { limit: 1 })
 
   const invalidDate = await rpc('tools/call', { name: 'upload_chart_image', arguments: { image_base64: 'bm90LWEtcG5n', trade_date: '2026-02-31' } })
