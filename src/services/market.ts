@@ -1,5 +1,5 @@
 /**
- * 行情 K 线拉取（Twelve Data 主源，Yahoo 免费备用源）。
+ * 行情 K 线拉取：通过独立的 FX MCP 服务（Twelve Data 代理）获取 1 分钟 OHLCV。
  * K 线只在当前请求的内存中使用，调用方不得写入 D1；这里也不会做任何持久化缓存。
  */
 
@@ -15,19 +15,20 @@ export interface KlineBar {
 
 export interface SymbolKlines {
   symbol: string
-  provider: 'twelve_data' | 'yahoo'
+  provider: 'fx_mcp'
   sourceSymbol: string
   bars: KlineBar[]
   warning?: string
 }
 
 export interface KlineFetchResult {
-  provider: 'twelve_data' | 'yahoo' | 'mixed' | 'none'
+  provider: 'fx_mcp' | 'none'
   symbols: Record<string, SymbolKlines>
   warnings: string[]
   requests: number
 }
 
+const DEFAULT_FX_MCP_URL = 'https://fx.312522.xyz/mcp'
 const BEIJING_OFFSET_MS = 8 * 3600 * 1000
 
 function beijingParts(date: Date): { date: string; time: string } {
@@ -55,7 +56,8 @@ export function normalizeSymbol(value: string): string {
     .replace(/[^A-Z0-9]/g, '')
 }
 
-const TD_SYMBOLS: Record<string, string> = {
+/** 交易日志品种 → FX MCP（Twelve Data）品种代码。 */
+const FX_SYMBOLS: Record<string, string> = {
   XAUUSD: 'XAU/USD',
   XAGUSD: 'XAG/USD',
   EURUSD: 'EUR/USD',
@@ -63,193 +65,192 @@ const TD_SYMBOLS: Record<string, string> = {
   USDJPY: 'USD/JPY',
   BTCUSD: 'BTC/USD',
   ETHUSD: 'ETH/USD',
-  NAS100: 'NDX',
-  US30: 'DJI',
-  SPX500: 'SPX'
+  // 免费 Twelve Data 计划不含 NDX/DJI/SPX 指数 1 分钟权限，用跟踪同一指数的 ETF 替代方向与幅度。
+  NAS100: 'QQQ',
+  US30: 'DIA',
+  SPX500: 'SPY',
+  USOIL: 'USOIL'
 }
 
-const YAHOO_SYMBOLS: Record<string, string> = {
-  XAUUSD: 'GC=F',
-  XAGUSD: 'SI=F',
-  EURUSD: 'EURUSD=X',
-  GBPUSD: 'GBPUSD=X',
-  USDJPY: 'USDJPY=X',
-  BTCUSD: 'BTC-USD',
-  ETHUSD: 'ETH-USD',
-  NAS100: '^NDX',
-  US30: '^DJI',
-  SPX500: '^GSPC'
+/** 使用 ETF 代替指数差价合约时，价格点位不同但百分比涨跌与方向高度一致。 */
+const PROXY_NOTES: Record<string, string> = {
+  NAS100:
+    'NAS100 使用纳斯达克100 ETF（QQQ）K 线替代：指数 1 分钟权限不在免费计划内；百分比涨跌一致，绝对点位不与平台报价混用',
+  US30: 'US30 使用道指 ETF（DIA）K 线替代：百分比涨跌一致，绝对点位不与平台报价混用',
+  SPX500: 'SPX500 使用标普500 ETF（SPY）K 线替代：百分比涨跌一致，绝对点位不与平台报价混用'
 }
 
-function twelveDataSymbol(symbol: string): string | null {
-  if (TD_SYMBOLS[symbol]) return TD_SYMBOLS[symbol]
+function fxMcpSymbol(symbol: string): string | null {
+  if (FX_SYMBOLS[symbol]) return FX_SYMBOLS[symbol]
   if (/^[A-Z]{6}$/.test(symbol)) return `${symbol.slice(0, 3)}/${symbol.slice(3)}`
   return null
 }
 
-function yahooSymbol(symbol: string): string | null {
-  if (YAHOO_SYMBOLS[symbol]) return YAHOO_SYMBOLS[symbol]
-  if (/^[A-Z]{6}$/.test(symbol)) return `${symbol}=X`
-  return null
+function parseMcpResponse(raw: string): any {
+  const text = raw.trim()
+  if (!text) throw new Error('行情 MCP 返回空响应')
+  if (text.startsWith('{')) return JSON.parse(text)
+  let last: any = null
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.startsWith('data:')) continue
+    const payload = line.slice(5).trim()
+    if (!payload || payload === '[DONE]') continue
+    try {
+      last = JSON.parse(payload)
+    } catch {
+      /* 忽略不完整的心跳行 */
+    }
+  }
+  if (!last) throw new Error('无法解析行情 MCP 响应')
+  return last
 }
 
-async function fetchJson(url: string, timeoutMs = 15_000): Promise<any> {
+interface FxMcpOptions {
+  auth?: string
+  url?: string
+  timeoutMs?: number
+}
+
+/** 调用 FX MCP 的 tools/call，返回解析后的 content[0].text JSON。 */
+async function callFxMcpTool(name: string, args: Record<string, unknown>, options: FxMcpOptions): Promise<any> {
+  const auth = options.auth
+  if (!auth) throw new Error('未配置 FX_MCP_AUTH，无法访问行情 MCP')
+  const url = options.url || DEFAULT_FX_MCP_URL
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 25_000)
   try {
     const response = await fetch(url, {
+      method: 'POST',
       signal: controller.signal,
       headers: {
-        Accept: 'application/json',
-        'User-Agent': 'Mozilla/5.0 (compatible; trading-journal-discipline/1.0)'
-      }
+        Authorization: auth,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'MCP-Protocol-Version': '2025-11-25'
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name, arguments: args }
+      })
     })
-    const text = await response.text()
-    if (!response.ok) throw new Error(`HTTP ${response.status}: ${text.slice(0, 160)}`)
-    return JSON.parse(text)
+    const raw = await response.text()
+    if (!response.ok) throw new Error(`行情 MCP HTTP ${response.status}: ${raw.slice(0, 160)}`)
+    const message = parseMcpResponse(raw)
+    if (message?.error) throw new Error(message.error.message || '行情 MCP 返回错误')
+    const result = message?.result
+    if (result?.isError) {
+      const errorText = result?.content?.map((item: any) => item?.text || '').join(' ') || '行情 MCP 工具调用失败'
+      throw new Error(errorText.slice(0, 240))
+    }
+    const text = result?.content?.find((item: any) => item?.type === 'text')?.text
+    if (typeof text !== 'string' || !text.trim()) {
+      if (result?.structuredContent) return result.structuredContent
+      throw new Error('行情 MCP 未返回数据')
+    }
+    try {
+      return JSON.parse(text)
+    } catch {
+      throw new Error('行情 MCP 返回的内容不是合法 JSON')
+    }
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw new Error('行情 MCP 请求超时')
+    throw error
   } finally {
     clearTimeout(timer)
   }
 }
 
-function inRange(barTime: string, from: string, to: string): boolean {
-  const day = barTime.slice(0, 10)
-  return day >= from && day <= to
-}
-
-async function fetchTwelveData(
-  symbol: string,
-  sourceSymbol: string,
-  from: string,
-  to: string,
-  apiKey: string
-): Promise<KlineBar[]> {
-  const url = new URL('https://api.twelvedata.com/time_series')
-  url.searchParams.set('symbol', sourceSymbol)
-  url.searchParams.set('interval', '1min')
-  url.searchParams.set('start_date', `${from} 00:00:00`)
-  url.searchParams.set('end_date', `${to} 23:59:59`)
-  url.searchParams.set('timezone', 'Asia/Shanghai')
-  url.searchParams.set('order', 'ASC')
-  url.searchParams.set('outputsize', '5000')
-  url.searchParams.set('apikey', apiKey)
-  const data = await fetchJson(url.toString())
-  if (data?.status === 'error' || !Array.isArray(data?.values)) {
-    throw new Error(data?.message || `Twelve Data 未返回 ${symbol} 数据`)
-  }
+/** 从 FX MCP 返回的 values 提取北京时间 1 分钟 K 线，过滤到指定日期区间。 */
+export function parseFxKlines(payload: any, from: string, to: string): KlineBar[] {
+  const values = Array.isArray(payload?.values) ? payload.values : []
   const bars: KlineBar[] = []
-  for (const row of data.values) {
-    const time = String(row.datetime || '').slice(0, 16)
-    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(time) || !inRange(time, from, to)) continue
+  for (const row of values) {
+    const time = String(row?.datetime || '').slice(0, 16)
+    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(time)) continue
+    const day = time.slice(0, 10)
+    if (day < from || day > to) continue
     const open = Number(row.open)
     const high = Number(row.high)
     const low = Number(row.low)
     const close = Number(row.close)
     if (![open, high, low, close].every(Number.isFinite)) continue
-    bars.push({ time, open, high, low, close, volume: Number.isFinite(Number(row.volume)) ? Number(row.volume) : null })
+    const volume = Number(row.volume)
+    bars.push({ time, open, high, low, close, volume: Number.isFinite(volume) ? volume : null })
   }
-  if (!bars.length) throw new Error(`Twelve Data 返回的 ${symbol} K 线为空`)
-  return bars
-}
-
-async function fetchYahoo(symbol: string, sourceSymbol: string, from: string, to: string): Promise<KlineBar[]> {
-  const fromStart = Date.parse(`${from}T00:00:00+08:00`) / 1000
-  const toEnd = Date.parse(`${to}T23:59:59+08:00`) / 1000
-  const url = new URL(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(sourceSymbol)}`)
-  url.searchParams.set('interval', '1m')
-  url.searchParams.set('period1', String(Math.floor(fromStart)))
-  url.searchParams.set('period2', String(Math.floor(toEnd)))
-  url.searchParams.set('includePrePost', 'false')
-  const data = await fetchJson(url.toString())
-  const result = data?.chart?.result?.[0]
-  if (!result) {
-    const description = data?.chart?.error?.description || 'Yahoo 未返回数据'
-    throw new Error(`${sourceSymbol}: ${description}`)
-  }
-  const timestamps: number[] = result.timestamp || []
-  const quote = result.indicators?.quote?.[0] || {}
-  const bars: KlineBar[] = []
-  for (let index = 0; index < timestamps.length; index += 1) {
-    const open = Number(quote.open?.[index])
-    const high = Number(quote.high?.[index])
-    const low = Number(quote.low?.[index])
-    const close = Number(quote.close?.[index])
-    if (![open, high, low, close].every(Number.isFinite)) continue
-    const time = beijingTimeText(timestamps[index] * 1000)
-    if (!inRange(time, from, to)) continue
-    bars.push({
-      time,
-      open,
-      high,
-      low,
-      close,
-      volume: Number.isFinite(Number(quote.volume?.[index])) ? Number(quote.volume?.[index]) : null
-    })
-  }
-  if (!bars.length) throw new Error(`${sourceSymbol} 在所选日期没有 1 分钟 K 线（Yahoo 免费源仅保留近 30 天）`)
   bars.sort((left, right) => left.time.localeCompare(right.time))
   return bars
 }
 
+async function fetchSymbolKlines(
+  symbol: string,
+  sourceSymbol: string,
+  from: string,
+  to: string,
+  options: FxMcpOptions
+): Promise<KlineBar[]> {
+  const payload = await callFxMcpTool(
+    'forex_get_timeseries',
+    {
+      symbol: sourceSymbol,
+      interval: '1min',
+      // Twelve Data 单次 1min 返回上限实际为 5000 根（约 3.5 个交易日，含周末休市跨度更大）。
+      outputsize: 5000,
+      timezone: 'Asia/Shanghai',
+      order: 'asc',
+      dp: 5
+    },
+    options
+  )
+  if (payload?.status === 'error') throw new Error(payload.message || payload?.meta?.message || '行情 MCP 返回错误')
+  const bars = parseFxKlines(payload, from, to)
+  if (!bars.length) {
+    throw new Error(`行情 MCP 返回的 ${sourceSymbol} 1 分钟 K 线未覆盖 ${from}~${to}（仅保留最近约 5 天数据）`)
+  }
+  return bars
+}
+
 /**
- * 拉取指定日期（含前两天作为背景）的 1 分钟 K 线。
+ * 拉取指定日期（含前 `days` 天作为背景）的 1 分钟 K 线。
  * 仅在内存中返回；失败时记录警告而不是让整个复盘失败。
  */
 export async function fetchKlinesForSymbols(
   symbols: string[],
   dateKey: string,
-  options: { twelveDataKey?: string; days?: number } = {}
+  options: { auth?: string; url?: string; days?: number } = {}
 ): Promise<KlineFetchResult> {
   const days = Math.max(0, Math.min(5, options.days ?? 2))
   const from = shiftDateKey(dateKey, -days)
   const unique = [...new Set(symbols.map(normalizeSymbol).filter(Boolean))]
   const result: KlineFetchResult = { provider: 'none', symbols: {}, warnings: [], requests: 0 }
-  const providers = new Set<string>()
 
   for (const symbol of unique) {
-    let loaded = false
-    const tdSym = twelveDataSymbol(symbol)
-    if (options.twelveDataKey && tdSym) {
-      try {
-        result.requests += 1
-        const bars = await fetchTwelveData(symbol, tdSym, from, dateKey, options.twelveDataKey)
-        result.symbols[symbol] = { symbol, provider: 'twelve_data', sourceSymbol: tdSym, bars }
-        providers.add('twelve_data')
-        loaded = true
-      } catch (error) {
-        result.warnings.push(
-          `Twelve Data ${tdSym} 拉取失败：${error instanceof Error ? error.message : '未知错误'}，尝试备用源`
-        )
-      }
-    }
-    if (loaded) continue
-    const ySym = yahooSymbol(symbol)
-    if (!ySym) {
-      result.warnings.push(`${symbol} 没有配置行情映射，无法拉取 K 线`)
+    const sourceSymbol = fxMcpSymbol(symbol)
+    if (!sourceSymbol) {
+      result.warnings.push(`${symbol} 没有配置行情 MCP 品种映射，无法拉取 K 线`)
       continue
     }
     try {
       result.requests += 1
-      const bars = await fetchYahoo(symbol, ySym, from, dateKey)
-      const warning =
-        symbol === 'XAUUSD'
-          ? '当前使用 Yahoo 黄金期货 GC=F 代替 XAU/USD 现货，点位可能与平台报价存在基差；配置 Twelve Data Key 后优先使用 XAU/USD'
-          : undefined
-      result.symbols[symbol] = { symbol, provider: 'yahoo', sourceSymbol: ySym, bars, ...(warning ? { warning } : {}) }
-      providers.add('yahoo')
-      if (warning) result.warnings.push(warning)
+      const bars = await fetchSymbolKlines(symbol, sourceSymbol, from, dateKey, {
+        auth: options.auth,
+        url: options.url
+      })
+      const proxyNote = PROXY_NOTES[symbol]
+      result.symbols[symbol] = {
+        symbol,
+        provider: 'fx_mcp',
+        sourceSymbol,
+        bars,
+        ...(proxyNote ? { warning: proxyNote } : {})
+      }
+      if (proxyNote) result.warnings.push(proxyNote)
     } catch (error) {
       result.warnings.push(`${symbol} 行情拉取失败：${error instanceof Error ? error.message : '未知错误'}`)
     }
   }
 
-  result.provider =
-    providers.size > 1
-      ? 'mixed'
-      : providers.has('twelve_data')
-        ? 'twelve_data'
-        : providers.has('yahoo')
-          ? 'yahoo'
-          : 'none'
+  result.provider = Object.keys(result.symbols).length ? 'fx_mcp' : 'none'
   return result
 }

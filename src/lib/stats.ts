@@ -16,10 +16,18 @@ function zonedParts(date: Date, timeZone: string) {
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
+    second: '2-digit',
     hourCycle: 'h23'
   }).formatToParts(date)
   const pick = (type: string) => parts.find((part) => part.type === type)?.value || ''
-  return { year: pick('year'), month: pick('month'), day: pick('day'), hour: pick('hour'), minute: pick('minute') }
+  return {
+    year: pick('year'),
+    month: pick('month'),
+    day: pick('day'),
+    hour: pick('hour'),
+    minute: pick('minute'),
+    second: pick('second')
+  }
 }
 
 /** 交易日志里的日期一律按北京时间理解（entry_time 是不带时区的本地时间文本）。 */
@@ -31,6 +39,12 @@ export function journalDateKey(date: Date = new Date(), timeZone = JOURNAL_TIME_
 export function journalDateTimeKey(date: Date, timeZone = JOURNAL_TIME_ZONE): string {
   const parts = zonedParts(date, timeZone)
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`
+}
+
+/** 与 journalDateTimeKey 相同，但保留秒，用于需要精确到秒的开/平仓时间。 */
+export function journalDateTimeSecondKey(date: Date, timeZone = JOURNAL_TIME_ZONE): string {
+  const parts = zonedParts(date, timeZone)
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`
 }
 
 export function isValidDateKey(value: unknown): value is string {

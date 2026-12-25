@@ -134,7 +134,7 @@ export function registerDashboardShareRoutes(app: Hono<AppEnv>): void {
     return { share }
   }
 
-  const PUBLIC_TRADE_COLUMNS = `id,symbol,code,entry_time,lots,entry_price,exit_price,direction,timeframe,
+  const PUBLIC_TRADE_COLUMNS = `id,symbol,code,entry_time,exit_time,lots,entry_price,exit_price,direction,timeframe,
     trade_type,market_cycle,patterns,trade_logic,exit_type,return_amount,risk_reward_ratio,
     ${effectiveRiskRewardSql()} as effective_rr,result,review,created_at,updated_at`
   const NO_STORE = { 'Cache-Control': 'no-store' }

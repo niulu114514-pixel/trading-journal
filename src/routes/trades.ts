@@ -2,29 +2,37 @@ import type { Hono } from 'hono'
 import { z } from 'zod'
 import type { AppEnv } from '../app-types'
 import { effectiveRiskRewardSql, isValidDateKey, monthBounds } from '../lib/stats'
-import { normalizeEntryTime, normalizeTradeTimeframes } from '../lib/trades'
+import { normalizeEntryTime, normalizeMistakeTags, normalizeTradeTimeframes } from '../lib/trades'
 
 const timeframeSchema = z
   .union([z.string().min(1).max(255), z.array(z.string().min(1).max(20)).min(1).max(20)])
   .transform((value) => normalizeTradeTimeframes(value))
   .pipe(z.string().min(1).max(255))
 
-const entryTimeSchema = z
-  .string()
-  .min(1)
-  .max(60)
-  .transform((value, context) => {
-    const normalized = normalizeEntryTime(value)
-    if (!normalized)
-      context.addIssue({ code: 'custom', message: 'entry_time 无法识别，请使用 YYYY-MM-DD HH:mm 或 ISO 8601 格式' })
-    return normalized
-  })
+const tradeTimeSchema = (label: string) =>
+  z
+    .string()
+    .min(1)
+    .max(60)
+    .transform((value, context) => {
+      const normalized = normalizeEntryTime(value)
+      if (!normalized)
+        context.addIssue({
+          code: 'custom',
+          message: `${label} 无法识别，请使用 YYYY-MM-DD HH:mm:ss（或 HH:mm / ISO 8601）格式`
+        })
+      return normalized
+    })
+
+const entryTimeSchema = tradeTimeSchema('entry_time')
+const exitTimeSchema = tradeTimeSchema('exit_time')
 
 /** 交易字段的唯一校验入口：网页表单、MCP add_trade / update_trade 共用，保证两边写入的数据形状一致。 */
 export const tradeFieldsSchema = z.object({
   symbol: z.string().min(1).max(50).optional(),
   code: z.string().min(1).max(20).nullable().optional(),
   entry_time: entryTimeSchema.nullable().optional(),
+  exit_time: exitTimeSchema.nullable().optional(),
   lots: z.number().min(0.0001).max(1e6).optional(),
   entry_price: z.number().min(0).max(1e12).nullable().optional(),
   exit_price: z.number().min(0).max(1e12).nullable().optional(),
@@ -38,7 +46,11 @@ export const tradeFieldsSchema = z.object({
   return_amount: z.number().min(-1e9).max(1e9).nullable().optional(),
   risk_reward_ratio: z.number().min(0).max(1e6).nullable().optional(),
   result: z.enum(['胜', '败', '平']).nullable().optional(),
-  review: z.string().min(1).max(2000).nullable().optional()
+  review: z.string().min(1).max(2000).nullable().optional(),
+  mistake_tags: z
+    .union([z.string().max(255), z.array(z.string().max(30)).max(12)])
+    .nullable()
+    .optional()
 })
 
 const dailyChartSchema = z.object({
@@ -198,14 +210,18 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
       )
     }
     const trade = parsed.data
+    if (trade.entry_time && trade.exit_time && trade.exit_time < trade.entry_time) {
+      return context.json({ error: '平仓时间不能早于开仓时间' }, 400)
+    }
     const result = await context.env.DB.prepare(
-      `INSERT INTO trades (symbol,code,entry_time,lots,entry_price,exit_price,direction,timeframe,trade_type,market_cycle,patterns,trade_logic,exit_type,return_amount,risk_reward_ratio,result,review)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      `INSERT INTO trades (symbol,code,entry_time,exit_time,lots,entry_price,exit_price,direction,timeframe,trade_type,market_cycle,patterns,trade_logic,exit_type,return_amount,risk_reward_ratio,result,review,mistake_tags)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
     )
       .bind(
         trade.symbol || 'XAUUSD',
         trade.code || null,
         trade.entry_time || null,
+        trade.exit_time ?? null,
         trade.lots ?? 1,
         trade.entry_price ?? null,
         trade.exit_price ?? null,
@@ -219,7 +235,8 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
         trade.return_amount ?? null,
         trade.risk_reward_ratio ?? null,
         trade.result || null,
-        trade.review || null
+        trade.review || null,
+        normalizeMistakeTags(trade.mistake_tags)
       )
       .run()
     const tradeId = Number(result.meta.last_row_id)
@@ -240,15 +257,21 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
     }
     const trade = parsed.data
     const id = context.req.param('id')
-    const before = await context.env.DB.prepare('SELECT entry_time FROM trades WHERE id=?')
+    const before = await context.env.DB.prepare('SELECT entry_time,exit_time FROM trades WHERE id=?')
       .bind(id)
-      .first<{ entry_time: string | null }>()
+      .first<{ entry_time: string | null; exit_time: string | null }>()
     if (!before) return context.json({ error: 'Not found' }, 404)
+    const nextEntry = trade.entry_time !== undefined ? trade.entry_time : before.entry_time
+    const nextExit = trade.exit_time !== undefined ? trade.exit_time : before.exit_time
+    if (nextEntry && nextExit && nextExit < nextEntry) {
+      return context.json({ error: '平仓时间不能早于开仓时间' }, 400)
+    }
 
     const updatable = [
       'symbol',
       'code',
       'entry_time',
+      'exit_time',
       'lots',
       'entry_price',
       'exit_price',
@@ -262,14 +285,15 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
       'return_amount',
       'risk_reward_ratio',
       'result',
-      'review'
+      'review',
+      'mistake_tags'
     ] as const
     const fields: string[] = []
     const values: unknown[] = []
     for (const field of updatable) {
       if (trade[field] !== undefined) {
         fields.push(`${field} = ?`)
-        values.push(trade[field])
+        values.push(field === 'mistake_tags' ? normalizeMistakeTags(trade[field]) : trade[field])
       }
     }
     if (!fields.length) return context.json({ error: 'No fields to update' }, 400)

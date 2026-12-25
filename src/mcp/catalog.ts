@@ -28,7 +28,10 @@ const objectSchema = (properties: Record<string, unknown>, required: string[] = 
 })
 
 const ENTRY_TIME_DESC =
-  '开仓时间。推荐 YYYY-MM-DD HH:mm（按北京时间理解）；也接受 ISO 8601（如 2025-01-05T14:30:00+08:00 或 …Z）和 Unix 时间戳，服务端统一归一化为北京时间'
+  '开仓时间。推荐 YYYY-MM-DD HH:mm:ss（按北京时间理解，可精确到秒）；也接受 YYYY-MM-DD HH:mm、纯日期、ISO 8601（如 2025-01-05T14:30:00+08:00 或 …Z）和 Unix 时间戳，服务端统一归一化为北京时间并保留秒'
+
+const EXIT_TIME_DESC =
+  '平仓时间（可选）。推荐 YYYY-MM-DD HH:mm:ss（按北京时间理解，可精确到秒）；也接受 YYYY-MM-DD HH:mm、纯日期、ISO 8601 和 Unix 时间戳。开/平仓时间精确到秒后，纪律复盘可据此分析持仓时长、秒级进出与平仓后快速反手。'
 
 const tradeProperties = {
   symbol: { type: 'string', minLength: 1, maxLength: 50, description: '交易品种，如 XAUUSD' },
@@ -39,6 +42,7 @@ const tradeProperties = {
   direction: { type: 'string', enum: ['多', '空'], description: '方向，默认「多」' },
   timeframe: { type: 'string', description: '时间级别，多个用逗号分隔，如 5M,15M；默认 5M' },
   entry_time: { type: 'string', description: ENTRY_TIME_DESC },
+  exit_time: { type: 'string', description: EXIT_TIME_DESC },
   trade_type: { type: 'string', maxLength: 20, description: '交易类型，如 趋势 / 震荡' },
   market_cycle: { type: 'string', maxLength: 30, description: '市场周期' },
   patterns: { type: 'string', maxLength: 255, description: '形态，多个用逗号分隔' },
@@ -47,7 +51,12 @@ const tradeProperties = {
   return_amount: { type: 'number', description: '盈亏金额（账户货币）。>0 胜、<0 败、=0 平，result 会据此自动推导' },
   risk_reward_ratio: { type: 'number', minimum: 0, description: '手动填写的风险回报比；留空则按开/平仓价自动计算' },
   result: { type: 'string', enum: ['胜', '败', '平'], description: '结果；填写 return_amount 时可省略（以金额为准）' },
-  notes: { type: 'string', maxLength: 2000, description: '交易复盘' }
+  notes: { type: 'string', maxLength: 2000, description: '交易复盘' },
+  mistake_tags: {
+    type: 'string',
+    maxLength: 255,
+    description: '错误标签，多个用逗号分隔，如「追单,重仓,无计划」；可在纪律复盘中统计'
+  }
 }
 
 export const MCP_TOOLS: McpToolDef[] = [
@@ -84,7 +93,7 @@ export const MCP_TOOLS: McpToolDef[] = [
     title: '添加交易',
     group: 'trades',
     write: true,
-    desc: '添加一笔交易。填写 return_amount 时 result 自动推导；填写开/平仓价时风险回报比自动计算。全天 K 线请用 upload_chart_image 按日期单独上传。',
+    desc: '添加一笔交易，可填开仓与平仓时间（支持精确到秒）。填写 return_amount 时 result 自动推导；填写开/平仓价时风险回报比自动计算。全天 K 线请用 upload_chart_image 按日期单独上传。',
     inputSchema: objectSchema(tradeProperties, ['symbol', 'entry_time'])
   },
   {
@@ -92,7 +101,7 @@ export const MCP_TOOLS: McpToolDef[] = [
     title: '更新交易',
     group: 'trades',
     write: true,
-    desc: '更新交易的部分字段（只传需要改的）。传 return_amount 会同步推导 result；传 entry_time 会按北京时间归一化。',
+    desc: '更新交易的部分字段（只传需要改的）。传 return_amount 会同步推导 result；传 entry_time / exit_time 会按北京时间归一化并保留秒。',
     inputSchema: objectSchema({ id: { type: 'integer', minimum: 1 }, ...tradeProperties }, ['id'])
   },
   {

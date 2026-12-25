@@ -101,7 +101,7 @@ export function registerStatsRoutes(app: Hono<AppEnv>): void {
       .bind(date)
       .first()
     const trades = await context.env.DB.prepare(
-      `SELECT id, symbol, direction, lots, entry_time, entry_price, exit_price,
+      `SELECT id, symbol, direction, lots, entry_time, exit_time, entry_price, exit_price,
        return_amount, risk_reward_ratio, ${effectiveRiskRewardSql()} as effective_rr, result, timeframe, exit_type
        FROM trades WHERE strftime('%Y-%m-%d', entry_time) = ?
        ORDER BY entry_time DESC, id DESC`

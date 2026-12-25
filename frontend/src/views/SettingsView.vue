@@ -5,6 +5,7 @@ import { useDialog, useMessage } from 'naive-ui'
 import SettingsBackupPanel from '../components/SettingsBackupPanel.vue'
 import { api } from '../services/api'
 import { useTheme, type ThemeMode } from '../stores/theme'
+import { useAuthStore } from '../stores/auth'
 import type { Setting } from '../types'
 
 interface ConfigEntry {
@@ -17,6 +18,7 @@ const router = useRouter()
 const message = useMessage()
 const dialog = useDialog()
 const theme = useTheme()
+const auth = useAuthStore()
 
 const loading = ref(false)
 const saving = ref(false)
@@ -118,8 +120,7 @@ const colorPresets = ['#2f5d8a', '#1f8757', '#c74b4b', '#a97b16', '#7c5cbf', '#0
 const config = reactive({
   app_name: '交易日志系统',
   default_symbol: 'XAUUSD',
-  mcp_enabled: true,
-  twelve_data_api_key: ''
+  mcp_enabled: true
 })
 const storage = reactive({ image_storage: 'r2', tg_bot_token: '', tg_chat_id: '' })
 const password = reactive({ old_password: '', new_password: '', confirm_password: '' })
@@ -154,7 +155,6 @@ async function load() {
     config.app_name = values.app_name || '交易日志系统'
     config.default_symbol = values.default_symbol || 'XAUUSD'
     config.mcp_enabled = values.mcp_enabled !== 'false'
-    config.twelve_data_api_key = values.twelve_data_api_key || ''
     storage.image_storage = values.image_storage || 'r2'
     storage.tg_bot_token = values.tg_bot_token || ''
     storage.tg_chat_id = values.tg_chat_id || ''
@@ -265,9 +265,20 @@ function configPayload() {
   return {
     app_name: config.app_name,
     default_symbol: config.default_symbol,
-    mcp_enabled: String(config.mcp_enabled),
-    twelve_data_api_key: config.twelve_data_api_key
+    mcp_enabled: String(config.mcp_enabled)
   }
+}
+function logout() {
+  dialog.warning({
+    title: '退出登录',
+    content: '确定退出当前会话吗？',
+    positiveText: '退出',
+    negativeText: '取消',
+    async onPositiveClick() {
+      await auth.logout()
+      await router.replace('/login')
+    }
+  })
 }
 async function saveConfig() {
   saving.value = true
@@ -551,16 +562,6 @@ onBeforeUnmount(() => {
                 </div>
                 <n-switch v-model:value="config.mcp_enabled" />
               </div>
-              <label class="field">
-                <span>Twelve Data API Key（纪律复盘 K 线）</span>
-                <n-input
-                  v-model:value="config.twelve_data_api_key"
-                  type="password"
-                  show-password-on="click"
-                  placeholder="未配置时使用 Yahoo 免费备用源"
-                />
-                <small class="field-tip">加解密保存，仅服务端拉取行情时使用；K 线只临时分析不落库。</small>
-              </label>
             </div>
             <div class="form-save-bar" :class="{ show: configDirty }">
               <span>有未保存的修改</span>
@@ -739,6 +740,14 @@ onBeforeUnmount(() => {
           </div>
         </n-spin>
       </div>
+    </div>
+
+    <div class="settings-logout panel">
+      <div>
+        <strong>当前登录账号：{{ auth.username || '已登录' }}</strong>
+        <p>退出当前设备的登录状态，其他设备会话不受影响。</p>
+      </div>
+      <n-button type="error" ghost @click="logout">退出登录</n-button>
     </div>
 
     <!-- 新增 / 编辑选项：手机底部抽屉，电脑居中弹窗 -->

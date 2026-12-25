@@ -29,6 +29,29 @@ function localDateKey(date: Date) {
     day = String(date.getDate()).padStart(2, '0')
   return `${year}-${month}-${day}`
 }
+function clockText(date: Date) {
+  return [date.getHours(), date.getMinutes(), date.getSeconds()].map((v) => String(v).padStart(2, '0')).join(':')
+}
+function splitTradeTime(value: unknown) {
+  const text = String(value || '').trim()
+  if (!text) return { date: '', clock: '' }
+  const [date, clock = ''] = text.split(/[ T]/)
+  return { date, clock }
+}
+function joinTradeTime(date: unknown, clock: unknown) {
+  const day = String(date || '').trim()
+  const rawClock = String(clock || '').trim()
+  if (!day) return ''
+  if (!rawClock) return day
+  const parts = rawClock.split(':')
+  const [hour = '0', minute = '0', second = '0'] = parts.map((part) => part.padStart(2, '0'))
+  return `${day} ${hour}:${minute}:${second}`
+}
+function formatTradeTime(value: unknown) {
+  const parts = splitTradeTime(value)
+  if (!parts.date) return '—'
+  return parts.clock ? `${parts.date} ${parts.clock}` : parts.date
+}
 const todayKey = localDateKey(new Date()),
   yesterday = new Date()
 yesterday.setDate(yesterday.getDate() - 1)
@@ -98,7 +121,10 @@ const form = reactive<any>({
   entry_price: null,
   exit_price: null,
   direction: '多',
-  entry_time: todayKey,
+  entry_date: todayKey,
+  entry_clock: '',
+  exit_date: '',
+  exit_clock: '',
   timeframe: [] as string[],
   trade_type: null,
   market_cycle: null,
@@ -174,11 +200,17 @@ async function open(trade?: Trade) {
   await settings.load(true)
   const source = trade ? await api.get<Trade>(`/trades/${trade.id}`) : null
   editingId.value = source?.id || null
+  const entryParts = splitTradeTime(source?.entry_time)
+  const exitParts = splitTradeTime(source?.exit_time)
   Object.assign(
     form,
     source
       ? {
           ...source,
+          entry_date: entryParts.date || todayKey,
+          entry_clock: entryParts.clock,
+          exit_date: exitParts.date,
+          exit_clock: exitParts.clock,
           timeframe: splitTimeframes(source.timeframe),
           patterns: source.patterns ? source.patterns.split(',').map((v) => v.trim()) : []
         }
@@ -188,7 +220,10 @@ async function open(trade?: Trade) {
           entry_price: null,
           exit_price: null,
           direction: '多',
-          entry_time: todayKey,
+          entry_date: todayKey,
+          entry_clock: clockText(new Date()),
+          exit_date: '',
+          exit_clock: '',
           timeframe: timeframes.value[0]?.value ? [timeframes.value[0].value] : [],
           trade_type: null,
           market_cycle: null,
@@ -208,7 +243,14 @@ function optionalText(value: unknown) {
 }
 async function save() {
   if (!String(form.symbol || '').trim()) return message.error('请填写交易品种')
-  if (!form.entry_time) return message.error('请选择开仓日期')
+  if (!String(form.entry_date || '').trim()) return message.error('请选择开仓日期')
+  const entryTime = joinTradeTime(form.entry_date, form.entry_clock)
+  let exitDate = String(form.exit_date || '').trim()
+  const exitClock = String(form.exit_clock || '').trim()
+  if (exitDate && !exitClock) return message.error('请填写平仓时间（时:分:秒），或清空平仓日期')
+  if (!exitDate && exitClock) exitDate = String(form.entry_date).trim()
+  const exitTime = exitDate && exitClock ? joinTradeTime(exitDate, exitClock) : null
+  if (exitTime && entryTime && exitTime < entryTime) return message.error('平仓时间不能早于开仓时间')
   if (!Number(form.lots) || Number(form.lots) <= 0) return message.error('手数必须大于 0')
   if (!Array.isArray(form.timeframe) || !form.timeframe.length) return message.error('请至少选择一个时间级别')
   const returnAmount = form.return_amount === null || form.return_amount === '' ? null : Number(form.return_amount)
@@ -222,7 +264,8 @@ async function save() {
   const payload = {
     symbol: String(form.symbol).trim(),
     code: optionalText(form.code),
-    entry_time: String(form.entry_time),
+    entry_time: entryTime,
+    exit_time: exitTime,
     lots: Number(form.lots),
     entry_price: prices[0],
     exit_price: prices[1],
@@ -387,7 +430,7 @@ function reviewCell(row: Trade) {
   )
 }
 const columns: DataTableColumns<Trade> = [
-  { title: '时间', key: 'entry_time', width: 105, render: (r) => r.entry_time?.slice(0, 10) },
+  { title: '开仓时间', key: 'entry_time', width: 165, render: (r) => formatTradeTime(r.entry_time) },
   { title: '品种', key: 'symbol', width: 105, render: (r) => h('strong', r.symbol) },
   {
     title: '方向',
@@ -609,7 +652,7 @@ onMounted(async () => {
           <template v-else>
             <article v-for="t in trades" :key="t.id" class="trade-card" @click="viewTrade(t)">
               <div class="trade-card-top">
-                <time>{{ t.entry_time?.slice(0, 10) }}</time><strong>{{ t.symbol }}</strong
+                <time>{{ formatTradeTime(t.entry_time) }}</time><strong>{{ t.symbol }}</strong
                 ><n-tag size="small" :type="t.direction === '多' ? 'success' : 'error'" :bordered="false">{{
                   t.direction
                 }}</n-tag
@@ -626,6 +669,7 @@ onMounted(async () => {
                   :type="t.result === '胜' ? 'success' : t.result === '败' ? 'error' : 'default'"
                   :bordered="false"
                   >{{ t.result || '待定' }}</n-tag><span>{{ displayTimeframes(t.timeframe) }}</span
+                ><span v-if="t.exit_time">平 {{ formatTradeTime(t.exit_time) }}</span
                 ><span>RR {{ formatRatio(t.effective_rr ?? t.risk_reward_ratio) }}</span
                 ><span>{{ t.daily_chart_image ? '日K线已传' : '日K线待传' }}</span>
               </div>
@@ -655,7 +699,16 @@ onMounted(async () => {
               :options="formSymbols"
               placeholder="请在设置中添加交易品种" /></n-form-item-gi
           ><n-form-item-gi label="开仓日期"
-            ><input v-model="form.entry_time" class="native-input" type="date"
+            ><input v-model="form.entry_date" class="native-input" type="date"
+          /></n-form-item-gi>
+          <n-form-item-gi label="开仓时间（时:分:秒）"
+            ><input v-model="form.entry_clock" class="native-input" type="time" step="1"
+          /></n-form-item-gi>
+          <n-form-item-gi label="平仓日期（可选）"
+            ><input v-model="form.exit_date" class="native-input" type="date"
+          /></n-form-item-gi>
+          <n-form-item-gi label="平仓时间（时:分:秒）"
+            ><input v-model="form.exit_clock" class="native-input" type="time" step="1"
           /></n-form-item-gi>
           <n-form-item-gi label="方向"
             ><n-select
@@ -751,7 +804,10 @@ onMounted(async () => {
           <span>品种</span><strong>{{ detail.symbol }} · {{ detail.direction }}</strong>
         </div>
         <div>
-          <span>日期</span><strong>{{ detail.entry_time?.slice(0, 10) }}</strong>
+          <span>开仓时间</span><strong>{{ formatTradeTime(detail.entry_time) }}</strong>
+        </div>
+        <div>
+          <span>平仓时间</span><strong>{{ detail.exit_time ? formatTradeTime(detail.exit_time) : '—' }}</strong>
         </div>
         <div>
           <span>开仓价格</span><strong>{{ formatPrice(detail.entry_price) }}</strong>

@@ -260,7 +260,7 @@ function resultType(result: string | null) {
   return result === '胜' ? 'success' : result === '败' ? 'error' : 'default'
 }
 function tradeClock(entryTime: string) {
-  const match = /(?:T| )(\d{2}:\d{2})/.exec(entryTime || '')
+  const match = /(?:T| )(\d{2}:\d{2}(?::\d{2})?)/.exec(entryTime || '')
   return match ? match[1] : '—'
 }
 function splitTimeframes(value: unknown) {

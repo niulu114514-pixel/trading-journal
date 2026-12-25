@@ -2,12 +2,14 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useMessage, useDialog } from 'naive-ui'
 import { api } from '../services/api'
+import DisciplineOverview from './DisciplineOverview.vue'
 
 interface ReviewTrade {
   id: number
   symbol: string
   direction: string
   entry_time: string
+  exit_time: string | null
   entry_price: number | null
   exit_price: number | null
   lots: number | null
@@ -79,7 +81,7 @@ interface ContextPayload {
     model: string | null
     note_memo_id: string | null
   }>
-  config: { twelve_data: boolean; yaf_note: boolean }
+  config: { market: boolean; yaf_note: boolean }
 }
 
 const message = useMessage()
@@ -96,6 +98,8 @@ const analyzing = ref(false)
 const uploadingNote = ref(false)
 const context = ref<ContextPayload | null>(null)
 const failure = ref('')
+const overviewRefresh = ref(0)
+let initialDateResolved = false
 
 const summary = computed(() => context.value?.summary)
 const trades = computed(() => context.value?.trades || [])
@@ -143,8 +147,9 @@ function severityLabel(value: string) {
 function severityType(value: string): 'error' | 'warning' | 'default' {
   return value === 'high' ? 'error' : value === 'medium' ? 'warning' : 'default'
 }
-function clock(value: string) {
-  return String(value || '').slice(11, 16)
+function clock(value: string | null | undefined) {
+  const text = String(value || '')
+  return text.includes(' ') ? text.slice(11, 19) : text || '—'
 }
 function selectDate(next: string) {
   if (!next) return
@@ -155,7 +160,17 @@ async function load() {
   loading.value = true
   failure.value = ''
   try {
-    context.value = await api.get<ContextPayload>(`/discipline/context?date=${encodeURIComponent(date.value)}`)
+    const data = await api.get<ContextPayload>(`/discipline/context?date=${encodeURIComponent(date.value)}`)
+    context.value = data
+    // 默认打开时：如果今天还没录入交易，自动切到最近有复盘的交易日期，避免“重新分析”点到空日期。
+    if (!initialDateResolved) {
+      initialDateResolved = true
+      const fallback = data.recent[0]?.trade_date
+      if (!data.trades.length && fallback && fallback !== date.value) {
+        date.value = fallback
+        return
+      }
+    }
   } catch (error) {
     failure.value = error instanceof Error ? error.message : '加载失败'
   } finally {
@@ -163,10 +178,10 @@ async function load() {
   }
 }
 
-async function analyze() {
+async function analyze(skipConfirm = false) {
   if (analyzing.value) return
   if (!hasTrades.value) return message.warning('这一天还没有交易记录')
-  if (review.value) {
+  if (review.value && !skipConfirm) {
     const confirmed = await new Promise<boolean>((resolve) => {
       dialog.info({
         title: '重新分析这一天？',
@@ -186,6 +201,7 @@ async function analyze() {
   try {
     await api.post<ReviewData>('/discipline/reviews', { date: date.value })
     await load()
+    overviewRefresh.value += 1
     const failedNote = context.value?.review?.note_error
     if (context.value?.review?.note_memo_id) message.success('AI 复盘完成，已上传到笔记')
     else if (failedNote) message.warning('AI 复盘完成，但笔记上传失败：' + failedNote)
@@ -204,6 +220,7 @@ async function retryUpload() {
   try {
     await api.post(`/discipline/reviews/${encodeURIComponent(date.value)}/upload-note`, {})
     await load()
+    overviewRefresh.value += 1
     message.success('已上传到笔记')
   } catch (error) {
     message.error(error instanceof Error ? error.message : '上传笔记失败')
@@ -218,6 +235,7 @@ watch(date, () => void load())
 
 <template>
   <div class="discipline-panel">
+    <DisciplineOverview :date="date" :reviewing="analyzing" :refresh-key="overviewRefresh" @reanalyze="analyze()" />
     <div class="panel discipline-toolbar">
       <div class="discipline-intro">
         <strong>纪律复盘</strong>
@@ -230,8 +248,8 @@ watch(date, () => void load())
           <span class="discipline-pill" :class="context?.config.yaf_note ? 'ok' : 'warn'">{{
             context?.config.yaf_note ? '笔记：已连接' : '笔记：未配置'
           }}</span>
-          <span class="discipline-pill" :class="context?.config.twelve_data ? 'ok' : 'warn'">{{
-            context?.config.twelve_data ? '行情：Twelve Data' : '行情：Yahoo 备用源'
+          <span class="discipline-pill" :class="context?.config.market ? 'ok' : 'warn'">{{
+            context?.config.market ? '行情：FX 行情 MCP' : '行情：未配置'
           }}</span>
           <span class="discipline-pill">K 线不落库</span>
         </div>
@@ -241,7 +259,7 @@ watch(date, () => void load())
           <span>复盘日期</span>
           <input v-model="date" class="native-input" type="date" :max="today" aria-label="选择复盘日期" />
         </label>
-        <n-button type="primary" :loading="analyzing" :disabled="loading || !hasTrades" @click="analyze">
+        <n-button type="primary" :loading="analyzing" :disabled="loading || !hasTrades" @click="analyze()">
           {{ review ? '重新分析' : '分析这一天' }}
         </n-button>
       </div>
@@ -362,7 +380,12 @@ watch(date, () => void load())
               <div class="discipline-trade-top">
                 <span class="trade-id">#{{ item.trade_id }}</span>
                 <template v-if="tradeMap.get(item.trade_id)">
-                  <time>{{ clock(tradeMap.get(item.trade_id)!.entry_time) }}</time>
+                  <time
+                    >{{ clock(tradeMap.get(item.trade_id)!.entry_time)
+                    }}<template v-if="tradeMap.get(item.trade_id)!.exit_time"
+                      >–{{ clock(tradeMap.get(item.trade_id)!.exit_time) }}</template
+                    ></time
+                  >
                   <strong>{{ tradeMap.get(item.trade_id)!.symbol }}</strong>
                   <span>{{ tradeMap.get(item.trade_id)!.direction }} · {{ tradeMap.get(item.trade_id)!.lots }} 手</span>
                   <b :class="pnlClass(tradeMap.get(item.trade_id)!.return_amount)">{{

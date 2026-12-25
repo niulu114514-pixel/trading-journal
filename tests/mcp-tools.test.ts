@@ -62,11 +62,13 @@ describe('time and period helpers', () => {
   it('normalizes every accepted entry_time shape to Beijing time', () => {
     expect(normalizeEntryTime('2026-10-14')).toBe('2026-10-14')
     expect(normalizeEntryTime('2026-10-14 21:05')).toBe('2026-10-14 21:05')
-    expect(normalizeEntryTime('2026-10-14T21:05:30')).toBe('2026-10-14 21:05')
-    expect(normalizeEntryTime('2026-10-14T01:30:00Z')).toBe('2026-10-14 09:30')
-    expect(normalizeEntryTime('2026-10-14T01:30:00+08:00')).toBe('2026-10-14 01:30')
-    expect(normalizeEntryTime(new Date('2026-10-14T16:30:00Z').getTime())).toBe('2026-10-15 00:30')
-    expect(normalizeEntryTime('2026-10-14T16:30:00-05:00')).toBe('2026-10-15 05:30')
+    expect(normalizeEntryTime('2026-10-14 21:05:37')).toBe('2026-10-14 21:05:37')
+    expect(normalizeEntryTime('2026-10-14T21:05:30')).toBe('2026-10-14 21:05:30')
+    expect(normalizeEntryTime('2026-10-14T01:30:00Z')).toBe('2026-10-14 09:30:00')
+    expect(normalizeEntryTime('2026-10-14T01:30:45+08:00')).toBe('2026-10-14 01:30:45')
+    expect(normalizeEntryTime(new Date('2026-10-14T16:30:00Z').getTime())).toBe('2026-10-15 00:30:00')
+    expect(normalizeEntryTime('2026-10-14T16:30:00-05:00')).toBe('2026-10-15 05:30:00')
+    expect(normalizeEntryTime('2026-10-14 24:00:00')).toBeNull()
     expect(normalizeEntryTime('')).toBeNull()
     expect(normalizeEntryTime('not a date')).toBeNull()
     expect(normalizeEntryTime('2026-02-30')).toBeNull()
@@ -160,7 +162,8 @@ describe('MCP tools over JSON-RPC', () => {
   it('adds trades with normalized time, derived result and shared validation', async () => {
     const added = await call(writer, 'add_trade', {
       symbol: 'XAUUSD',
-      entry_time: '2026-10-14T01:30:00Z',
+      entry_time: '2026-10-14T01:30:15Z',
+      exit_time: '2026-10-14 09:42:40',
       direction: '多',
       lots: 0.5,
       entry_price: 2400,
@@ -174,12 +177,13 @@ describe('MCP tools over JSON-RPC', () => {
     const id = added.data.id
 
     const stored = await env.DB.prepare(
-      'SELECT entry_time,result,review,timeframe,risk_reward_ratio FROM trades WHERE id=?'
+      'SELECT entry_time,exit_time,result,review,timeframe,risk_reward_ratio FROM trades WHERE id=?'
     )
       .bind(id)
       .first<Json>()
     expect(stored).toMatchObject({
-      entry_time: '2026-10-14 09:30',
+      entry_time: '2026-10-14 09:30:15',
+      exit_time: '2026-10-14 09:42:40',
       result: '胜',
       review: '回踩确认后入场',
       timeframe: '5M,15M'
@@ -209,7 +213,15 @@ describe('MCP tools over JSON-RPC', () => {
     expect(tooLong.text).toContain('direction')
 
     const detail = await call(reader, 'get_trade', { id })
-    expect(detail.data).toMatchObject({ id, effective_rr: 1 })
+    expect(detail.data).toMatchObject({ id, effective_rr: 1, exit_time: '2026-10-14 09:42:40' })
+
+    const badChronology = await call(writer, 'add_trade', {
+      symbol: 'XAUUSD',
+      entry_time: '2026-10-14 10:00:30',
+      exit_time: '2026-10-14 09:59:59'
+    })
+    expect(badChronology.isError).toBe(true)
+    expect(badChronology.text).toContain('exit_time')
 
     const stats = await call(reader, 'get_stats', { period: 'day', anchor: '2026-10-14' })
     expect(stats.data).toMatchObject({
@@ -259,10 +271,17 @@ describe('MCP tools over JSON-RPC', () => {
     const row = await env.DB.prepare('SELECT result,return_amount,review FROM trades WHERE id=?').bind(id).first<Json>()
     expect(row).toMatchObject({ result: '败', return_amount: -20, review: null })
 
-    const notes = await call(writer, 'update_trade', { id, notes: '止损过晚', exit_price: 2380 })
+    const notes = await call(writer, 'update_trade', {
+      id,
+      notes: '止损过晚',
+      exit_price: 2380,
+      exit_time: '2026-10-14 10:02:07'
+    })
     expect(notes.isError).toBe(false)
-    const updated = await env.DB.prepare('SELECT review,exit_price FROM trades WHERE id=?').bind(id).first<Json>()
-    expect(updated).toMatchObject({ review: '止损过晚', exit_price: 2380 })
+    const updated = await env.DB.prepare('SELECT review,exit_price,exit_time FROM trades WHERE id=?')
+      .bind(id)
+      .first<Json>()
+    expect(updated).toMatchObject({ review: '止损过晚', exit_price: 2380, exit_time: '2026-10-14 10:02:07' })
 
     const empty = await call(writer, 'update_trade', { id })
     expect(empty.isError).toBe(true)

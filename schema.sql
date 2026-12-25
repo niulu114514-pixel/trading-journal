@@ -8,7 +8,8 @@ CREATE TABLE trades (
   symbol TEXT NOT NULL DEFAULT 'XAUUSD',       -- 代码全称
   code TEXT,                                   -- 代码（如 XAUUSD → XAU）
   -- 基础信息
-  entry_time TEXT NOT NULL DEFAULT (datetime('now')),  -- 开仓时间
+  entry_time TEXT NOT NULL DEFAULT (datetime('now')),  -- 开仓时间（北京时间，可到秒）
+  exit_time TEXT,                                      -- 平仓时间（北京时间，可到秒；旧记录为空）
   lots REAL NOT NULL DEFAULT 1.0,              -- 手数
   entry_price REAL,                            -- 开仓价格
   exit_price REAL,                             -- 平仓价格
@@ -28,7 +29,35 @@ CREATE TABLE trades (
   result TEXT,                                  -- 胜/败/平
   -- 复盘总结
   review TEXT,                                  -- 反馈/复盘
+  mistake_tags TEXT,                            -- 错误标签，逗号分隔
 
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS discipline_reviews (
+  trade_date TEXT PRIMARY KEY,
+  status TEXT NOT NULL DEFAULT 'completed',
+  summary TEXT NOT NULL DEFAULT '',
+  verdict TEXT NOT NULL DEFAULT '',
+  review_json TEXT NOT NULL DEFAULT '{}',
+  markdown TEXT NOT NULL DEFAULT '',
+  model TEXT,
+  data_source TEXT,
+  kline_meta TEXT NOT NULL DEFAULT '{}',
+  input_fingerprint TEXT,
+  note_memo_id TEXT,
+  note_uploaded_at TEXT,
+  note_error TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+CREATE INDEX IF NOT EXISTS idx_discipline_reviews_updated ON discipline_reviews(updated_at DESC);
+CREATE TABLE IF NOT EXISTS discipline_memories (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL DEFAULT 'insight',
+  content TEXT NOT NULL,
+  trigger_text TEXT,
+  pinned INTEGER NOT NULL DEFAULT 0,
+  source TEXT,
+  evidence_trade_ids TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE monthly_stats (

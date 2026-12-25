@@ -17,6 +17,7 @@ function trade(
   return {
     symbol: 'XAUUSD',
     direction: '多',
+    exit_time: null,
     entry_price: 2400,
     exit_price: null,
     lots: 0.1,
@@ -27,6 +28,7 @@ function trade(
     patterns: null,
     exit_type: null,
     review: null,
+    mistake_tags: null,
     ...overrides
   }
 }
@@ -78,13 +80,64 @@ describe('discipline review helpers', () => {
       push(`2026-12-24 09:${String(index).padStart(2, '0')}`.slice(0, 16), 110, 112, 109, 111)
     }
     const context = buildTradeMarketContext(
-      trade({ id: 1, entry_time: '2026-12-24 09:02', entry_price: 105, return_amount: 10 }),
+      trade({
+        id: 1,
+        entry_time: '2026-12-24 09:02:00',
+        exit_time: '2026-12-24 09:04:30',
+        entry_price: 105,
+        return_amount: 10
+      }),
       bars
     )
     expect(context.range_position_pct).toBeGreaterThan(0)
     expect(context.mfe_pct_60m).toBeGreaterThan(0)
     expect(context.mae_pct_60m).toBeGreaterThanOrEqual(0)
+    expect(context.hold_seconds).toBe(150)
+    expect(context.mfe_pct_hold).not.toBeNull()
+    expect(context.mae_pct_hold).not.toBeNull()
     expect(context.trend_at_entry).toContain('EMA')
+  })
+
+  it('tracks second-level holding duration, quick exits and rapid reentry', () => {
+    const trades = [
+      trade({
+        id: 1,
+        entry_time: '2026-12-24 09:00:00',
+        exit_time: '2026-12-24 09:00:45',
+        return_amount: -5,
+        lots: 0.1
+      }),
+      trade({
+        id: 2,
+        entry_time: '2026-12-24 09:01:20',
+        exit_time: '2026-12-24 09:03:20',
+        return_amount: -5,
+        lots: 0.1
+      }),
+      trade({
+        id: 3,
+        entry_time: '2026-12-24 09:03:30',
+        exit_time: '2026-12-24 09:04:30',
+        return_amount: 10,
+        lots: 0.1
+      })
+    ]
+    const summary = buildSummary(trades)
+    expect(summary.avg_hold_seconds).toBe(75)
+    expect(summary.min_hold_seconds).toBe(45)
+    expect(summary.quick_exits).toBe(2)
+    expect(summary.rapid_reentries).toBe(2)
+    const fallback = buildFallbackReview('2026-12-24', trades, summary, 'AI 不可用')
+    expect(fallback.problems.some((problem) => problem.title.includes('60 秒内再次入场'))).toBe(true)
+    expect(fallback.problems.some((problem) => problem.title.includes('极短持仓'))).toBe(true)
+    const markdown = buildMarkdown('2026-12-24', fallback, summary, {
+      model: '规则降级',
+      dataSource: '无行情数据（仅交易记录）',
+      trades
+    })
+    expect(markdown).toContain('09:00:00–09:00:45')
+    expect(markdown).toContain('持仓 45 秒')
+    expect(markdown).toContain('最短持仓 45 秒')
   })
 
   it('validates AI output, filters unknown trade ids and fills missing trades', () => {
@@ -145,13 +198,16 @@ describe('discipline review helpers', () => {
 describe('K-line flags', () => {
   it('turns range and trend features into deterministic flags for AI grounding', async () => {
     const { buildKlineFlags } = await import('../src/lib/discipline')
-    const flags = buildKlineFlags(trade({ id: 1, entry_time: '2026-12-24 09:00', return_amount: 10 }), {
+    const flags = buildKlineFlags(trade({ id: 1, entry_time: '2026-12-24 09:00', return_amount: -5 }), {
       entry_vs_bar_pct: 0.1,
       range_position_pct: 88,
       mfe_pct_60m: 0.1,
       mae_pct_60m: 0.4,
       ema20_m15: 1,
       ema60_m15: 2,
+      hold_seconds: 45,
+      mfe_pct_hold: 0.4,
+      mae_pct_hold: 0.1,
       trend_at_entry: '价格在 M15 EMA20/60 下方（偏空排列）',
       prior_day_change_pct: -1.2,
       direction_alignment: '与前一交易日涨跌反向'
@@ -160,5 +216,37 @@ describe('K-line flags', () => {
     expect(flags).toContain('入场后60分钟逆向波动大于顺势空间')
     expect(flags).toContain('逆 M15 均线空头排列做多')
     expect(flags).toContain('与前一交易日涨跌方向相反')
+    expect(flags).toContain('开仓后仅 45 秒即平仓')
+    expect(flags).toContain('持仓期间最大浮盈 0.4% 但最终亏损')
+  })
+})
+
+describe('proxy symbol price scaling', () => {
+  it('uses bar price for percentage space when platform CFD entry price has a different scale', () => {
+    const bars: KlineBarLike[] = []
+    for (let m = 0; m < 20; m += 1) {
+      bars.push({
+        time: `2026-12-24 21:${String(m).padStart(2, '0')}`,
+        open: 100 + m,
+        high: 101 + m,
+        low: 99 + m,
+        close: 100.5 + m
+      })
+    }
+    // 平台 NAS100 点位约 21000，代理 QQQ 点位约 100；MFE/MAE 仍应按百分比计算且不会爆炸。
+    const context = buildTradeMarketContext(
+      trade({
+        id: 9,
+        entry_time: '2026-12-24 21:05:00',
+        exit_time: '2026-12-24 21:15:00',
+        entry_price: 21000,
+        return_amount: 10
+      }),
+      bars
+    )
+    expect(context.entry_vs_bar_pct).toBeNull()
+    expect(context.range_position_pct).not.toBeNull()
+    expect(context.range_position_pct!).toBeLessThanOrEqual(100)
+    expect(context.mfe_pct_60m).toBeLessThan(20)
   })
 })

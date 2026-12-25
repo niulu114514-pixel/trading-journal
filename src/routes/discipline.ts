@@ -13,10 +13,18 @@ import {
   type DisciplineReview,
   type ReviewTrade
 } from '../lib/discipline'
-import { getAllConfig } from '../services/config'
 import { fetchKlinesForSymbols } from '../services/market'
 import { yafAddMemo } from '../services/yaf'
 import { sha256Text } from '../lib/crypto'
+import { z } from 'zod'
+import { normalizeMistakeTags } from '../lib/trades'
+import {
+  MISTAKE_TAGS,
+  aggregateMistakeErrors,
+  buildMistakeSuggestions,
+  buildRecentMistake,
+  type OverviewTrade
+} from '../lib/discipline-insights'
 
 interface ReviewRow {
   trade_date: string
@@ -56,8 +64,8 @@ function parseJson<T>(text: string | null | undefined, fallback: T): T {
 async function readTrades(db: D1Database, date: string): Promise<ReviewTrade[]> {
   const rows = await db
     .prepare(
-      `SELECT id,symbol,direction,entry_time,entry_price,exit_price,lots,return_amount,
-       risk_reward_ratio,result,timeframe,trade_type,patterns,exit_type,review
+      `SELECT id,symbol,direction,entry_time,exit_time,entry_price,exit_price,lots,return_amount,
+       risk_reward_ratio,result,timeframe,trade_type,patterns,exit_type,review,mistake_tags
        FROM trades WHERE substr(entry_time,1,10)=? ORDER BY entry_time ASC,id ASC LIMIT 200`
     )
     .bind(date)
@@ -67,6 +75,7 @@ async function readTrades(db: D1Database, date: string): Promise<ReviewTrade[]> 
     symbol: String(row.symbol || ''),
     direction: String(row.direction || ''),
     entry_time: String(row.entry_time || ''),
+    exit_time: row.exit_time ? String(row.exit_time) : null,
     entry_price: row.entry_price === null || row.entry_price === undefined ? null : Number(row.entry_price),
     exit_price: row.exit_price === null || row.exit_price === undefined ? null : Number(row.exit_price),
     lots: row.lots === null || row.lots === undefined ? null : Number(row.lots),
@@ -78,7 +87,8 @@ async function readTrades(db: D1Database, date: string): Promise<ReviewTrade[]> 
     trade_type: row.trade_type ?? null,
     patterns: row.patterns ?? null,
     exit_type: row.exit_type ?? null,
-    review: row.review ?? null
+    review: row.review ?? null,
+    mistake_tags: row.mistake_tags ?? null
   }))
 }
 
@@ -162,13 +172,29 @@ async function uploadNote(
   }
 }
 
+function shiftDayKeyText(dateKey: string, delta: number): string {
+  const date = new Date(`${dateKey}T00:00:00Z`)
+  date.setUTCDate(date.getUTCDate() + delta)
+  return date.toISOString().slice(0, 10)
+}
+
+function parseMistakeTagListText(value: string | null | undefined): string[] {
+  return [
+    ...new Set(
+      String(value || '')
+        .split(/[,，、]/)
+        .map((item) => item.trim())
+        .filter(Boolean)
+    )
+  ]
+}
+
 export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
   app.get('/api/discipline/context', async (context) => {
     const date = context.req.query('date') || beijingToday()
     if (!isValidDateKey(date)) return context.json({ error: 'date 必须是有效的 YYYY-MM-DD 日期' }, 400)
     const trades = await readTrades(context.env.DB, date)
     const existing = await readReview(context.env.DB, date)
-    const config = await getAllConfig(context.env.DB, context.env.CONFIG_ENCRYPTION_KEY)
     const recentRows = await context.env.DB.prepare(
       'SELECT trade_date,verdict,summary,model,note_memo_id,updated_at FROM discipline_reviews ORDER BY trade_date DESC LIMIT 14'
     ).all()
@@ -180,7 +206,7 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
       review: existing ? serializeReview(existing) : null,
       recent: recentRows.results,
       config: {
-        twelve_data: Boolean(config.twelve_data_api_key || context.env.TWELVE_DATA_API_KEY),
+        market: Boolean(context.env.FX_MCP_AUTH),
         yaf_note: Boolean(context.env.YAF_MCP_TOKEN)
       }
     })
@@ -213,11 +239,13 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
     const trades = await readTrades(context.env.DB, date)
     if (!trades.length) return context.json({ error: '这一天没有交易记录，无法进行纪律复盘' }, 400)
 
-    const config = await getAllConfig(context.env.DB, context.env.CONFIG_ENCRYPTION_KEY)
-    const twelveDataKey = config.twelve_data_api_key || context.env.TWELVE_DATA_API_KEY || ''
     const summary = buildSummary(trades)
     const symbols = [...new Set(trades.map((trade) => trade.symbol))]
-    const fetched = await fetchKlinesForSymbols(symbols, date, { twelveDataKey, days: 2 })
+    const fetched = await fetchKlinesForSymbols(symbols, date, {
+      auth: context.env.FX_MCP_AUTH,
+      url: context.env.FX_MCP_URL,
+      days: 2
+    })
     const marketContexts = buildMarketContext(symbols, date, fetched.symbols)
     const tradeContexts = Object.fromEntries(
       trades.map((trade) => {
@@ -226,7 +254,16 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
       })
     )
 
-    const prompt = buildPrompt(date, trades, summary, marketContexts, tradeContexts, fetched.warnings)
+    const memoryRows = await context.env.DB.prepare(
+      'SELECT kind, content, trigger_text, pinned FROM discipline_memories ORDER BY pinned DESC, updated_at DESC LIMIT 30'
+    ).all()
+    const promptMemories = (memoryRows.results || []).map((row: any) => ({
+      kind: String(row.kind || 'insight'),
+      content: String(row.content || ''),
+      trigger_text: row.trigger_text ? String(row.trigger_text) : null,
+      pinned: Boolean(row.pinned)
+    }))
+    const prompt = buildPrompt(date, trades, summary, marketContexts, tradeContexts, fetched.warnings, promptMemories)
     const ai = await requestAiReview(context.env, prompt.system, prompt.user)
     let review = ai.raw ? normalizeReview(ai.raw, trades) : null
     let model = ai.model
@@ -237,14 +274,7 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
       aiError = aiError || 'AI 返回格式不可用'
     }
 
-    const dataSource =
-      fetched.provider === 'twelve_data'
-        ? 'Twelve Data（XAU/USD 等，1 分钟，T-2~T）'
-        : fetched.provider === 'yahoo'
-          ? 'Yahoo 备用源（1 分钟，T-2~T）'
-          : fetched.provider === 'mixed'
-            ? 'Twelve Data + Yahoo 备用源（1 分钟，T-2~T）'
-            : '无行情数据（仅交易记录）'
+    const dataSource = fetched.provider === 'fx_mcp' ? '行情 MCP（1 分钟，T-2~T）' : '无行情数据（仅交易记录）'
     const meta = {
       model,
       dataSource,
@@ -273,7 +303,14 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
     const fingerprint = await sha256Text(
       JSON.stringify({
         date,
-        trades: trades.map((trade) => [trade.id, trade.return_amount, trade.lots, trade.review]),
+        trades: trades.map((trade) => [
+          trade.id,
+          trade.entry_time,
+          trade.exit_time,
+          trade.return_amount,
+          trade.lots,
+          trade.review
+        ]),
         model,
         provider: fetched.provider
       })
@@ -326,6 +363,23 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
       )
       .run()
 
+    // 将本次 AI 问题转成非置顶的候选长期记忆；同一日期重新分析时只替换未置顶的自动记忆。
+    try {
+      const source = `review:${date}`
+      await context.env.DB.prepare('DELETE FROM discipline_memories WHERE source = ? AND pinned = 0').bind(source).run()
+      for (const problem of review.problems.slice(0, 4)) {
+        const content = `${problem.title}：${problem.fix || problem.detail}`.slice(0, 400)
+        await context.env.DB.prepare(
+          `INSERT INTO discipline_memories (kind, content, trigger_text, pinned, source, evidence_trade_ids)
+           VALUES ('insight', ?, ?, 0, ?, ?)`
+        )
+          .bind(content, `${date} 复盘`, source, JSON.stringify(problem.trade_ids || []))
+          .run()
+      }
+    } catch {
+      /* 记忆候选写入失败不影响复盘本身 */
+    }
+
     const saved = await readReview(context.env.DB, date)
     return context.json({
       ...(saved ? serializeReview(saved) : {}),
@@ -360,5 +414,193 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
       .bind(uploaded.memoId, uploadedAt, date)
       .run()
     return context.json({ success: true, note_memo_id: uploaded.memoId, note_uploaded_at: uploadedAt })
+  })
+
+  // ===================== 纪律总览：历史错误、近期最严重错误、AI 记忆库、历史补标 =====================
+
+  const memoryCreateSchema = z.object({
+    content: z.string().trim().min(1, '记忆内容不能为空').max(500, '记忆内容最多 500 字'),
+    trigger_text: z.string().trim().max(200).nullable().optional(),
+    kind: z.enum(['insight', 'pattern', 'commitment']).optional(),
+    pinned: z.boolean().optional()
+  })
+  const memoryUpdateSchema = memoryCreateSchema.partial()
+
+  app.get('/api/discipline/overview', async (context) => {
+    const rawWindow = context.req.query('window') || '30d'
+    const window = rawWindow === '90d' || rawWindow === 'all' ? rawWindow : '30d'
+    const today = beijingToday()
+    const days = window === '30d' ? 30 : window === '90d' ? 90 : null
+    const start = days ? shiftDayKeyText(today, -(days - 1)) : null
+
+    const windowRows = start
+      ? await context.env.DB.prepare(
+          `SELECT id,symbol,direction,lots,entry_time,exit_time,return_amount,trade_logic,review,mistake_tags
+           FROM trades WHERE entry_time >= ? ORDER BY entry_time ASC, id ASC LIMIT 5000`
+        )
+          .bind(start)
+          .all()
+      : await context.env.DB.prepare(
+          `SELECT id,symbol,direction,lots,entry_time,exit_time,return_amount,trade_logic,review,mistake_tags
+           FROM trades ORDER BY entry_time ASC, id ASC LIMIT 5000`
+        ).all()
+
+    const toOverviewTrade = (row: any): OverviewTrade => ({
+      id: Number(row.id),
+      symbol: String(row.symbol || ''),
+      direction: String(row.direction || ''),
+      lots: row.lots === null || row.lots === undefined ? null : Number(row.lots),
+      entry_time: String(row.entry_time || ''),
+      exit_time: row.exit_time ? String(row.exit_time) : null,
+      return_amount: row.return_amount === null || row.return_amount === undefined ? null : Number(row.return_amount),
+      trade_logic: row.trade_logic ?? null,
+      review: row.review ?? null,
+      mistake_tags: row.mistake_tags ?? null
+    })
+
+    const windowTrades = (windowRows.results || []).map(toOverviewTrade)
+    const errors = aggregateMistakeErrors(windowTrades)
+
+    const latestRow = await context.env.DB.prepare(
+      'SELECT trade_date,summary,verdict,review_json,updated_at FROM discipline_reviews ORDER BY updated_at DESC, trade_date DESC LIMIT 1'
+    ).first<{ trade_date: string; summary: string; verdict: string; review_json: string; updated_at: string }>()
+    const parsedLatest = latestRow ? parseJson<Partial<DisciplineReview>>(latestRow.review_json, {}) : null
+    let recentMistake = buildRecentMistake(latestRow, windowTrades)
+    if (recentMistake) {
+      const missingIds = recentMistake.trade_ids.filter((id) => !recentMistake!.trades.some((trade) => trade.id === id))
+      if (missingIds.length) {
+        const placeholders = missingIds.map(() => '?').join(',')
+        const extra = await context.env.DB.prepare(
+          `SELECT id,symbol,direction,lots,entry_time,exit_time,return_amount,trade_logic,review,mistake_tags
+           FROM trades WHERE id IN (${placeholders})`
+        )
+          .bind(...missingIds)
+          .all()
+        const combined = [...windowTrades, ...(extra.results || []).map(toOverviewTrade)]
+        recentMistake = buildRecentMistake(latestRow, combined) || recentMistake
+      }
+    }
+
+    const memoryRows = await context.env.DB.prepare(
+      'SELECT * FROM discipline_memories ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT 60'
+    ).all()
+    const memories = (memoryRows.results || []).map((row: any) => ({
+      id: Number(row.id),
+      kind: row.kind,
+      content: row.content,
+      trigger_text: row.trigger_text,
+      pinned: Boolean(row.pinned),
+      source: row.source,
+      evidence_trade_ids: parseJson<number[]>(row.evidence_trade_ids, []),
+      created_at: row.created_at,
+      updated_at: row.updated_at
+    }))
+    const pinnedMemory =
+      memories.find((item) => item.pinned && item.kind === 'commitment') || memories.find((item) => item.pinned)
+    const actionLine =
+      parsedLatest?.cooling_line ||
+      (pinnedMemory ? pinnedMemory.content : '') ||
+      '先按计划执行；连亏后先暂停，不要急着把亏损赚回来。'
+
+    // 历史补标：取最近 30 笔（不受窗口切换影响），建议只针对未打标的交易生成。
+    const recentTagRows = await context.env.DB.prepare(
+      `SELECT id,symbol,direction,lots,entry_time,exit_time,return_amount,trade_logic,review,mistake_tags
+       FROM trades ORDER BY entry_time DESC, id DESC LIMIT 30`
+    ).all()
+    const labelTradesRaw = (recentTagRows.results || []).map(toOverviewTrade)
+    const suggestions = buildMistakeSuggestions(labelTradesRaw)
+    const labelTrades = labelTradesRaw
+      .map((trade) => ({
+        ...trade,
+        tags: parseMistakeTagListText(trade.mistake_tags),
+        suggested_tags: suggestions[trade.id] || []
+      }))
+      .sort((left, right) => right.entry_time.localeCompare(left.entry_time) || right.id - left.id)
+
+    return context.json({
+      window,
+      today,
+      mistake_tag_options: MISTAKE_TAGS,
+      latest_review: latestRow
+        ? {
+            trade_date: latestRow.trade_date,
+            summary: latestRow.summary,
+            verdict: latestRow.verdict,
+            cooling_line: parsedLatest?.cooling_line || '',
+            updated_at: latestRow.updated_at
+          }
+        : null,
+      action_line: actionLine,
+      top_error: errors[0] || null,
+      recent_mistake: recentMistake,
+      errors,
+      memories,
+      label_trades: labelTrades
+    })
+  })
+
+  app.post('/api/discipline/memories', async (context) => {
+    const parsed = memoryCreateSchema.safeParse(await context.req.json().catch(() => null))
+    if (!parsed.success) return context.json({ error: parsed.error.issues[0]?.message || '记忆参数无效' }, 400)
+    const body = parsed.data
+    const result = await context.env.DB.prepare(
+      `INSERT INTO discipline_memories (kind, content, trigger_text, pinned, source, evidence_trade_ids)
+       VALUES (?, ?, ?, ?, 'manual', '[]')`
+    )
+      .bind(body.kind || 'insight', body.content, body.trigger_text || null, body.pinned ? 1 : 0)
+      .run()
+    const row = await context.env.DB.prepare('SELECT * FROM discipline_memories WHERE id = ?')
+      .bind(Number(result.meta.last_row_id))
+      .first<any>()
+    return context.json({ success: true, memory: row }, 201)
+  })
+
+  app.put('/api/discipline/memories/:id', async (context) => {
+    const id = Number(context.req.param('id'))
+    if (!Number.isInteger(id) || id <= 0) return context.json({ error: '记忆 ID 无效' }, 400)
+    const parsed = memoryUpdateSchema.safeParse(await context.req.json().catch(() => null))
+    if (!parsed.success) return context.json({ error: parsed.error.issues[0]?.message || '记忆参数无效' }, 400)
+    const body = parsed.data
+    const current = await context.env.DB.prepare('SELECT * FROM discipline_memories WHERE id = ?').bind(id).first<any>()
+    if (!current) return context.json({ error: '记忆不存在' }, 404)
+    const nextContent = body.content !== undefined ? body.content : current.content
+    const nextTrigger = body.trigger_text !== undefined ? body.trigger_text : current.trigger_text
+    const nextKind = body.kind !== undefined ? body.kind : current.kind
+    const nextPinned = body.pinned !== undefined ? (body.pinned ? 1 : 0) : current.pinned
+    await context.env.DB.prepare(
+      `UPDATE discipline_memories SET kind=?, content=?, trigger_text=?, pinned=?, updated_at=datetime('now') WHERE id=?`
+    )
+      .bind(nextKind, nextContent, nextTrigger, nextPinned, id)
+      .run()
+    return context.json({ success: true })
+  })
+
+  app.delete('/api/discipline/memories/:id', async (context) => {
+    const id = Number(context.req.param('id'))
+    if (!Number.isInteger(id) || id <= 0) return context.json({ error: '记忆 ID 无效' }, 400)
+    const result = await context.env.DB.prepare('DELETE FROM discipline_memories WHERE id = ?').bind(id).run()
+    return context.json({ success: true, deleted: result.meta.changes || 0 })
+  })
+
+  app.post('/api/discipline/trades/tags', async (context) => {
+    const body = (await context.req.json().catch(() => null)) as {
+      updates?: Array<{ trade_id?: number; mistake_tags?: string | string[] | null }>
+    } | null
+    if (!body || !Array.isArray(body.updates) || !body.updates.length || body.updates.length > 50) {
+      return context.json({ error: 'updates 必须是 1–50 条记录' }, 400)
+    }
+    let updated = 0
+    for (const item of body.updates) {
+      const id = Number(item?.trade_id)
+      if (!Number.isInteger(id) || id <= 0) return context.json({ error: 'trade_id 无效' }, 400)
+      const tags = normalizeMistakeTags(item.mistake_tags)
+      const result = await context.env.DB.prepare(
+        "UPDATE trades SET mistake_tags = ?, updated_at = datetime('now') WHERE id = ?"
+      )
+        .bind(tags, id)
+        .run()
+      updated += Number(result.meta.changes || 0)
+    }
+    return context.json({ success: true, updated })
   })
 }

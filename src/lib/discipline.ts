@@ -5,6 +5,7 @@ export interface ReviewTrade {
   symbol: string
   direction: string
   entry_time: string
+  exit_time: string | null
   entry_price: number | null
   exit_price: number | null
   lots: number | null
@@ -16,6 +17,7 @@ export interface ReviewTrade {
   patterns: string | null
   exit_type: string | null
   review: string | null
+  mistake_tags?: string | null
 }
 
 export interface KlineBarLike {
@@ -55,6 +57,9 @@ export interface TradeMarketContext {
   range_position_pct: number | null
   mfe_pct_60m: number | null
   mae_pct_60m: number | null
+  hold_seconds: number | null
+  mfe_pct_hold: number | null
+  mae_pct_hold: number | null
   ema20_m15: number | null
   ema60_m15: number | null
   trend_at_entry: string
@@ -83,6 +88,10 @@ export interface DailySummary {
   max_trades_60m: number
   same_direction_cluster: number
   after_loss_lot_increase: number
+  avg_hold_seconds: number | null
+  min_hold_seconds: number | null
+  quick_exits: number
+  rapid_reentries: number
 }
 
 export interface DayKlineSummary {
@@ -109,10 +118,37 @@ const round = (value: number, digits = 2) => {
   return Math.round(value * factor) / factor
 }
 
-function timeMinutes(text: string): number | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(text || '')
+/** 解析北京时间文本为秒级时间戳（UTC 分量构造，仅用于同一批数据内部比较）。 */
+function timeSeconds(text: string | null | undefined): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(String(text || ''))
   if (!match) return null
-  return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5])) / 60000
+  const [, year, month, day, hour = '0', minute = '0', second = '0'] = match
+  return Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second)) / 1000
+}
+
+function tradeHoldSeconds(trade: ReviewTrade): number | null {
+  const entry = timeSeconds(trade.entry_time)
+  const exit = timeSeconds(trade.exit_time)
+  if (entry === null || exit === null || exit < entry) return null
+  return Math.round(exit - entry)
+}
+
+export function formatHoldDuration(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return '—'
+  const total = Math.round(seconds)
+  if (total < 60) return `${total} 秒`
+  const minutes = Math.floor(total / 60)
+  const restSeconds = total % 60
+  if (minutes < 60) return restSeconds ? `${minutes} 分 ${restSeconds} 秒` : `${minutes} 分钟`
+  const hours = Math.floor(minutes / 60)
+  const restMinutes = minutes % 60
+  return restMinutes ? `${hours} 小时 ${restMinutes} 分` : `${hours} 小时`
+}
+
+function displayClock(text: string | null | undefined): string {
+  const value = String(text || '')
+  const space = value.indexOf(' ')
+  return space >= 0 ? value.slice(space + 1) : value
 }
 
 function dayTextFromTime(text: string): string {
@@ -192,10 +228,17 @@ export function buildSummary(trades: ReviewTrade[]): DailySummary {
   let previousAmount: number | null = null
   let previousLots: number | null = null
   const times: number[] = []
+  const holdSamples: number[] = []
+  let quickExits = 0
 
   for (const trade of trades) {
-    const minute = timeMinutes(trade.entry_time)
-    if (minute !== null) times.push(minute)
+    const at = timeSeconds(trade.entry_time)
+    if (at !== null) times.push(at)
+    const hold = tradeHoldSeconds(trade)
+    if (hold !== null) {
+      holdSamples.push(hold)
+      if (hold <= 60) quickExits += 1
+    }
     const amount = trade.return_amount
     const lots = Number(trade.lots || 0)
     if (amount !== null && amount !== undefined && Number.isFinite(Number(amount))) {
@@ -232,27 +275,49 @@ export function buildSummary(trades: ReviewTrade[]): DailySummary {
   let maxTrades60m = 0
   let left = 0
   for (let right = 0; right < times.length; right += 1) {
-    while (times[right] - times[left] > 10) left += 1
+    while (times[right] - times[left] > 10 * 60) left += 1
     maxTrades10m = Math.max(maxTrades10m, right - left + 1)
   }
   left = 0
   for (let right = 0; right < times.length; right += 1) {
-    while (times[right] - times[left] > 60) left += 1
+    while (times[right] - times[left] > 60 * 60) left += 1
     maxTrades60m = Math.max(maxTrades60m, right - left + 1)
   }
 
   let maxCluster = 0
   for (const trade of trades) {
-    const base = timeMinutes(trade.entry_time)
+    const base = timeSeconds(trade.entry_time)
     if (base === null) continue
     let count = 0
     for (const other of trades) {
       if (normalizeDirection(other.direction) !== normalizeDirection(trade.direction)) continue
-      const minute = timeMinutes(other.entry_time)
-      if (minute !== null && minute >= base && minute - base <= 15) count += 1
+      const at = timeSeconds(other.entry_time)
+      if (at !== null && at >= base && at - base <= 15 * 60) count += 1
     }
     maxCluster = Math.max(maxCluster, count)
   }
+
+  const orderedByEntry = trades
+    .map((trade) => ({ trade, at: timeSeconds(trade.entry_time) ?? Number.POSITIVE_INFINITY }))
+    .sort((left, right) => left.at - right.at || left.trade.id - right.trade.id)
+  let rapidReentries = 0
+  for (let index = 1; index < orderedByEntry.length; index += 1) {
+    const previous = orderedByEntry[index - 1].trade
+    const currentAt = orderedByEntry[index].at
+    const previousExit = timeSeconds(previous.exit_time)
+    if (
+      previousExit !== null &&
+      Number.isFinite(currentAt) &&
+      currentAt >= previousExit &&
+      currentAt - previousExit <= 60
+    ) {
+      rapidReentries += 1
+    }
+  }
+  const avgHold = holdSamples.length
+    ? Math.round(holdSamples.reduce((sum, value) => sum + value, 0) / holdSamples.length)
+    : null
+  const minHold = holdSamples.length ? Math.min(...holdSamples) : null
 
   const totalLots = trades.reduce((sum, trade) => sum + Number(trade.lots || 0), 0)
   return {
@@ -275,7 +340,11 @@ export function buildSummary(trades: ReviewTrade[]): DailySummary {
     max_trades_10m: maxTrades10m,
     max_trades_60m: maxTrades60m,
     same_direction_cluster: maxCluster,
-    after_loss_lot_increase: afterLossLotIncrease
+    after_loss_lot_increase: afterLossLotIncrease,
+    avg_hold_seconds: avgHold,
+    min_hold_seconds: minHold,
+    quick_exits: quickExits,
+    rapid_reentries: rapidReentries
   }
 }
 
@@ -290,6 +359,9 @@ export function buildTradeMarketContext(trade: ReviewTrade, bars: KlineBarLike[]
     range_position_pct: null,
     mfe_pct_60m: null,
     mae_pct_60m: null,
+    hold_seconds: null,
+    mfe_pct_hold: null,
+    mae_pct_hold: null,
     ema20_m15: null,
     ema60_m15: null,
     trend_at_entry: '无 K 线数据',
@@ -301,7 +373,7 @@ export function buildTradeMarketContext(trade: ReviewTrade, bars: KlineBarLike[]
   const dayMap = groupBarsByDay(bars)
   const todayBars = dayMap.get(day) || []
   if (!todayBars.length) return empty
-  const entryMinute = timeMinutes(trade.entry_time)
+  const entryMinute = timeSeconds(trade.entry_time)
   const price =
     Number.isFinite(Number(trade.entry_price)) && trade.entry_price !== null ? Number(trade.entry_price) : null
 
@@ -309,26 +381,52 @@ export function buildTradeMarketContext(trade: ReviewTrade, bars: KlineBarLike[]
   const dayLow = Math.min(...todayBars.map((bar) => bar.low))
   let atEntry: KlineBarLike | undefined
   for (const bar of todayBars) {
-    const minute = timeMinutes(bar.time)
+    const minute = timeSeconds(bar.time)
     if (minute !== null && entryMinute !== null && minute <= entryMinute) atEntry = bar
   }
-  const refPrice = price ?? atEntry?.close ?? null
+  // 优先用入场时对应的 1 分钟收盘价作百分比基准，保证 ETF 代理品种与平台指数点位不同也不影响百分比空间。
+  const refPrice = atEntry?.close ?? price
 
   let mfe: number | null = null
   let mae: number | null = null
+  let mfeHold: number | null = null
+  let maeHold: number | null = null
+  const holdSeconds = tradeHoldSeconds(trade)
+  const exitSeconds = timeSeconds(trade.exit_time)
+  const rangePct = (source: KlineBarLike[]): { mfe: number | null; mae: number | null } => {
+    if (refPrice === null || !source.length) return { mfe: null, mae: null }
+    const high = Math.max(...source.map((bar) => bar.high))
+    const low = Math.min(...source.map((bar) => bar.low))
+    const isShort = normalizeDirection(trade.direction) === '空'
+    const favorable = isShort ? refPrice - low : high - refPrice
+    const adverse = isShort ? high - refPrice : refPrice - low
+    return {
+      mfe: round((Math.max(0, favorable) / refPrice) * 100, 2),
+      mae: round((Math.max(0, adverse) / refPrice) * 100, 2)
+    }
+  }
   if (refPrice !== null && entryMinute !== null) {
     const windowBars = todayBars.filter((bar) => {
-      const minute = timeMinutes(bar.time)
-      return minute !== null && minute >= entryMinute && minute <= entryMinute + 60
+      const minute = timeSeconds(bar.time)
+      return minute !== null && minute >= entryMinute && minute <= entryMinute + 60 * 60
     })
     if (windowBars.length) {
-      const high = Math.max(...windowBars.map((bar) => bar.high))
-      const low = Math.min(...windowBars.map((bar) => bar.low))
-      const isShort = normalizeDirection(trade.direction) === '空'
-      const favorable = isShort ? refPrice - low : high - refPrice
-      const adverse = isShort ? high - refPrice : refPrice - low
-      mfe = round((Math.max(0, favorable) / refPrice) * 100, 2)
-      mae = round((Math.max(0, adverse) / refPrice) * 100, 2)
+      const range = rangePct(windowBars)
+      mfe = range.mfe
+      mae = range.mae
+    }
+    if (exitSeconds !== null && exitSeconds >= entryMinute) {
+      const holdBars = [...bars]
+        .filter((bar) => {
+          const at = timeSeconds(bar.time)
+          return at !== null && at >= entryMinute && at <= exitSeconds
+        })
+        .sort((left, right) => left.time.localeCompare(right.time))
+      if (holdBars.length) {
+        const range = rangePct(holdBars)
+        mfeHold = range.mfe
+        maeHold = range.mae
+      }
     }
   }
 
@@ -346,8 +444,8 @@ export function buildTradeMarketContext(trade: ReviewTrade, bars: KlineBarLike[]
   let lastBefore = -1
   for (let index = 0; index < m15.length; index += 1) {
     // M15 桶时间 + 15 分钟必须早于等于入场时间。
-    const minute = timeMinutes(m15[index].time)
-    if (minute !== null && entryMinute !== null && minute + 15 <= entryMinute) lastBefore = index
+    const at = timeSeconds(m15[index].time)
+    if (at !== null && entryMinute !== null && at + 15 * 60 <= entryMinute) lastBefore = index
   }
   const ema20Value = lastBefore >= 0 ? ema20[lastBefore] : null
   const ema60Value = lastBefore >= 0 ? ema60[lastBefore] : null
@@ -383,13 +481,18 @@ export function buildTradeMarketContext(trade: ReviewTrade, bars: KlineBarLike[]
 
   return {
     entry_vs_bar_pct:
-      refPrice !== null && atEntry && atEntry.close > 0
-        ? round(((refPrice - atEntry.close) / atEntry.close) * 100)
+      price !== null && atEntry && atEntry.close > 0 && Math.abs(price - atEntry.close) / atEntry.close <= 0.03
+        ? round(((price - atEntry.close) / atEntry.close) * 100)
         : null,
     range_position_pct:
-      refPrice !== null && dayHigh > dayLow ? round(((refPrice - dayLow) / (dayHigh - dayLow)) * 100, 1) : null,
+      refPrice !== null && dayHigh > dayLow
+        ? Math.max(0, Math.min(100, round(((refPrice - dayLow) / (dayHigh - dayLow)) * 100, 1)))
+        : null,
     mfe_pct_60m: mfe,
     mae_pct_60m: mae,
+    hold_seconds: holdSeconds,
+    mfe_pct_hold: mfeHold,
+    mae_pct_hold: maeHold,
     ema20_m15: ema20Value !== null ? round(ema20Value, 4) : null,
     ema60_m15: ema60Value !== null ? round(ema60Value, 4) : null,
     trend_at_entry: trend,
@@ -468,6 +571,19 @@ export function buildKlineFlags(trade: ReviewTrade, context: TradeMarketContext 
   if (context.trend_at_entry.includes('偏多排列') && isShort) flags.push('逆 M15 均线多头排列做空')
   if (context.trend_at_entry.includes('震荡')) flags.push('入场时 M15 均线交错震荡')
   if (context.direction_alignment.includes('反向')) flags.push('与前一交易日涨跌方向相反')
+  if (context.hold_seconds !== null) {
+    if (context.hold_seconds <= 60) flags.push(`开仓后仅 ${context.hold_seconds} 秒即平仓`)
+    else if (context.hold_seconds <= 300) flags.push(`持仓仅 ${context.hold_seconds} 秒（5 分钟内）`)
+    else if (context.hold_seconds >= 4 * 3600)
+      flags.push(`持仓 ${formatHoldDuration(context.hold_seconds)}（超过 4 小时）`)
+  }
+  const realized = trade.return_amount
+  if (context.mfe_pct_hold !== null && realized !== null && Number(realized) < 0 && context.mfe_pct_hold >= 0.15) {
+    flags.push(`持仓期间最大浮盈 ${context.mfe_pct_hold}% 但最终亏损`)
+  }
+  if (context.mae_pct_hold !== null && realized !== null && Number(realized) > 0 && context.mae_pct_hold >= 0.15) {
+    flags.push(`持仓期间最大浮亏 ${context.mae_pct_hold}% 但最终盈利`)
+  }
   return flags
 }
 
@@ -477,16 +593,19 @@ export function buildPrompt(
   summary: DailySummary,
   marketContexts: SymbolKlineContext[],
   tradeContexts: Record<number, TradeMarketContext>,
-  klineWarnings: string[]
+  klineWarnings: string[],
+  memories: Array<{ id?: number; kind?: string; content: string; trigger_text?: string | null; pinned?: boolean }> = []
 ): { system: string; user: string } {
   const system = `你是一名严格但克制的交易纪律复盘教练。你只能根据用户提供的当日交易记录、确定性统计和 K 线衍生特征做复盘，不能编造任何行情、价格、指标或交易。
 规则：
 1. 只评价执行过程（入场位置、方向一致性、手数/连亏后加仓、重复入场、频率、止盈止损处置、复盘记录），不预测行情，不给下一笔具体买卖方向。
 2. 每条问题必须引用真实 trade_id（只能从提供的交易里选）；没有证据就写“样本不足”，不要硬下结论。
-3. 必须使用输入的 kline_alerts / trades[].market 与 behavior_notes：problems[].detail 至少有一条直接引用 kline_alerts 里的具体条目（例如“交易 295 在当日高位区间追多”）；逐笔点评至少对 3 笔交易引用 market 字段（range_position_pct、mfe_pct_60m、mae_pct_60m、trend_at_entry、flags）。
-4. 所有数字必须原样引用输入里的 summary / behavior_notes / trade / market 字段；需要描述频率时直接复制 behavior_notes 的句子，禁止自行换算或编造数字、价位、指标。
-5. 点评要具体、可执行，避免空话和人身攻击；中文输出。
-6. 只输出一个 JSON 对象，不要 Markdown 代码块，不要额外解释。字段：
+3. 必须使用输入的 kline_alerts / trades[].market 与 behavior_notes：problems[].detail 至少有一条直接引用 kline_alerts 里的具体条目（例如“交易 295 在当日高位区间追多”）；逐笔点评至少对 3 笔交易引用 market 字段（range_position_pct、mfe_pct_60m、mae_pct_60m、hold_seconds、mfe_pct_hold、mae_pct_hold、trend_at_entry、flags）。
+4. 输入中的 time（开仓时间）和 exit_time（平仓时间）可能精确到秒；hold_seconds 为持仓秒数，mfe_pct_hold / mae_pct_hold 为持仓期间的最大浮盈/浮亏百分比。分析执行过程时要利用这些精确时间：例如开仓后几十秒内止损、持仓过短或过长、上一笔平仓后 60 秒内再次开仓等；引用时保留原始时刻、秒数或字段原值，不要自行换算或编造。
+5. 所有数字必须原样引用输入里的 summary / behavior_notes / trade / market 字段；需要描述频率时直接复制 behavior_notes 的句子，禁止自行换算或编造数字、价位、指标。
+6. 点评要具体、可执行，避免空话和人身攻击；中文输出。至少 2 笔逐笔点评要提到具体的开仓/平仓时刻（精确到秒）或持仓时长。
+7. 输入中的 ai_memories 是历史长期记忆（含用户置顶的纪律承诺）：优先对照本次交易是否重蹈覆辙或违背承诺；若本次证据与记忆不一致，以本次证据为准并说明。
+8. 只输出一个 JSON 对象，不要 Markdown 代码块，不要额外解释。字段：
 {"summary":"今日整体表现 2-4 句","verdict":"合规|一般|较差|无法判断","problems":[{"title":"问题标题","severity":"high|medium|low","trade_ids":[1,2],"detail":"证据与原因","fix":"具体改法"}],"trades":[{"trade_id":1,"verdict":"good|mixed|mistake|unclear","issues":["简短问题"],"comment":"一句点评"}],"tomorrow_rules":["明天的一条可执行规则"],"cooling_line":"一句冷静/降温提醒"}
 要求：problems 最多 5 条、按严重度排序；trades 必须覆盖输入中的每一笔交易；tomorrow_rules 2-4 条；cooling_line 不超过 60 字。`
   const behaviorNotes: string[] = []
@@ -496,6 +615,13 @@ export function buildPrompt(
   if (summary.after_loss_lot_increase > 0) behaviorNotes.push(`亏损后加大手数 ${summary.after_loss_lot_increase} 次`)
   if (summary.same_direction_cluster >= 3)
     behaviorNotes.push(`15分钟内同方向最多集中 ${summary.same_direction_cluster} 笔`)
+  if (summary.quick_exits > 0)
+    behaviorNotes.push(`有 ${summary.quick_exits} 笔开仓后 60 秒内即平仓（最短持仓 ${summary.min_hold_seconds} 秒）`)
+  if (summary.rapid_reentries > 0) behaviorNotes.push(`有 ${summary.rapid_reentries} 次在上一笔平仓后 60 秒内再次开仓`)
+  if (summary.min_hold_seconds !== null)
+    behaviorNotes.push(
+      `已记录平仓时间的交易最短持仓 ${summary.min_hold_seconds} 秒，平均持仓 ${summary.avg_hold_seconds} 秒`
+    )
   const klineAlerts = trades
     .slice(0, 80)
     .flatMap((trade) => buildKlineFlags(trade, tradeContexts[trade.id]).map((flag) => `交易 ${trade.id} ${flag}`))
@@ -506,9 +632,16 @@ export function buildPrompt(
     kline_alerts: klineAlerts.slice(0, 60),
     market_contexts: marketContexts,
     kline_warnings: klineWarnings.slice(0, 5),
+    ai_memories: memories.slice(0, 30).map((item) => ({
+      content: String(item.content || '').slice(0, 220),
+      trigger: item.trigger_text || null,
+      pinned: Boolean(item.pinned)
+    })),
     trades: trades.slice(0, 80).map((trade) => ({
       id: trade.id,
       time: trade.entry_time,
+      exit_time: trade.exit_time,
+      hold_seconds: tradeHoldSeconds(trade),
       symbol: trade.symbol,
       direction: trade.direction,
       lots: trade.lots,
@@ -521,6 +654,7 @@ export function buildPrompt(
       trade_type: trade.trade_type,
       patterns: trade.patterns,
       exit_type: trade.exit_type,
+      mistake_tags: trade.mistake_tags || null,
       review: String(trade.review || '').slice(0, 200),
       market: (() => {
         const context = tradeContexts[trade.id]
@@ -530,6 +664,9 @@ export function buildPrompt(
           range_position_pct: context.range_position_pct,
           mfe_pct_60m: context.mfe_pct_60m,
           mae_pct_60m: context.mae_pct_60m,
+          hold_seconds: context.hold_seconds,
+          mfe_pct_hold: context.mfe_pct_hold,
+          mae_pct_hold: context.mae_pct_hold,
           trend_at_entry: context.trend_at_entry,
           prior_day_change_pct: context.prior_day_change_pct,
           direction_alignment: context.direction_alignment,
@@ -691,6 +828,40 @@ export function buildFallbackReview(
       fix: '同方向、同逻辑视为一个交易想法，合计风险不超过单笔预算。'
     })
   }
+  if (summary.rapid_reentries > 0) {
+    const rapidIds: number[] = []
+    const ordered = trades
+      .map((trade) => ({ trade, at: timeSeconds(trade.entry_time) ?? Number.POSITIVE_INFINITY }))
+      .sort((left, right) => left.at - right.at || left.trade.id - right.trade.id)
+    for (let index = 1; index < ordered.length; index += 1) {
+      const previousExit = timeSeconds(ordered[index - 1].trade.exit_time)
+      const currentAt = ordered[index].at
+      if (
+        previousExit !== null &&
+        Number.isFinite(currentAt) &&
+        currentAt >= previousExit &&
+        currentAt - previousExit <= 60
+      ) {
+        rapidIds.push(ordered[index - 1].trade.id, ordered[index].trade.id)
+      }
+    }
+    problems.push({
+      title: '平仓后 60 秒内再次入场',
+      severity: 'medium',
+      trade_ids: [...new Set(rapidIds)].slice(0, 12),
+      detail: `当日出现 ${summary.rapid_reentries} 次在上一笔平仓后 60 秒内再次开仓，容易属于情绪化反手或追单。`,
+      fix: '平仓后至少等待 5 分钟，重新写清入场条件后再下单。'
+    })
+  }
+  if (summary.quick_exits > 0) {
+    problems.push({
+      title: '极短持仓（60 秒内平仓）',
+      severity: 'low',
+      trade_ids: [],
+      detail: `当日有 ${summary.quick_exits} 笔开仓后 60 秒内即平仓，最短持仓 ${summary.min_hold_seconds} 秒，需核对是否与所选时间级别/计划一致。`,
+      fix: '开仓后按计划周期给足确认时间，避免秒级进出；若为主动超短策略，请在复盘中注明。'
+    })
+  }
   if (!problems.length) {
     problems.push({
       title: '暂无明显行为异常',
@@ -739,7 +910,7 @@ export function buildMarkdown(
   lines.push(`# ${dateKey} 交易纪律复盘（AI）`)
   lines.push('')
   lines.push(
-    `> 当日 ${summary.total} 笔（已出结果 ${summary.closed} 笔），净盈亏 ${summary.net >= 0 ? '+' : ''}${summary.net.toFixed(2)}，胜率 ${summary.win_rate}%，盈亏比 ${summary.payoff ?? '—'}。`
+    `> 当日 ${summary.total} 笔（已出结果 ${summary.closed} 笔），净盈亏 ${summary.net >= 0 ? '+' : ''}${summary.net.toFixed(2)}，胜率 ${summary.win_rate}%，盈亏比 ${summary.payoff ?? '—'}。${summary.min_hold_seconds !== null ? `最短持仓 ${summary.min_hold_seconds} 秒，平均持仓 ${summary.avg_hold_seconds} 秒。` : ''}`
   )
   lines.push(`> 模型：${meta.model} ｜ 行情：${meta.dataSource} ｜ K 线仅当次内存使用，未保存`)
   if (meta.warnings?.length) lines.push(`> 提示：${meta.warnings.join('；')}`)
@@ -771,8 +942,14 @@ export function buildMarkdown(
             : item.verdict === 'mixed'
               ? '有瑕疵'
               : '数据不足'
+      const hold = trade ? tradeHoldSeconds(trade) : null
+      const timeText = trade
+        ? trade.exit_time
+          ? `${displayClock(trade.entry_time)}–${displayClock(trade.exit_time)}`
+          : displayClock(trade.entry_time)
+        : ''
       const context = trade
-        ? `${trade.entry_time.slice(11, 16)} ${trade.symbol} ${trade.direction} ${trade.lots} 手，盈亏 ${trade.return_amount === null ? '待定' : trade.return_amount.toFixed(2)}`
+        ? `${timeText} ${trade.symbol} ${trade.direction} ${trade.lots} 手，盈亏 ${trade.return_amount === null ? '待定' : trade.return_amount.toFixed(2)}${hold !== null ? `，持仓 ${formatHoldDuration(hold)}` : ''}`
         : ''
       const issues = item.issues.length ? `：${item.issues.join('；')}` : ''
       lines.push(`- 交易 ${item.trade_id} ${context} — **${label}**${issues}${item.comment ? `；${item.comment}` : ''}`)

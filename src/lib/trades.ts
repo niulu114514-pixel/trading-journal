@@ -1,4 +1,4 @@
-import { isValidDateKey, journalDateTimeKey } from './stats'
+import { isValidDateKey, journalDateTimeSecondKey } from './stats'
 
 export function normalizeTradeTimeframes(value: unknown, fallback = ''): string {
   const items = (Array.isArray(value) ? value : String(value ?? '').split(/[,，]/))
@@ -10,16 +10,17 @@ export function normalizeTradeTimeframes(value: unknown, fallback = ''): string 
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/
 
 /**
- * 把 entry_time 统一成北京时间、不带时区后缀的文本：`YYYY-MM-DD HH:mm`（或纯日期 `YYYY-MM-DD`）。
- * 数据库里一直存的就是这种格式，日历、周线分组、月统计都直接截取前 7/10 位，所以 MCP 传进来的
- * ISO 字符串（带 Z / +08:00）、时间戳、中文写法都要先归一化，否则会落进错误的日期/月份。
+ * 把开/平仓时间统一成北京时间、不带时区后缀的文本：纯日期 `YYYY-MM-DD`、`YYYY-MM-DD HH:mm` 或
+ * `YYYY-MM-DD HH:mm:ss`。保留输入本身的精度：带秒的输入会保留秒，旧数据与旧调用不受影响。
+ * 日历、周线分组、月统计都直接截取前 7/10/16 位，所以 MCP 传进来的 ISO 字符串（带 Z / +08:00）、
+ * 时间戳、中文写法都要先归一化，否则会落进错误的日期/月份。
  * 无法识别的输入返回 null，由调用方决定报错还是忽略。
  */
 export function normalizeEntryTime(value: unknown): string | null {
   if (value === null || value === undefined) return null
   if (typeof value === 'number') {
     const ms = value > 1e12 ? value : value * 1000
-    return Number.isFinite(ms) ? journalDateTimeKey(new Date(ms)) : null
+    return Number.isFinite(ms) ? journalDateTimeSecondKey(new Date(ms)) : null
   }
   const text = String(value).trim()
   if (!text) return null
@@ -32,10 +33,11 @@ export function normalizeEntryTime(value: unknown): string | null {
     // 数据库一直存的是不带时区的北京时间文本，所以原样识别、只统一分隔符，不做时区换算。
     const [, day, hour, minute, second] = localDateTime
     const validClock = Number(hour) < 24 && Number(minute) < 60 && (second === undefined || Number(second) < 60)
-    return isValidDateKey(day) && validClock ? `${day} ${hour}:${minute}` : null
+    if (!isValidDateKey(day) || !validClock) return null
+    return `${day} ${hour}:${minute}${second === undefined ? '' : `:${second}`}`
   }
   const parsed = new Date(text)
-  return Number.isNaN(parsed.getTime()) ? null : journalDateTimeKey(parsed)
+  return Number.isNaN(parsed.getTime()) ? null : journalDateTimeSecondKey(parsed)
 }
 
 /**
@@ -52,4 +54,14 @@ export function deriveTradeResult(
   }
   if (explicit === '胜' || explicit === '败' || explicit === '平') return { result: explicit, overridden: false }
   return { result: null, overridden: false }
+}
+
+/** 把错误标签（字符串或数组）归一成逗号分隔文本，去重并限制数量与长度。 */
+export function normalizeMistakeTags(value: unknown): string | null {
+  if (value === null || value === undefined) return null
+  const list = (Array.isArray(value) ? value : String(value).split(/[,，、]/))
+    .map((item) => String(item).trim().slice(0, 30))
+    .filter(Boolean)
+  const unique = [...new Set(list)].slice(0, 12)
+  return unique.length ? unique.join(',') : null
 }

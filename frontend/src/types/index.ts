@@ -3,6 +3,7 @@ export interface Trade {
   symbol: string
   code?: string | null
   entry_time: string
+  exit_time?: string | null
   lots: number
   entry_price?: number | null
   exit_price?: number | null

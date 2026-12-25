@@ -440,3 +440,63 @@ test('交易日志可切换到纪律复盘页签并展示当日统计', async ({
   await page.getByRole('tab', { name: '纪律复盘' }).click()
   await expect(page.locator('.discipline-panel')).toBeVisible()
 })
+
+test('手机底部导航为看板/日志/纪律/图床/设置/MCP，退出登录在设置页底部', async ({ browser }) => {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    timezoneId: 'Asia/Shanghai'
+  })
+  const page = await context.newPage()
+  try {
+    await login(page)
+    const tabbar = page.locator('.mobile-tabbar')
+    await expect(tabbar.locator('button')).toHaveCount(6)
+    const labels = await tabbar.locator('button span').allInnerTexts()
+    expect(labels.map((item) => item.trim())).toEqual(['看板', '日志', '纪律', '图床', '设置', 'MCP'])
+    await expect(tabbar.getByRole('button', { name: '退出登录' })).toHaveCount(0)
+
+    await tabbar.locator('button').filter({ hasText: '纪律' }).click()
+    await expect(page).toHaveURL(/\/discipline$/)
+    await expect(page.locator('.cooling-card')).toBeVisible()
+    for (const title of ['历史错误档案', '近期最严重错误', 'AI 记忆库', '历史补标']) {
+      await expect(page.locator('.block-head').filter({ hasText: title })).toBeVisible()
+    }
+
+    await tabbar.locator('button').filter({ hasText: '设置' }).click()
+    await expect(page).toHaveURL(/\/settings/)
+    await expect(page.locator('.settings-logout')).toBeVisible()
+    await expect(page.locator('.settings-logout').getByRole('button', { name: '退出登录' })).toBeVisible()
+
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    expect(overflow).toBeLessThanOrEqual(1)
+  } finally {
+    await context.close()
+  }
+})
+
+test('新增交易可保存精确到秒的开平仓时间', async ({ page, context }) => {
+  await login(page)
+  await page.goto('/journal')
+  await page.getByRole('button', { name: '新增交易' }).click()
+  const modal = page.locator('.n-modal.trade-modal')
+  await expect(modal).toBeVisible()
+  const today = beijingDateKey()
+  await modal.locator('input[type="date"]').nth(0).fill(today)
+  await modal.locator('input[type="time"]').nth(0).fill('10:11:12')
+  await modal.locator('input[type="date"]').nth(1).fill(today)
+  await modal.locator('input[type="time"]').nth(1).fill('10:12:45')
+  await modal.getByRole('button', { name: '保存', exact: true }).click()
+  await expect(modal).toBeHidden()
+
+  const listResponse = await context.request.get('/api/trades?limit=50')
+  const list = await listResponse.json()
+  const found = (list.trades as Array<{ id: number; entry_time: string; exit_time: string | null }>).find(
+    (item) => item.entry_time === `${today} 10:11:12` && item.exit_time === `${today} 10:12:45`
+  )
+  expect(found).toBeTruthy()
+  if (found) {
+    await context.request.delete(`/api/trades/${found.id}`)
+  }
+})

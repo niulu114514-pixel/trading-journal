@@ -1,0 +1,117 @@
+import { applyD1Migrations, env, SELF } from 'cloudflare:test'
+import { beforeEach, describe, expect, it } from 'vitest'
+
+declare module 'cloudflare:test' {
+  interface ProvidedEnv extends Env {
+    CONFIG_ENCRYPTION_KEY: string
+    SETUP_TOKEN: string
+    TEST_MIGRATIONS: { name: string; queries: string[] }[]
+  }
+}
+
+async function setupOwner(): Promise<string> {
+  const response = await SELF.fetch('https://example.com/api/auth/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'strong-passphrase', setup_token: 'test-setup-token' })
+  })
+  expect(response.status).toBe(201)
+  return response.headers.get('set-cookie')?.split(';')[0] || ''
+}
+
+beforeEach(async () => {
+  await applyD1Migrations(env.DB, env.TEST_MIGRATIONS)
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM trades'),
+    env.DB.prepare('DELETE FROM discipline_memories'),
+    env.DB.prepare('DELETE FROM sessions'),
+    env.DB.prepare('DELETE FROM login_attempts'),
+    env.DB.prepare('DELETE FROM users')
+  ])
+})
+
+describe('discipline overview routes', () => {
+  it('protects overview and manages memories, error archive and batch tags', async () => {
+    expect((await SELF.fetch('https://example.com/api/discipline/overview')).status).toBe(401)
+    const cookie = await setupOwner()
+    const date = new Date(Date.now() + 8 * 3600 * 1000 - 2 * 86400 * 1000).toISOString().slice(0, 10)
+
+    // 先写入一笔精确到秒的开平仓时间与错误标签。
+    const created = await SELF.fetch('https://example.com/api/trades', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        symbol: 'XAUUSD',
+        entry_time: `${date} 10:00:05`,
+        exit_time: `${date} 10:01:10`,
+        direction: '多',
+        lots: 0.2,
+        return_amount: -100,
+        mistake_tags: ['追单', '重仓']
+      })
+    })
+    expect(created.status).toBe(201)
+    const firstId = (await created.json<{ id: number }>()).id
+
+    const second = await SELF.fetch('https://example.com/api/trades', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        symbol: 'XAUUSD',
+        entry_time: `${date} 11:00:00`,
+        return_amount: -50
+      })
+    })
+    const secondId = (await second.json<{ id: number }>()).id
+
+    // 批量补标第二笔。
+    const tagged = await SELF.fetch('https://example.com/api/discipline/trades/tags', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ updates: [{ trade_id: secondId, mistake_tags: ['追单'] }] })
+    })
+    expect(tagged.status).toBe(200)
+
+    const overviewResponse = await SELF.fetch('https://example.com/api/discipline/overview?window=30d', {
+      headers: { Cookie: cookie }
+    })
+    expect(overviewResponse.status).toBe(200)
+    const overview = await overviewResponse.json<any>()
+    expect(overview.top_error.tag).toBe('追单')
+    expect(overview.top_error.count).toBe(2)
+    expect(overview.top_error.total_loss).toBe(-150)
+    expect(overview.errors.find((item: any) => item.tag === '重仓').count).toBe(1)
+    expect(overview.label_trades.find((item: any) => item.id === firstId).tags).toEqual(['追单', '重仓'])
+
+    // 记忆 CRUD。
+    const memory = await SELF.fetch('https://example.com/api/discipline/memories', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        content: '连亏两笔后强制停手 30 分钟',
+        trigger_text: '连亏后',
+        pinned: true,
+        kind: 'commitment'
+      })
+    })
+    expect(memory.status).toBe(201)
+    const memoryId = (await memory.json<any>()).memory.id
+
+    const updated = await SELF.fetch(`https://example.com/api/discipline/memories/${memoryId}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ content: '连亏两笔后停手 60 分钟' })
+    })
+    expect(updated.status).toBe(200)
+    const afterUpdate = await (
+      await SELF.fetch('https://example.com/api/discipline/overview?window=all', { headers: { Cookie: cookie } })
+    ).json<any>()
+    expect(afterUpdate.memories[0]).toMatchObject({ id: memoryId, content: '连亏两笔后停手 60 分钟', pinned: true })
+
+    const removed = await SELF.fetch(`https://example.com/api/discipline/memories/${memoryId}`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie }
+    })
+    expect(removed.status).toBe(200)
+  })
+})

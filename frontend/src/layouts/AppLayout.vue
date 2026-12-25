@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, h, onMounted, onUnmounted, ref } from 'vue'
-import { NButton, NIcon, NMenu, useDialog } from 'naive-ui'
+import { NButton, NIcon, NMenu } from 'naive-ui'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { useTheme } from '../stores/theme'
@@ -9,7 +9,6 @@ const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
 const theme = useTheme()
-const dialog = useDialog()
 const collapsed = ref(window.innerWidth < 900)
 
 const glyph = (value: string) => () => h(NIcon, null, { default: () => h('span', { class: 'menu-glyph' }, value) })
@@ -17,6 +16,7 @@ const glyph = (value: string) => () => h(NIcon, null, { default: () => h('span',
 const navItems = [
   { key: '/dashboard', label: '数据看板', short: '看板', icon: '▦' },
   { key: '/journal', label: '交易日志', short: '日志', icon: '◆' },
+  { key: '/discipline', label: '纪律复盘', short: '纪律', icon: '◈' },
   { key: '/images', label: '图片图床', short: '图床', icon: '▧' },
   { key: '/settings', label: '设置', short: '设置', icon: '✦' },
   { key: '/mcp', label: 'MCP 服务', short: 'MCP', icon: '▤' }
@@ -29,19 +29,6 @@ function onResize() {
 }
 onMounted(() => window.addEventListener('resize', onResize, { passive: true }))
 onUnmounted(() => window.removeEventListener('resize', onResize))
-
-function logout() {
-  dialog.warning({
-    title: '退出登录',
-    content: '确定退出当前会话吗？',
-    positiveText: '退出',
-    negativeText: '取消',
-    async onPositiveClick() {
-      await auth.logout()
-      await router.replace('/login')
-    }
-  })
-}
 </script>
 
 <template>
@@ -73,9 +60,6 @@ function logout() {
             <span class="theme-toggle-icon">{{ theme.resolved.value === 'dark' ? '☀' : '☾' }}</span>
             <span class="logout-text">{{ theme.resolved.value === 'dark' ? '浅色' : '深色' }}</span>
           </n-button>
-          <n-button quaternary @click="logout" title="退出登录" aria-label="退出登录"
-            ><span class="logout-icon">↪</span><span class="logout-text">退出</span></n-button
-          >
         </div>
       </div>
     </aside>
@@ -96,7 +80,6 @@ function logout() {
       >
         <i>{{ item.icon }}</i><span>{{ item.short }}</span>
       </button>
-      <button type="button" class="exit" aria-label="退出登录" @click="logout"><i>↪</i><span>退出</span></button>
     </nav>
   </div>
 </template>

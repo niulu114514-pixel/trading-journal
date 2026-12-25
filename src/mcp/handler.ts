@@ -20,6 +20,7 @@ import {
   normalizeExternalUrl,
   storeImageBuffer
 } from '../routes/images'
+import { normalizeMistakeTags } from '../lib/trades'
 import { tradeFieldsSchema } from '../routes/trades'
 import { rebuildMonth, updateMonthlyStats } from '../services/monthly-stats'
 import { authenticateMcpRequest } from './auth'
@@ -370,18 +371,22 @@ async function executeMcpMethod(
           return c.json(jsonRpcError(-32602, 'Invalid params: symbol and entry_time are required', id), 400)
         }
         const trade = parsed.data
+        if (trade.entry_time && trade.exit_time && trade.exit_time < trade.entry_time) {
+          return c.json(jsonRpcError(-32602, 'Invalid params: exit_time must not be earlier than entry_time', id), 400)
+        }
         const derived = deriveTradeResult(trade.return_amount, trade.result)
         const result = await db
           .prepare(
-            `INSERT INTO trades (symbol, code, entry_time, lots, entry_price, exit_price, direction, timeframe,
+            `INSERT INTO trades (symbol, code, entry_time, exit_time, lots, entry_price, exit_price, direction, timeframe,
           trade_type, market_cycle, patterns, trade_logic, exit_type, return_amount,
-          risk_reward_ratio, result, review)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          risk_reward_ratio, result, review, mistake_tags)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
           .bind(
             trade.symbol,
             trade.code ?? null,
             trade.entry_time,
+            trade.exit_time ?? null,
             trade.lots ?? 1,
             trade.entry_price ?? null,
             trade.exit_price ?? null,
@@ -395,7 +400,8 @@ async function executeMcpMethod(
             trade.return_amount ?? null,
             trade.risk_reward_ratio ?? null,
             derived.result,
-            trade.review ?? null
+            trade.review ?? null,
+            normalizeMistakeTags(trade.mistake_tags)
           )
           .run()
 
@@ -434,15 +440,21 @@ async function executeMcpMethod(
         }
         const trade = parsed.data
         const before = await db
-          .prepare('SELECT entry_time FROM trades WHERE id = ?')
+          .prepare('SELECT entry_time, exit_time FROM trades WHERE id = ?')
           .bind(tradeId)
-          .first<{ entry_time: string | null }>()
+          .first<{ entry_time: string | null; exit_time: string | null }>()
         if (!before) return c.json(jsonRpcError(-32000, 'Trade not found', id), 404)
+        const nextEntry = trade.entry_time !== undefined ? trade.entry_time : before.entry_time
+        const nextExit = trade.exit_time !== undefined ? trade.exit_time : before.exit_time
+        if (nextEntry && nextExit && nextExit < nextEntry) {
+          return c.json(jsonRpcError(-32602, 'Invalid params: exit_time must not be earlier than entry_time', id), 400)
+        }
 
         const updatable = [
           'symbol',
           'code',
           'entry_time',
+          'exit_time',
           'lots',
           'entry_price',
           'exit_price',
@@ -456,7 +468,8 @@ async function executeMcpMethod(
           'return_amount',
           'risk_reward_ratio',
           'result',
-          'review'
+          'review',
+          'mistake_tags'
         ] as const
         const fields: string[] = []
         const values: unknown[] = []
@@ -473,7 +486,7 @@ async function executeMcpMethod(
             continue
           }
           fields.push(`${field} = ?`)
-          values.push(trade[field])
+          values.push(field === 'mistake_tags' ? normalizeMistakeTags(trade[field]) : trade[field])
         }
         if (trade.return_amount !== undefined && !fields.some((f) => f.startsWith('result'))) {
           // 只改了金额：同步刷新 result，保持与网页行为一致

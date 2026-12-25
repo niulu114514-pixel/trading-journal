@@ -59,6 +59,7 @@ interface PublicTrade {
   symbol: string
   code: string | null
   entry_time: string
+  exit_time?: string | null
   lots: number
   entry_price: number | null
   exit_price: number | null
@@ -324,7 +325,7 @@ function resultType(result: string | null) {
   return result === '胜' ? 'success' : result === '败' ? 'error' : 'default'
 }
 function tradeClock(entryTime: string) {
-  const match = /(?:T| )(\d{2}:\d{2})/.exec(entryTime || '')
+  const match = /(?:T| )(\d{2}:\d{2}(?::\d{2})?)/.exec(entryTime || '')
   return match ? match[1] : '—'
 }
 function splitTimeframes(value: unknown) {
@@ -716,7 +717,9 @@ onMounted(load)
         <div class="public-log-list" :class="{ loading: logLoading }">
           <article v-for="trade in trades" :key="trade.id" class="public-log-card">
             <div class="public-log-top">
-              <time>{{ trade.entry_time }}</time>
+              <time
+                >{{ trade.entry_time }}<template v-if="trade.exit_time"> → {{ trade.exit_time }}</template></time
+              >
               <strong>{{ trade.symbol }}</strong>
               <n-tag size="small" :type="trade.direction === '多' ? 'success' : 'error'" :bordered="false">{{
                 trade.direction
@@ -800,7 +803,10 @@ onMounted(load)
         <div class="day-trade-list">
           <div v-for="trade in dayTrades" :key="trade.id" class="day-trade public-day-trade">
             <div class="day-trade-main">
-              <time>{{ tradeClock(trade.entry_time) }}</time>
+              <time
+                >{{ tradeClock(trade.entry_time)
+                }}<template v-if="trade.exit_time">–{{ tradeClock(trade.exit_time) }}</template></time
+              >
               <strong>{{ trade.symbol }}</strong>
               <n-tag size="small" :type="trade.direction === '多' ? 'success' : 'error'" :bordered="false">{{
                 trade.direction
