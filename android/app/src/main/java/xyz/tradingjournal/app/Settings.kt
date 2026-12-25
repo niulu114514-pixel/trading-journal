@@ -94,6 +94,7 @@ fun SettingsScreen(api: Api, onLoggedOut: () -> Unit) {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            item { PrefsSection(api) }
             item { ServerSection(api, onLoggedOut) }
             item { ChangePasswordSection(api) }
             item { CustomSettingsSection(api) }

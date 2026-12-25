@@ -80,7 +80,7 @@ class Api(private val context: Context) {
         c.readTimeout = 60_000
         c.instanceFollowRedirects = true
         c.setRequestProperty("Accept", "application/json")
-        c.setRequestProperty("User-Agent", "TradingJournal-Android/1.2.1")
+        c.setRequestProperty("User-Agent", "TradingJournal-Android/1.3.0")
         c.setRequestProperty("Accept-Encoding", "identity")
         cookie?.let { c.setRequestProperty("Cookie", it) }
         return c

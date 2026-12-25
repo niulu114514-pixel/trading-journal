@@ -224,6 +224,8 @@ fun TradesScreen(api: Api, tablet: Boolean) {
                             ),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            item { TradeCalculatorCard() }
+                            item { TradeExportShareButtons(trades) }
                             items(trades, key = { it.int("id") }) { trade ->
                                 TradeRow(trade) { selected = trade }
                             }

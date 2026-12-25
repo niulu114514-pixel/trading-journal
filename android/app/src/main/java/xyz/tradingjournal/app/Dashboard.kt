@@ -65,7 +65,8 @@ private data class DashboardData(
     val overview: JSONObject,
     val equity: List<JSONObject>,
     val symbols: List<JSONObject>,
-    val monthly: List<JSONObject>
+    val monthly: List<JSONObject>,
+    val trades: List<JSONObject>
 )
 
 private suspend fun loadDashboard(api: Api): DashboardData = coroutineScope {
@@ -82,7 +83,11 @@ private suspend fun loadDashboard(api: Api): DashboardData = coroutineScope {
         runCatching { api.request("/api/stats/monthly").arrayOf("items", "monthly", "data") }
             .getOrDefault(emptyList())
     }
-    DashboardData(overview.await(), equity.await(), symbols.await(), monthly.await())
+    val trades = async(Dispatchers.IO) {
+        runCatching { api.request("/api/trades?page=1&limit=500").arrayOf("trades", "items", "data") }
+            .getOrDefault(emptyList())
+    }
+    DashboardData(overview.await(), equity.await(), symbols.await(), monthly.await(), trades.await())
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -223,6 +228,17 @@ private fun DashboardContent(data: DashboardData, tablet: Boolean) {
         } else {
             items(data.symbols, key = { it.text("symbol") + it.int("trades") }) { symbol ->
                 SymbolRow(symbol)
+            }
+        }
+        item { SectionTitle("深度分析") }
+        item { AnalyticsSection(data.trades) }
+        item { SectionTitle("图表工具") }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                TjBarChart(data.monthly.map { TjPoint(it.text("month"), it.num("return_amount")) })
+                TjDonutChart(listOf(TjSlice("胜", wins.toDouble()), TjSlice("败", losses.toDouble()), TjSlice("平", breakevens.toDouble())))
+                TjWinRateGauge(((winRate ?: 0.0) / 100.0).toFloat())
+                TjHeatmapCalendar(data.trades.map { it.num("return_amount") })
             }
         }
         item { Spacer(Modifier.height(8.dp)) }
