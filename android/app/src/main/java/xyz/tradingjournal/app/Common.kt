@@ -284,7 +284,7 @@ fun ConfirmDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Text(message) },
-        confirmButton = { Button(onClick = onConfirm) { Text(confirmText) } },
+        confirmButton = { Button(onClick = onConfirm, colors = ButtonDefaults.buttonColors(containerColor = if (confirmText.contains("删除")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)) { Text(confirmText) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )
 }
