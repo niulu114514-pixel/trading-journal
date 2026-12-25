@@ -495,7 +495,7 @@ fun NumberField(
 ) {
     OutlinedTextField(
         value = value,
-        onValueChange = onValueChange,
+        onValueChange = { input -> onValueChange(input.filter { it.isDigit() || it == '.' || it == '-' || it == '+' }) },
         label = { Text(label) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(
