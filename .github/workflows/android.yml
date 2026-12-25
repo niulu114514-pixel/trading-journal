@@ -44,15 +44,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > notes.md <<'EOF'
-          ## 交易日志安卓版 v1.2.0
+          ## 交易日志安卓版 v1.2.1
 
-          - 全新自适应图标：深蓝渐变底 + 翡翠绿 K 线 + 琥珀上行趋势箭头，支持圆形/圆角遮罩与 Android 13+ 主题图标
-          - 会话过期自动跳回登录页并提示，不再卡在报错页
-          - UI 打磨：登录页与平板侧栏换用新图标、页签切换动画、卡片描边、标题 accent 条
+          - 20轮持续完善：网络重试、金额千分位、日期/数字输入校验、无障碍描述、旋转状态保存、图片内存优化等
           - 原生 Kotlin / Jetpack Compose，手机与平板布局，仅 arm64-v8a，固定签名可覆盖升级
           - 登录页可填服务器地址，不固定域名
           EOF
-          gh release create android-v1.2.0 trading-journal-android-arm64.apk \
+          gh release create android-v1.2.1 trading-journal-android-arm64.apk \
             -R "$GITHUB_REPOSITORY" --target android-app \
-            --title "交易日志安卓版 v1.2.0" --notes-file notes.md \
-          || gh release upload android-v1.2.0 trading-journal-android-arm64.apk -R "$GITHUB_REPOSITORY" --clobber
+            --title "交易日志安卓版 v1.2.1" --notes-file notes.md \
+          || gh release upload android-v1.2.1 trading-journal-android-arm64.apk -R "$GITHUB_REPOSITORY" --clobber
