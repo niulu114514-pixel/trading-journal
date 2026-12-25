@@ -2,30 +2,9 @@
 import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
+import type { TradeDetailData } from '../lib/trade-detail'
 
-interface TradeDetail {
-  id: number
-  symbol: string
-  code?: string | null
-  direction: string
-  lots: number
-  entry_time: string
-  exit_time?: string | null
-  entry_price?: number | null
-  exit_price?: number | null
-  timeframe: string
-  trade_type?: string | null
-  market_cycle?: string | null
-  patterns?: string | null
-  exit_type?: string | null
-  return_amount?: number | null
-  risk_reward_ratio?: number | null
-  effective_rr?: number | null
-  result?: string | null
-  trade_logic?: string | null
-  review?: string | null
-  daily_chart_image?: string | null
-}
+type TradeDetail = TradeDetailData
 interface CritiqueItem {
   trade_id: number
   verdict: 'good' | 'mixed' | 'mistake' | 'unclear'
@@ -39,7 +18,12 @@ interface DayReviewPayload {
   updated_at?: string
 }
 
-const props = defineProps<{ show: boolean; tradeId: number | null }>()
+const props = defineProps<{
+  show: boolean
+  tradeId?: number | null
+  /** 公开只读看板直接传入已加载的交易数据，不请求需要登录的详情/复盘接口。 */
+  publicTrade?: TradeDetailData | null
+}>()
 const emit = defineEmits<{
   (event: 'update:show', value: boolean): void
   (event: 'reviewed', date: string): void
@@ -56,6 +40,14 @@ let requestSeq = 0
 const visible = computed({
   get: () => props.show,
   set: (value: boolean) => emit('update:show', value)
+})
+const isPublic = computed(() => Boolean(props.publicTrade))
+const imageUrl = computed(() => {
+  const url = detail.value?.daily_chart_image
+  if (!url) return ''
+  // 公开页只展示无需登录的 /i/ 公开图或完整外链，避免匿名访问 /api/image/* 出现裂图。
+  if (isPublic.value && !url.startsWith('/i/') && !/^https?:\/\//.test(url)) return ''
+  return url
 })
 const critique = computed<CritiqueItem | null>(() => {
   const id = detail.value?.id
@@ -115,12 +107,18 @@ async function loadCritique(date: string, seq: number) {
 }
 
 async function loadDetail() {
-  const id = props.tradeId
   const seq = ++requestSeq
   detail.value = null
   dayReview.value = null
   failure.value = ''
-  if (!id || !props.show) return
+  if (!props.show) return
+  if (props.publicTrade) {
+    detail.value = { ...props.publicTrade }
+    loading.value = false
+    return
+  }
+  const id = props.tradeId
+  if (!id) return
   loading.value = true
   try {
     const trade = await api.get<TradeDetail>(`/trades/${id}`)
@@ -152,7 +150,7 @@ async function analyzeDay() {
 }
 
 watch(
-  () => [props.show, props.tradeId],
+  () => [props.show, props.tradeId, props.publicTrade],
   () => void loadDetail(),
   { immediate: true }
 )
@@ -196,7 +194,7 @@ watch(
         <span>出场方式</span><strong>{{ detail.exit_type || '—' }}</strong>
       </div>
 
-      <div class="wide ai-critique-card" :class="`verdict-${critique?.verdict || 'none'}`">
+      <div v-if="!isPublic" class="wide ai-critique-card" :class="`verdict-${critique?.verdict || 'none'}`">
         <div class="ai-critique-head">
           <span>AI 逐笔指正</span>
           <n-tag v-if="critique" size="small" :type="critiqueType(critique.verdict)" round>{{
@@ -226,17 +224,15 @@ watch(
         <span>复盘反馈</span>
         <p>{{ detail.review || '—' }}</p>
       </div>
-      <div v-if="detail.daily_chart_image" class="detail-image">
+      <div v-if="imageUrl" class="detail-image">
         <n-image
-          :src="detail.daily_chart_image"
-          :preview-src="detail.daily_chart_image"
+          :src="imageUrl"
+          :preview-src="imageUrl"
           width="100%"
           object-fit="contain"
           show-toolbar-tooltip
           :img-props="{ alt: `${detail.entry_time?.slice(0, 10)} 全天K线走势` }"
-        /><span class="detail-image-hint"
-          >{{ detail.daily_chart_image ? '当日全部交易共用 · ' : '' }}点击图片放大查看</span
-        >
+        /><span class="detail-image-hint">当日全部交易共用 · 点击图片放大查看</span>
       </div>
     </div>
   </n-modal>

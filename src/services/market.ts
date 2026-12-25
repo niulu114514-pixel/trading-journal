@@ -109,6 +109,7 @@ interface FxMcpOptions {
   auth?: string
   url?: string
   timeoutMs?: number
+  fetchImpl?: typeof fetch
 }
 
 /** 调用 FX MCP 的 tools/call，返回解析后的 content[0].text JSON。 */
@@ -116,10 +117,11 @@ async function callFxMcpTool(name: string, args: Record<string, unknown>, option
   const auth = options.auth
   if (!auth) throw new Error('未配置 FX_MCP_AUTH，无法访问行情 MCP')
   const url = options.url || DEFAULT_FX_MCP_URL
+  const fetcher = options.fetchImpl || fetch
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 25_000)
   try {
-    const response = await fetch(url, {
+    const response = await fetcher(url, {
       method: 'POST',
       signal: controller.signal,
       headers: {
@@ -253,4 +255,51 @@ export async function fetchKlinesForSymbols(
 
   result.provider = Object.keys(result.symbols).length ? 'fx_mcp' : 'none'
   return result
+}
+
+export interface MarketHealthResult {
+  ok: boolean
+  configured: boolean
+  detail: string
+  latency_ms: number
+}
+
+/**
+ * 真实行情检测：实际拉取 1 根 EUR/USD 1 分钟 K 线，验证 FX MCP 鉴权、网络以及上游 Twelve Data 行情可用性。
+ * 只拉 1 根并在路由层做短时缓存，几乎不消耗行情额度。
+ */
+export async function checkFxMarketConnection(
+  options: { auth?: string; url?: string; timeoutMs?: number; fetchImpl?: typeof fetch } = {}
+): Promise<MarketHealthResult> {
+  if (!options.auth) return { ok: false, configured: false, detail: '未配置 FX_MCP_AUTH', latency_ms: 0 }
+  const startedAt = Date.now()
+  try {
+    const payload = await callFxMcpTool(
+      'forex_get_timeseries',
+      { symbol: 'EUR/USD', interval: '1min', outputsize: 1, timezone: 'Asia/Shanghai', order: 'desc' },
+      { ...options, timeoutMs: options.timeoutMs ?? 8_000 }
+    )
+    const latency = Date.now() - startedAt
+    if (payload?.status === 'error') {
+      return {
+        ok: false,
+        configured: true,
+        detail: String(payload.message || '上游行情返回错误').slice(0, 200),
+        latency_ms: latency
+      }
+    }
+    if (!Array.isArray(payload?.values) || !payload.values.length) {
+      return { ok: false, configured: true, detail: '行情服务未返回 K 线数据', latency_ms: latency }
+    }
+    return { ok: true, configured: true, detail: `K 线拉取正常（${latency} ms）`, latency_ms: latency }
+  } catch (error) {
+    const latency = Date.now() - startedAt
+    const message =
+      error instanceof Error && error.name === 'AbortError'
+        ? '行情 MCP 请求超时'
+        : error instanceof Error
+          ? error.message
+          : '行情 MCP 连接失败'
+    return { ok: false, configured: true, detail: message.slice(0, 200), latency_ms: latency }
+  }
 }

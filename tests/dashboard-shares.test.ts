@@ -37,6 +37,8 @@ async function insertTrade(
 beforeEach(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS)
   await env.DB.batch([
+    env.DB.prepare('DELETE FROM daily_chart_images'),
+    env.DB.prepare('DELETE FROM images'),
     env.DB.prepare('DELETE FROM trades'),
     env.DB.prepare('DELETE FROM dashboard_shares'),
     env.DB.prepare('DELETE FROM sessions'),
@@ -290,6 +292,19 @@ describe('dashboard share links', () => {
     expect(day.summary).toMatchObject({ total: 2, wins: 1, losses: 1, total_return: 20, total_lots: 1 })
     expect(day.trades.map((trade) => trade.entry_time)).toEqual(['2026-12-09 14:00:00', '2026-12-09 10:00:00'])
     expect(day.trades[1].review).toBe('突破后回踩入场')
+    expect('daily_chart_image' in day.trades[1]).toBe(true)
+
+    // 若当日配置了全天 K 线图，公开当日接口一并返回，供分享看板原地详情弹窗展示。
+    const imageInsert = await env.DB.prepare(
+      "INSERT INTO images (key,storage,public_id) VALUES ('test-chart-key','r2','0123456789abcdef0123456789abcdef')"
+    ).run()
+    await env.DB.prepare('INSERT INTO daily_chart_images (trade_date,image_id,image_url) VALUES (?,?,?)')
+      .bind('2026-12-09', imageInsert.meta.last_row_id, '/i/0123456789abcdef0123456789abcdef')
+      .run()
+    const dayWithChart = await (
+      await SELF.fetch(`https://example.com/api/public/dashboard-shares/${created.token}/day?date=2026-12-09`)
+    ).json<{ trades: { daily_chart_image: string | null }[] }>()
+    expect(dayWithChart.trades[0].daily_chart_image).toBe('/i/0123456789abcdef0123456789abcdef')
 
     expect(
       (await SELF.fetch(`https://example.com/api/public/dashboard-shares/${created.token}/day?date=2026-13-40`)).status

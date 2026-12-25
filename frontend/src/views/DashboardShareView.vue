@@ -5,6 +5,7 @@ import { useMessage } from 'naive-ui'
 import EquityChart from '../components/EquityChart.vue'
 import DashboardImageDialog from '../components/DashboardImageDialog.vue'
 import DashboardAnalysis from '../components/DashboardAnalysis.vue'
+import TradeDetailDialog from '../components/TradeDetailDialog.vue'
 import {
   buildEquityPoints,
   computeDrawdownStats,
@@ -75,6 +76,7 @@ interface PublicTrade {
   effective_rr: number | null
   result: string | null
   review: string | null
+  daily_chart_image?: string | null
   created_at: string
   updated_at: string
 }
@@ -275,6 +277,8 @@ const dayLoading = ref(false)
 let dayRequest = 0
 const daySummary = ref<DaySummary | null>(null)
 const dayTrades = ref<PublicTrade[]>([])
+const showTradeDetail = ref(false)
+const selectedTrade = ref<PublicTrade | null>(null)
 const dayWinRate = computed(() =>
   daySummary.value?.total ? (daySummary.value.wins / daySummary.value.total) * 100 : 0
 )
@@ -354,6 +358,10 @@ function dayStyle(day: { item?: SeriesItem; intensity: number }) {
 }
 function expiryLabel(value?: string | null) {
   return value ? `有效至 ${new Date(`${value.replace(' ', 'T')}Z`).toLocaleString()}` : '永久有效'
+}
+function openPublicTrade(trade: PublicTrade) {
+  selectedTrade.value = trade
+  showTradeDetail.value = true
 }
 async function openDay(key: string) {
   dayDate.value = key
@@ -712,10 +720,18 @@ onMounted(load)
             <h3>交易记录与日志</h3>
             <span class="subtle">共 {{ tradesTotal }} 笔</span>
           </div>
-          <span class="subtle">只读展示</span>
+          <span class="subtle">只读展示 · 点击查看详情</span>
         </div>
         <div class="public-log-list" :class="{ loading: logLoading }">
-          <article v-for="trade in trades" :key="trade.id" class="public-log-card">
+          <article
+            v-for="trade in trades"
+            :key="trade.id"
+            class="public-log-card public-log-clickable"
+            role="button"
+            tabindex="0"
+            @click="openPublicTrade(trade)"
+            @keydown.enter.prevent="openPublicTrade(trade)"
+          >
             <div class="public-log-top">
               <time
                 >{{ trade.entry_time }}<template v-if="trade.exit_time"> → {{ trade.exit_time }}</template></time
@@ -741,6 +757,7 @@ onMounted(load)
               <span v-if="trade.entry_price !== null">开 {{ price(trade.entry_price) }}</span>
               <span v-if="trade.exit_price !== null">平 {{ price(trade.exit_price) }}</span>
               <span v-if="trade.code">{{ trade.code }}</span>
+              <span class="public-log-more">详情 ›</span>
             </div>
             <div v-if="trade.patterns || trade.trade_logic || trade.review" class="public-log-detail">
               <p v-if="trade.patterns"><em>形态</em>{{ trade.patterns }}</p>
@@ -801,7 +818,13 @@ onMounted(load)
           </div>
         </div>
         <div class="day-trade-list">
-          <div v-for="trade in dayTrades" :key="trade.id" class="day-trade public-day-trade">
+          <button
+            v-for="trade in dayTrades"
+            :key="trade.id"
+            type="button"
+            class="day-trade public-day-trade"
+            @click="openPublicTrade(trade)"
+          >
             <div class="day-trade-main">
               <time
                 >{{ tradeClock(trade.entry_time)
@@ -823,13 +846,14 @@ onMounted(load)
               <span>{{ splitTimeframes(trade.timeframe).join(' / ') || '—' }}</span>
               <span v-if="trade.exit_type">出场：{{ trade.exit_type }}</span>
               <span>RR {{ ratio(trade.effective_rr ?? trade.risk_reward_ratio) }}</span>
-              <span v-if="trade.review">{{ trade.review }}</span>
             </div>
-          </div>
+          </button>
           <div v-if="!dayTrades.length" class="empty-box compact"><strong>当天没有交易</strong></div>
         </div>
+        <p v-if="dayTrades.length" class="day-hint">点击任意一笔在当前页弹出详情</p>
       </template>
     </n-modal>
+    <TradeDetailDialog v-model:show="showTradeDetail" :public-trade="selectedTrade" />
 
     <DashboardImageDialog
       v-model:show="showImageDialog"

@@ -1,5 +1,6 @@
 import { applyD1Migrations, env, SELF } from 'cloudflare:test'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { resetDisciplineServiceStatusCache } from '../src/routes/discipline'
 
 declare module 'cloudflare:test' {
   interface ProvidedEnv extends Env {
@@ -20,6 +21,7 @@ async function setupOwner(): Promise<string> {
 }
 
 beforeEach(async () => {
+  resetDisciplineServiceStatusCache()
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS)
   await env.DB.batch([
     env.DB.prepare('DELETE FROM trades'),
@@ -144,5 +146,47 @@ describe('discipline overview routes', () => {
     })
     expect(optionalMissing.status).toBe(200)
     expect((await optionalMissing.json<{ review: unknown }>()).review).toBeNull()
+  })
+
+  it('returns YAF note url on reviews and protects service-status checks', async () => {
+    expect((await SELF.fetch('https://example.com/api/discipline/service-status')).status).toBe(401)
+    const cookie = await setupOwner()
+
+    await env.DB.prepare(
+      "INSERT INTO discipline_reviews (trade_date,verdict,summary,review_json,note_memo_id) VALUES ('2026-12-24','一般','测试复盘','{}','memo-123')"
+    ).run()
+
+    const expectedNoteUrl = `https://yaf.benttey.de5.net/#tag=${encodeURIComponent('交易日志/纪律复盘')}`
+    const reviewRes = await SELF.fetch('https://example.com/api/discipline/reviews/2026-12-24', {
+      headers: { Cookie: cookie }
+    })
+    expect(reviewRes.status).toBe(200)
+    expect((await reviewRes.json<any>()).note_url).toBe(expectedNoteUrl)
+
+    const contextRes = await SELF.fetch('https://example.com/api/discipline/context?date=2026-12-24', {
+      headers: { Cookie: cookie }
+    })
+    expect((await contextRes.json<any>()).review.note_url).toBe(expectedNoteUrl)
+
+    // 测试环境未配置外部密钥时返回真实未配置状态（configured=false、ok=false），并支持 90s 缓存与 refresh=1。
+    const status1 = await SELF.fetch('https://example.com/api/discipline/service-status', {
+      headers: { Cookie: cookie }
+    })
+    expect(status1.status).toBe(200)
+    const body1 = await status1.json<any>()
+    expect(body1.cached).toBe(false)
+    expect(body1.market).toMatchObject({ ok: false, configured: false })
+    expect(body1.yaf_note).toMatchObject({ ok: false, configured: false })
+    expect(body1.checked_at).toEqual(expect.any(String))
+
+    const status2 = await (
+      await SELF.fetch('https://example.com/api/discipline/service-status', { headers: { Cookie: cookie } })
+    ).json<any>()
+    expect(status2.cached).toBe(true)
+
+    const status3 = await (
+      await SELF.fetch('https://example.com/api/discipline/service-status?refresh=1', { headers: { Cookie: cookie } })
+    ).json<any>()
+    expect(status3.cached).toBe(false)
   })
 })

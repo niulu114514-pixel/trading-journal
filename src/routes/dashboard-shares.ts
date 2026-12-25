@@ -136,7 +136,8 @@ export function registerDashboardShareRoutes(app: Hono<AppEnv>): void {
 
   const PUBLIC_TRADE_COLUMNS = `id,symbol,code,entry_time,exit_time,lots,entry_price,exit_price,direction,timeframe,
     trade_type,market_cycle,patterns,trade_logic,exit_type,return_amount,risk_reward_ratio,
-    ${effectiveRiskRewardSql()} as effective_rr,result,review,created_at,updated_at`
+    ${effectiveRiskRewardSql()} as effective_rr,result,review,created_at,updated_at,
+    (SELECT image_url FROM daily_chart_images WHERE trade_date=substr(entry_time,1,10) LIMIT 1) as daily_chart_image`
   const NO_STORE = { 'Cache-Control': 'no-store' }
 
   // 新的公开页先取汇总（不含大段复盘日志），交易日志按页单独拉取。

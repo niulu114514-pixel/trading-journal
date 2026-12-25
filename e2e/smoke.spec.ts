@@ -63,6 +63,15 @@ test.beforeAll(async ({ request, baseURL }) => {
   }
   ownerCookie = cookie
 
+  // Playwright 在任意测试失败重启 worker 时会重跑 beforeAll；先清空已有交易，保证重跑时种子数据仍是 25 笔，不污染分页断言。
+  const existing = await request.get(`${baseUrl}/api/trades?limit=500`, { headers: { Cookie: ownerCookie } })
+  if (existing.status() === 200) {
+    const list = (await existing.json()) as { trades?: Array<{ id: number }> }
+    for (const item of list.trades || []) {
+      await request.delete(`${baseUrl}/api/trades/${item.id}`, { headers: { Cookie: ownerCookie } })
+    }
+  }
+
   // 准备 25 笔交易：今日 3 笔 + 前几日若干，覆盖分页、日历与收益曲线。
   for (let index = 0; index < 25; index += 1) {
     const amount = (index % 3 === 0 ? -1 : 1) * (5 + index)
@@ -121,8 +130,7 @@ test('交易日志包含分享与下载入口，导出图片应用选项并隐�
   const shareDialog = page.locator('.dashboard-share-dialog')
   await expect(shareDialog).toBeVisible()
   await shareDialog.locator('.n-base-selection').first().click()
-  const durationOptions = (await page.locator('.n-base-select-option').allTextContents()).map((text) => text.trim())
-  expect(durationOptions).toEqual(['7 天', '30 天', '自定义天数', '永不过期'])
+  await expect(page.locator('.n-base-select-option')).toHaveText(['7 天', '30 天', '自定义天数', '永不过期'])
   await page
     .locator('.n-base-select-option')
     .filter({ hasText: /^永不过期$/ })
@@ -588,4 +596,185 @@ test('纪律页以逐笔指正日历替代逐笔列表，点日期与单笔均�
   await expect(detail.locator('.exec-card')).toHaveCount(2)
   expect(page.url()).toBe(beforeUrl)
   expect(page.url()).not.toContain('/journal')
+})
+
+test('分享看板手机端当日与交易详情均为半屏原地弹窗，免登录可用且不请求私有接口', async ({ browser, baseURL }) => {
+  const api = await playwrightRequest.newContext({ baseURL: baseUrl })
+  const created = await (
+    await api.post('/api/dashboard-shares', {
+      headers: { Cookie: ownerCookie },
+      data: { title: 'E2E 半屏分享看板', expires_in_days: 7 }
+    })
+  ).json<{ id: number; token: string }>()
+
+  const context = await browser.newContext({
+    baseURL: baseURL || baseUrl,
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 2,
+    timezoneId: 'Asia/Shanghai'
+  })
+  const page = await context.newPage()
+  const privateRequests: string[] = []
+  page.on('request', (req) => {
+    const path = new URL(req.url()).pathname
+    if (path.startsWith('/api/trades') || path.startsWith('/api/discipline')) privateRequests.push(path)
+  })
+
+  try {
+    await page.goto(`/share/dashboard/${created.token}`)
+    await page.waitForSelector('.calendar-day:not([disabled])')
+    await page.locator('.calendar-day:not([disabled])').first().click()
+
+    const dayModal = page.locator('.day-modal')
+    await expect(dayModal.locator('.day-trade').first()).toBeVisible()
+    // 当日列表只显示紧凑摘要，不堆砌原始 MT5 review 长文本。
+    await expect(dayModal.locator('.day-trade').first()).not.toContainText('E2E 复盘日志')
+    const dayBox = await dayModal.boundingBox()
+    expect(dayBox).not.toBeNull()
+    expect(dayBox!.height).toBeLessThanOrEqual(844 * 0.66)
+    expect(dayBox!.y).toBeGreaterThanOrEqual(844 * 0.25)
+    // 等待底部浮层上滑过渡动画结束后再验证贴底。
+    await expect
+      .poll(async () => {
+        const box = await dayModal.boundingBox()
+        return box ? Math.abs(box.y + box.height - 844) : 999
+      })
+      .toBeLessThanOrEqual(2)
+
+    const beforeUrl = page.url()
+    await dayModal.locator('.day-trade').first().click()
+    const detail = page.locator('.trade-detail-modal')
+    await expect(detail.locator('.exec-card')).toHaveCount(2)
+    await expect(detail).toContainText('E2E 复盘日志')
+    await expect(detail.locator('.ai-critique-card')).toHaveCount(0)
+    expect(page.url()).toBe(beforeUrl)
+    await expect(dayModal).toBeVisible()
+
+    const detailBox = await detail.boundingBox()
+    expect(detailBox).not.toBeNull()
+    expect(detailBox!.height).toBeLessThanOrEqual(844 * 0.66)
+    expect(detailBox!.y).toBeGreaterThanOrEqual(844 * 0.25)
+    await expect
+      .poll(async () => {
+        const box = await detail.boundingBox()
+        return box ? Math.abs(box.y + box.height - 844) : 999
+      })
+      .toBeLessThanOrEqual(2)
+
+    await page.keyboard.press('Escape')
+    await expect(detail).toBeHidden()
+    await expect(dayModal).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(dayModal).toBeHidden()
+
+    // 下方交易日志卡片同样原地弹详情。
+    await page.locator('.public-log-card').first().click()
+    await expect(detail.locator('.exec-card')).toHaveCount(2)
+    expect(page.url()).toBe(beforeUrl)
+    expect(privateRequests).toEqual([])
+  } finally {
+    await context.close()
+    await api.delete(`/api/dashboard-shares/${created.id}`, { headers: { Cookie: ownerCookie } })
+    await api.dispose()
+  }
+})
+
+test('纪律页状态胶囊读取真实检测接口、删除多余提示文字、标题跳 YAF 且评级标签对齐', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await login(page)
+
+  const reviewDate = beijingDateKey()
+  const noteUrl = `https://yaf.benttey.de5.net/#tag=${encodeURIComponent('交易日志/纪律复盘')}`
+  await page.route('**/api/discipline/context*', async (route) => {
+    const response = await route.fetch()
+    const json = await response.json()
+    json.review = {
+      date: reviewDate,
+      status: 'completed',
+      summary: '测试结论',
+      verdict: '一般',
+      review: {
+        summary: '测试复盘结论',
+        verdict: '一般',
+        problems: [],
+        trades: [],
+        tomorrow_rules: [],
+        cooling_line: '先停一下'
+      },
+      markdown: '',
+      model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      data_source: '行情 MCP（1 分钟，T-2~T）',
+      kline_meta: { warnings: ['NAS100 使用纳斯达克100 ETF（QQQ）K 线替代：指数 1 分钟权限不在免费计划内'] },
+      note_memo_id: 'memo-e2e-123',
+      note_url: noteUrl,
+      note_uploaded_at: '2026-12-25 16:41:34',
+      note_error: null,
+      updated_at: '2026-12-25 16:41:34'
+    }
+    await route.fulfill({ response, json })
+  })
+
+  let forceRefreshed = 0
+  let statusOk = true
+  await page.route('**/api/discipline/service-status**', async (route) => {
+    const url = new URL(route.request().url())
+    if (url.searchParams.get('refresh') === '1') forceRefreshed += 1
+    const health = (detail: string) => ({ ok: statusOk, configured: true, detail, latency_ms: 123 })
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        market: health(statusOk ? 'K 线拉取正常（120 ms）' : '行情 MCP HTTP 401'),
+        yaf_note: health(statusOk ? '真实读取正常（98 ms）' : '笔记服务 HTTP 401'),
+        checked_at: new Date().toISOString(),
+        cached: false
+      })
+    })
+  })
+
+  await page.goto('/discipline')
+  await expect(page.locator('.discipline-result-head')).toBeVisible()
+  await expect(page.locator('.note-status-pill')).toHaveText(/笔记：已连接/)
+  await expect(page.locator('.market-status-pill')).toHaveText(/行情：已连接/)
+  await expect(page.locator('.note-status-pill')).toHaveClass(/ok/)
+
+  // 点击胶囊强制重新检测真实状态；服务异常时立刻显示连接异常而非硬编码已连接。
+  statusOk = false
+  await page.locator('.note-status-pill').click()
+  await expect(page.locator('.note-status-pill')).toHaveText(/笔记：连接异常/)
+  await expect(page.locator('.note-status-pill')).toHaveClass(/err/)
+  await expect(page.locator('.market-status-pill')).toHaveText(/行情：连接异常/)
+  expect(forceRefreshed).toBe(1)
+
+  // 多余提示文字与黄色警告框均已移除。
+  await expect(page.getByText('K 线不落库')).toHaveCount(0)
+  await expect(page.locator('.discipline-warnings')).toHaveCount(0)
+  await expect(page.locator('.discipline-panel')).not.toContainText('指数 1 分钟权限不在免费计划内')
+
+  // 标题与已上传标签均指向 YAF 新标签页。
+  const titleLink = page.locator('.discipline-review-title')
+  await expect(titleLink).toHaveAttribute('href', noteUrl)
+  await expect(titleLink).toHaveAttribute('target', '_blank')
+  await expect(titleLink).toContainText(`${reviewDate} 纪律复盘`)
+  await expect(page.locator('.discipline-note-link')).toHaveAttribute('href', noteUrl)
+
+  // 评级标签内部横排且文字居中，与标题同行居中，不再错位。
+  const alignment = await page.evaluate(() => {
+    const tag = document.querySelector('.discipline-verdict-row .n-tag') as HTMLElement
+    const content = tag.querySelector('.n-tag__content') as HTMLElement
+    const title = document.querySelector('.discipline-review-title strong') as HTMLElement
+    const tagRect = tag.getBoundingClientRect()
+    const contentRect = content.getBoundingClientRect()
+    const titleRect = title.getBoundingClientRect()
+    return {
+      flexDirection: getComputedStyle(tag).flexDirection,
+      tagInnerOffset: contentRect.top + contentRect.height / 2 - (tagRect.top + tagRect.height / 2),
+      tagTitleOffset: tagRect.top + tagRect.height / 2 - (titleRect.top + titleRect.height / 2)
+    }
+  })
+  expect(alignment.flexDirection).toBe('row')
+  expect(Math.abs(alignment.tagInnerOffset)).toBeLessThanOrEqual(2)
+  expect(Math.abs(alignment.tagTitleOffset)).toBeLessThanOrEqual(2)
 })

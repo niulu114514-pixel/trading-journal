@@ -13,8 +13,8 @@ import {
   type DisciplineReview,
   type ReviewTrade
 } from '../lib/discipline'
-import { fetchKlinesForSymbols } from '../services/market'
-import { yafAddMemo } from '../services/yaf'
+import { fetchKlinesForSymbols, checkFxMarketConnection, type MarketHealthResult } from '../services/market'
+import { yafAddMemo, checkYafConnection, type ServiceHealthResult } from '../services/yaf'
 import { sha256Text } from '../lib/crypto'
 import { z } from 'zod'
 import { normalizeMistakeTags } from '../lib/trades'
@@ -96,7 +96,21 @@ async function readReview(db: D1Database, date: string): Promise<ReviewRow | nul
   return db.prepare('SELECT * FROM discipline_reviews WHERE trade_date=?').bind(date).first<ReviewRow>()
 }
 
-function serializeReview(row: ReviewRow) {
+/**
+ * YAF 网页端没有单条 memo 的固定路由，原生支持 #tag=... 直达标签视图（按创建时间倒序，最新复盘排在最前）。
+ * 点击复盘标题即可跳到 YAF 中该次纪律复盘所在的笔记列表。
+ */
+export function buildYafReviewTagUrl(env?: { YAF_MCP_URL?: string }): string {
+  let origin = 'https://yaf.benttey.de5.net'
+  try {
+    if (env?.YAF_MCP_URL) origin = new URL(env.YAF_MCP_URL).origin
+  } catch {
+    /* 配置异常时回退默认域名 */
+  }
+  return `${origin}/#tag=${encodeURIComponent(NOTE_TAG)}`
+}
+
+function serializeReview(row: ReviewRow, noteUrl = buildYafReviewTagUrl()) {
   return {
     date: row.trade_date,
     status: row.status,
@@ -108,11 +122,28 @@ function serializeReview(row: ReviewRow) {
     data_source: row.data_source,
     kline_meta: parseJson<Record<string, any>>(row.kline_meta, {}),
     note_memo_id: row.note_memo_id,
+    note_url: noteUrl,
     note_uploaded_at: row.note_uploaded_at,
     note_error: row.note_error,
     created_at: row.created_at,
     updated_at: row.updated_at
   }
+}
+
+interface CachedServiceStatus {
+  key: string
+  at: number
+  market: MarketHealthResult
+  yaf_note: ServiceHealthResult
+  checked_at: string
+}
+
+const SERVICE_STATUS_TTL_MS = 90_000
+let serviceStatusCache: CachedServiceStatus | null = null
+
+/** 供测试隔离缓存使用。 */
+export function resetDisciplineServiceStatusCache(): void {
+  serviceStatusCache = null
 }
 
 async function requestAiReview(
@@ -203,7 +234,7 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
       today: beijingToday(),
       trades,
       summary: buildSummary(trades),
-      review: existing ? serializeReview(existing) : null,
+      review: existing ? serializeReview(existing, buildYafReviewTagUrl(context.env)) : null,
       recent: recentRows.results,
       config: {
         market: Boolean(context.env.FX_MCP_AUTH),
@@ -249,7 +280,32 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
       }
       return context.json({ error: '这一天还没有复盘记录' }, 404)
     }
-    return context.json(serializeReview(row))
+    return context.json(serializeReview(row, buildYafReviewTagUrl(context.env)))
+  })
+
+  // 真实连接状态检测：实际请求 YAF 与行情 MCP 验证连通与鉴权；90 秒内走内存缓存避免频繁切换日期时拖慢页面。
+  app.get('/api/discipline/service-status', async (context) => {
+    const env = context.env
+    const refresh = context.req.query('refresh') === '1'
+    const key = `${env.YAF_MCP_URL || ''}|${env.YAF_MCP_TOKEN || ''}|${env.FX_MCP_URL || ''}|${env.FX_MCP_AUTH || ''}`
+    const now = Date.now()
+    if (
+      !refresh &&
+      serviceStatusCache &&
+      serviceStatusCache.key === key &&
+      now - serviceStatusCache.at < SERVICE_STATUS_TTL_MS
+    ) {
+      const { key: _key, at: _at, ...rest } = serviceStatusCache
+      return context.json({ ...rest, cached: true }, 200, { 'Cache-Control': 'no-store' })
+    }
+
+    const [market, yafNote] = await Promise.all([
+      checkFxMarketConnection({ auth: env.FX_MCP_AUTH, url: env.FX_MCP_URL, timeoutMs: 8_000 }),
+      checkYafConnection({ token: env.YAF_MCP_TOKEN, url: env.YAF_MCP_URL, timeoutMs: 8_000 })
+    ])
+    const checked_at = new Date().toISOString()
+    serviceStatusCache = { key, at: now, market, yaf_note: yafNote, checked_at }
+    return context.json({ market, yaf_note: yafNote, checked_at, cached: false }, 200, { 'Cache-Control': 'no-store' })
   })
 
   app.post('/api/discipline/reviews', async (context) => {
@@ -404,7 +460,7 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
 
     const saved = await readReview(context.env.DB, date)
     return context.json({
-      ...(saved ? serializeReview(saved) : {}),
+      ...(saved ? serializeReview(saved, buildYafReviewTagUrl(context.env)) : {}),
       stats: summary,
       ai_error: aiError || null,
       note_uploaded: Boolean(memoId),

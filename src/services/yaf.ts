@@ -26,17 +26,22 @@ function parseMcpResponse(raw: string): any {
   return last
 }
 
-export async function yafAddMemo(
-  content: string,
-  options: { token?: string; url?: string; timeoutMs?: number } = {}
-): Promise<YafAddResult> {
+interface YafRequestOptions {
+  token?: string
+  url?: string
+  timeoutMs?: number
+  fetchImpl?: typeof fetch
+}
+
+async function callYafTool(name: string, args: Record<string, unknown>, options: YafRequestOptions): Promise<any> {
   const token = options.token
   if (!token) throw new Error('未配置 YAF_MCP_TOKEN，无法上传到笔记')
   const url = options.url || DEFAULT_YAF_MCP_URL
+  const fetcher = options.fetchImpl || fetch
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 25_000)
   try {
-    const response = await fetch(url, {
+    const response = await fetcher(url, {
       method: 'POST',
       signal: controller.signal,
       headers: {
@@ -49,7 +54,7 @@ export async function yafAddMemo(
         jsonrpc: '2.0',
         id: 1,
         method: 'tools/call',
-        params: { name: 'add_memo', arguments: { content } }
+        params: { name, arguments: args }
       })
     })
     const raw = await response.text()
@@ -58,9 +63,21 @@ export async function yafAddMemo(
     if (message?.error) throw new Error(message.error.message || '笔记服务返回错误')
     const result = message?.result
     if (result?.isError) {
-      const text = result?.content?.map((item: any) => item?.text || '').join(' ') || '笔记写入失败'
+      const text = result?.content?.map((item: any) => item?.text || '').join(' ') || '笔记工具调用失败'
       throw new Error(text.slice(0, 300))
     }
+    return result
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export async function yafAddMemo(
+  content: string,
+  options: { token?: string; url?: string; timeoutMs?: number; fetchImpl?: typeof fetch } = {}
+): Promise<YafAddResult> {
+  try {
+    const result = await callYafTool('add_memo', { content }, options)
     const text =
       result?.content
         ?.map((item: any) => (typeof item?.text === 'string' ? item.text : ''))
@@ -72,7 +89,37 @@ export async function yafAddMemo(
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw new Error('上传笔记超时，请稍后重试')
     throw error
-  } finally {
-    clearTimeout(timer)
+  }
+}
+
+export interface ServiceHealthResult {
+  ok: boolean
+  configured: boolean
+  detail: string
+  latency_ms: number
+}
+
+/** 真实连接检测：实际调用 YAF list_tags 验证网络、Token 鉴权与读权限，而不是只看环境变量是否存在。 */
+export async function checkYafConnection(
+  options: { token?: string; url?: string; timeoutMs?: number; fetchImpl?: typeof fetch } = {}
+): Promise<ServiceHealthResult> {
+  if (!options.token) return { ok: false, configured: false, detail: '未配置 YAF_MCP_TOKEN', latency_ms: 0 }
+  const startedAt = Date.now()
+  try {
+    const result = await callYafTool('list_tags', {}, { ...options, timeoutMs: options.timeoutMs ?? 8_000 })
+    const latency = Date.now() - startedAt
+    if (!Array.isArray(result?.content)) {
+      return { ok: false, configured: true, detail: '笔记服务返回格式异常', latency_ms: latency }
+    }
+    return { ok: true, configured: true, detail: `真实读取正常（${latency} ms）`, latency_ms: latency }
+  } catch (error) {
+    const latency = Date.now() - startedAt
+    const message =
+      error instanceof Error && error.name === 'AbortError'
+        ? '笔记服务连接超时'
+        : error instanceof Error
+          ? error.message
+          : '笔记服务连接失败'
+    return { ok: false, configured: true, detail: message.slice(0, 200), latency_ms: latency }
   }
 }

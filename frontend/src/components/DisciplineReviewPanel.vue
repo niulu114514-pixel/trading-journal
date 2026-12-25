@@ -65,9 +65,22 @@ interface ReviewData {
   data_source: string | null
   kline_meta: { provider?: string; warnings?: string[]; symbols?: Record<string, any> }
   note_memo_id: string | null
+  note_url: string | null
   note_uploaded_at: string | null
   note_error: string | null
   updated_at: string
+}
+interface ServiceHealth {
+  ok: boolean
+  configured: boolean
+  detail: string
+  latency_ms: number
+}
+interface ServiceStatusPayload {
+  market: ServiceHealth
+  yaf_note: ServiceHealth
+  checked_at: string
+  cached: boolean
 }
 interface ContextPayload {
   date: string
@@ -97,6 +110,9 @@ const date = ref(today.value)
 const loading = ref(false)
 const analyzing = ref(false)
 const uploadingNote = ref(false)
+const serviceStatus = ref<ServiceStatusPayload | null>(null)
+const statusLoading = ref(false)
+let statusSeq = 0
 const context = ref<ContextPayload | null>(null)
 const failure = ref('')
 const overviewRefresh = ref(0)
@@ -108,6 +124,42 @@ const review = computed(() => context.value?.review || null)
 const hasTrades = computed(() => trades.value.length > 0)
 const tradeMap = computed(() => new Map(trades.value.map((trade) => [trade.id, trade])))
 const recent = computed(() => context.value?.recent || [])
+
+function servicePill(kind: 'market' | 'yaf_note') {
+  const label = kind === 'yaf_note' ? '笔记' : '行情'
+  if (statusLoading.value && !serviceStatus.value) {
+    return { cls: '', text: `${label}：检测中…`, title: '正在真实请求服务检测连接状态' }
+  }
+  const item = serviceStatus.value?.[kind]
+  if (!item) return { cls: 'warn', text: `${label}：点击检测`, title: '点击检测真实连接状态' }
+  if (item.ok) return { cls: 'ok', text: `${label}：已连接`, title: `${item.detail} · 点击重新检测` }
+  if (!item.configured) return { cls: 'warn', text: `${label}：未配置`, title: `${item.detail} · 点击重新检测` }
+  return { cls: 'err', text: `${label}：连接异常`, title: `${item.detail} · 点击重新检测` }
+}
+const notePill = computed(() => servicePill('yaf_note'))
+const marketPill = computed(() => servicePill('market'))
+
+async function loadServiceStatus(refresh = false) {
+  if (statusLoading.value && !refresh) return
+  const seq = ++statusSeq
+  statusLoading.value = true
+  try {
+    const data = await api.get<ServiceStatusPayload>(`/discipline/service-status${refresh ? '?refresh=1' : ''}`)
+    if (seq === statusSeq) serviceStatus.value = data
+  } catch (error) {
+    if (seq === statusSeq) {
+      const detail = error instanceof Error ? error.message : '状态检测接口请求失败'
+      serviceStatus.value = {
+        market: { ok: false, configured: true, detail, latency_ms: 0 },
+        yaf_note: { ok: false, configured: true, detail, latency_ms: 0 },
+        checked_at: new Date().toISOString(),
+        cached: false
+      }
+    }
+  } finally {
+    if (seq === statusSeq) statusLoading.value = false
+  }
+}
 
 function money(value: number | null | undefined) {
   if (value === null || value === undefined) return '—'
@@ -207,6 +259,7 @@ async function analyze(skipConfirm = false) {
     if (context.value?.review?.note_memo_id) message.success('AI 复盘完成，已上传到笔记')
     else if (failedNote) message.warning('AI 复盘完成，但笔记上传失败：' + failedNote)
     else message.success('AI 复盘完成')
+    void loadServiceStatus(Boolean(failedNote))
   } catch (error) {
     failure.value = error instanceof Error ? error.message : 'AI 分析失败'
     message.error(failure.value)
@@ -230,7 +283,10 @@ async function retryUpload() {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void loadServiceStatus()
+})
 watch(date, () => void load())
 </script>
 
@@ -246,13 +302,24 @@ watch(date, () => void load())
             <code>#交易日志/纪律复盘</code> 方便阅读。
           </p>
           <div class="discipline-config">
-            <span class="discipline-pill" :class="context?.config.yaf_note ? 'ok' : 'warn'">{{
-              context?.config.yaf_note ? '笔记：已连接' : '笔记：未配置'
-            }}</span>
-            <span class="discipline-pill" :class="context?.config.market ? 'ok' : 'warn'">{{
-              context?.config.market ? '行情：FX 行情 MCP' : '行情：未配置'
-            }}</span>
-            <span class="discipline-pill">K 线不落库</span>
+            <button
+              type="button"
+              class="discipline-pill status-pill note-status-pill"
+              :class="notePill.cls"
+              :title="notePill.title"
+              @click="loadServiceStatus(true)"
+            >
+              <i class="status-dot" aria-hidden="true"></i>{{ notePill.text }}
+            </button>
+            <button
+              type="button"
+              class="discipline-pill status-pill market-status-pill"
+              :class="marketPill.cls"
+              :title="marketPill.title"
+              @click="loadServiceStatus(true)"
+            >
+              <i class="status-dot" aria-hidden="true"></i>{{ marketPill.text }}
+            </button>
           </div>
         </div>
         <div class="discipline-controls">
@@ -318,18 +385,39 @@ watch(date, () => void load())
         <template v-else-if="review && review.review">
           <div class="panel discipline-result-head">
             <div class="discipline-verdict">
-              <n-tag :type="verdictType(review.verdict)" size="large" round>{{ verdictLabel(review.verdict) }}</n-tag>
-              <div>
-                <strong>{{ date }} 纪律复盘</strong>
-                <small
-                  >{{ review.updated_at }} · {{ review.model || 'AI' }} ·
-                  {{ review.data_source || '无行情数据' }}</small
+              <div class="discipline-verdict-row">
+                <n-tag :type="verdictType(review.verdict)" size="medium" round :bordered="false">{{
+                  verdictLabel(review.verdict)
+                }}</n-tag>
+                <a
+                  v-if="review.note_url"
+                  class="discipline-review-title"
+                  :href="review.note_url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="在新标签页打开 YAF 纪律复盘笔记"
                 >
+                  <strong>{{ date }} 纪律复盘</strong><span class="discipline-review-ext" aria-hidden="true">↗</span>
+                </a>
+                <strong v-else>{{ date }} 纪律复盘</strong>
               </div>
+              <small class="discipline-verdict-meta"
+                >{{ review.updated_at }} · {{ review.model || 'AI' }} · {{ review.data_source || '无行情数据' }}</small
+              >
             </div>
             <div class="discipline-note-state">
               <template v-if="review.note_memo_id">
-                <n-tag type="success" :bordered="false">已上传到笔记</n-tag>
+                <a
+                  v-if="review.note_url"
+                  class="discipline-note-link"
+                  :href="review.note_url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="在新标签页打开 YAF 笔记"
+                >
+                  <n-tag type="success" :bordered="false">已上传到笔记</n-tag>
+                </a>
+                <n-tag v-else type="success" :bordered="false">已上传到笔记</n-tag>
                 <small>标签 #交易日志/纪律复盘</small>
               </template>
               <template v-else>
@@ -338,10 +426,6 @@ watch(date, () => void load())
                 <n-button size="small" :loading="uploadingNote" @click="retryUpload">重新上传笔记</n-button>
               </template>
             </div>
-          </div>
-
-          <div v-if="review.kline_meta?.warnings?.length" class="discipline-warnings">
-            <span v-for="(warning, index) in review.kline_meta.warnings" :key="index">· {{ warning }}</span>
           </div>
 
           <div class="panel discipline-summary">
