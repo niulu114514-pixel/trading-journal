@@ -218,7 +218,7 @@ fun EmptyState(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    icon, null, Modifier.size(34.dp),
+                    icon, title, Modifier.size(34.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
