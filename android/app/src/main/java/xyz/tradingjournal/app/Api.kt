@@ -272,7 +272,8 @@ class Api(private val context: Context) {
         private const val KEY_COOKIE = "cookie"
 
         /** 规范化用户填写的服务器地址：去空白、自动补 https://、去尾斜杠。 */
-        fun normalizeServer(raw: String): String {
+        fun normalizeServer(rawInput: String): String {
+            val raw = rawInput.trim().trimEnd('/')
             var value = raw.trim()
             if (value.isEmpty()) return ""
             if (!value.startsWith("http://", ignoreCase = true) &&
