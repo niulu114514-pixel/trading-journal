@@ -16,6 +16,7 @@ import {
   startImportUpload
 } from '../src/services/backup-import';
 import { concatBytes, crc32 } from '../src/lib/zip';
+import { omitLegacyColumns } from '../src/lib/backup-format';
 
 declare module 'cloudflare:test' {
   interface ProvidedEnv extends Env {
@@ -197,7 +198,7 @@ async function seedChunkedBackup() {
   const manifest = {
     format: 'trading-journal-full-backup', version: 4, id: sourceId, label: '导出测试备份', created_at: '2026-12-01T02:00:00.000Z',
     table_chunks, object_chunks: [{ key: `${root}/object-pages/0.json`, object_count: 2, total_size: png.length + jpeg.length, reused_object_count: 0 }],
-    table_count: 16, row_count: 5, object_count: 2, reused_object_count: 0, total_size: 100, warnings: ['b.jpg：Telegram 下载失败']
+    table_count: 10, row_count: 5, object_count: 2, reused_object_count: 0, total_size: 100, warnings: ['b.jpg：Telegram 下载失败']
   };
   await env.BUCKET.put(`${root}/manifest.json`, JSON.stringify(manifest));
   await registerBackupRow('导出测试备份');
@@ -282,7 +283,7 @@ describe('从本地导出包导入备份', () => {
     expect(verified).toEqual([backupId]);
     const row = await env.DB.prepare('SELECT * FROM backups WHERE id=?').bind(backupId).first<Record<string, any>>();
     // 标签带「导入」前缀；原备份的「未能备份」警告带到新备份上。
-    expect(row).toMatchObject({ status: 'completed', label: '导入 · 导出测试备份', table_count: 16, row_count: 5, object_count: 2, reused_object_count: 0, error: '有 1 个文件未能备份：b.jpg：Telegram 下载失败' });
+    expect(row).toMatchObject({ status: 'completed', label: '导入 · 导出测试备份', table_count: 10, row_count: 5, object_count: 2, reused_object_count: 0, error: '有 1 个文件未能备份：b.jpg：Telegram 下载失败' });
     expect(row.total_size).toBe(Object.values({ users, trades, images }).reduce((sum, list) => sum + encoder.encode(JSON.stringify(list)).length, 0) + png.length + jpeg.length);
 
     const root = `__backups/${backupId}`;
@@ -505,6 +506,10 @@ describe('从本地导出包导入备份', () => {
     expect(normalizeZipEntryName('../../etc/passwd')).toBeNull();
     expect(classifyImportPath('tables/trades-12.json')).toEqual({ kind: 'table', table: 'trades', page: 12 });
     expect(classifyImportPath('tables/trades.json')).toEqual({ kind: 'table', table: 'trades', page: 0 });
+    // 旧版备份里的脑图 / 规则表已移除：扫描与导入时跳过，不当作未知表拒绝。
+    expect(classifyImportPath('tables/trading_rules-0.json')).toEqual({ kind: 'ignore' });
+    expect(classifyImportPath('tables/trading_system_nodes-12.json')).toEqual({ kind: 'ignore' });
+    expect(classifyImportPath('tables/mindmap_versions.json')).toEqual({ kind: 'ignore' });
     expect(classifyImportPath('objects/charts/telegram/7.jpg')).toEqual({ kind: 'object', key: 'charts/telegram/7.jpg' });
     expect(classifyImportPath('README.txt')).toEqual({ kind: 'ignore' });
     expect(classifyImportPath('notes/todo.txt')).toEqual({ kind: 'ignore' });
@@ -512,5 +517,8 @@ describe('从本地导出包导入备份', () => {
     expect(() => classifyImportPath('tables/../x.json')).toThrow('无法识别');
     expect(() => classifyImportPath('objects/charts/../../__backups/x')).toThrow('不允许');
     expect(() => classifyImportPath('objects/__backups/objects/a-1')).toThrow('不允许');
+    // 旧版 trade 行里的 trading_system_id 已随列删除，恢复时忽略，其余字段原样保留。
+    expect(omitLegacyColumns('trades', { id: 1, symbol: 'XAUUSD', trading_system_id: 3, return_amount: 1.5 })).toEqual({ id: 1, symbol: 'XAUUSD', return_amount: 1.5 });
+    expect(omitLegacyColumns('settings', { id: 1, category: 'symbol', trading_system_id: 3 })).toEqual({ id: 1, category: 'symbol', trading_system_id: 3 });
   });
 });

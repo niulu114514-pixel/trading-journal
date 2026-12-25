@@ -74,9 +74,6 @@ export function registerSettingsRoutes(app: Hono<AppEnv>): void {
     if (!/^[a-z0-9_-]{1,40}$/i.test(String(category || '')) || !String(label || '').trim() || !String(value || '').trim()) {
       return c.json({ error: 'category、label 和 value 必填，category 只能包含字母、数字、下划线或连字符' }, 400);
     }
-    if (category === 'system_node_type' && !/^[\p{L}\p{N}_-]{1,40}$/u.test(String(value).trim())) {
-      return c.json({ error: '脑图节点类型值只能包含文字、数字、下划线或连字符，最多 40 个字符' }, 400);
-    }
 
     const sql = `INSERT INTO settings (category, label, value, color, sort_order, is_active)
       VALUES (?, ?, ?, ?, ?, ?)`;
@@ -100,32 +97,9 @@ export function registerSettingsRoutes(app: Hono<AppEnv>): void {
 
     const nextCategory = String(body.category ?? current.category);
     const nextValue = String(body.value ?? current.value).trim();
-    if (nextCategory === 'system_node_type' && !/^[\p{L}\p{N}_-]{1,40}$/u.test(nextValue)) {
-      return c.json({ error: '脑图节点类型值只能包含文字、数字、下划线或连字符，最多 40 个字符' }, 400);
-    }
-    if (current.category === 'system_node_type' && nextCategory !== 'system_node_type') {
-      const used = await db.prepare('SELECT id FROM trading_system_nodes WHERE node_type = ? LIMIT 1').bind(current.value).first();
-      if (used) return c.json({ error: '该节点类型正在使用，不能移动到其他分类' }, 409);
-    }
     if (current.category === 'image_category' && nextCategory !== 'image_category') {
       const used = await db.prepare('SELECT id FROM images WHERE category = ? LIMIT 1').bind(current.value).first();
       if (used) return c.json({ error: '该图片分类正在使用，不能移动到其他设置分类' }, 409);
-    }
-    if (current.category === 'mindmap_category' && nextCategory !== 'mindmap_category') {
-      const used = await db.prepare('SELECT id FROM trading_systems WHERE category = ? LIMIT 1').bind(current.value).first();
-      if (used) return c.json({ error: '该脑图分类正在使用，不能移动到其他设置分类' }, 409);
-      const otherCategory = await db.prepare(
-        "SELECT id FROM settings WHERE category = 'mindmap_category' AND id != ? LIMIT 1"
-      ).bind(id).first();
-      if (!otherCategory) return c.json({ error: '至少需要保留一个脑图分类' }, 409);
-    }
-    if (current.category === 'mindmap_category' && body.is_active === false) {
-      const used = await db.prepare('SELECT id FROM trading_systems WHERE category = ? LIMIT 1').bind(current.value).first();
-      if (used) return c.json({ error: '使用中的脑图分类不能停用，请先移动相关脑图' }, 409);
-      const otherActive = await db.prepare(
-        "SELECT id FROM settings WHERE category = 'mindmap_category' AND is_active = 1 AND id != ? LIMIT 1"
-      ).bind(id).first();
-      if (!otherActive) return c.json({ error: '至少需要保留一个启用的脑图分类' }, 409);
     }
 
     const fields: string[] = [];
@@ -147,21 +121,10 @@ export function registerSettingsRoutes(app: Hono<AppEnv>): void {
 
     const sql = `UPDATE settings SET ${fields.join(', ')} WHERE id = ?`;
     const updateSetting = db.prepare(sql).bind(...values);
-    if (current.category === 'system_node_type' && nextCategory === 'system_node_type' && nextValue !== current.value) {
-      await db.batch([
-        updateSetting,
-        db.prepare("UPDATE trading_system_nodes SET node_type = ?, updated_at = datetime('now') WHERE node_type = ?")
-          .bind(nextValue, current.value)
-      ]);
-    } else if (current.category === 'image_category' && nextCategory === 'image_category' && nextValue !== current.value) {
+    if (current.category === 'image_category' && nextCategory === 'image_category' && nextValue !== current.value) {
       await db.batch([
         updateSetting,
         db.prepare('UPDATE images SET category = ? WHERE category = ?').bind(nextValue, current.value)
-      ]);
-    } else if (current.category === 'mindmap_category' && nextCategory === 'mindmap_category' && nextValue !== current.value) {
-      await db.batch([
-        updateSetting,
-        db.prepare("UPDATE trading_systems SET category = ?, updated_at = datetime('now') WHERE category = ?").bind(nextValue, current.value)
       ]);
     } else {
       await updateSetting.run();
@@ -177,23 +140,11 @@ export function registerSettingsRoutes(app: Hono<AppEnv>): void {
     const current = await db.prepare('SELECT category, value FROM settings WHERE id = ?').bind(id)
       .first<{ category: string; value: string }>();
     if (!current) return c.json({ error: '设置项不存在' }, 404);
-    if (current.category === 'system_node_type') {
-      const used = await db.prepare('SELECT id FROM trading_system_nodes WHERE node_type = ? LIMIT 1').bind(current.value).first();
-      if (used) return c.json({ error: '该节点类型正在脑图中使用，请先修改相关节点' }, 409);
-    }
     if (current.category === 'image_category') {
       await db.batch([
         db.prepare('UPDATE images SET category = NULL WHERE category = ?').bind(current.value),
         db.prepare('DELETE FROM settings WHERE id = ?').bind(id)
       ]);
-    } else if (current.category === 'mindmap_category') {
-      const [used, categoryCount] = await Promise.all([
-        db.prepare('SELECT id FROM trading_systems WHERE category = ? LIMIT 1').bind(current.value).first(),
-        db.prepare("SELECT COUNT(*) AS count FROM settings WHERE category = 'mindmap_category'").first<{ count: number }>()
-      ]);
-      if (used) return c.json({ error: '该分类中仍有脑图。脑图不允许未分类，请先把脑图移动到其他分类' }, 409);
-      if (Number(categoryCount?.count || 0) <= 1) return c.json({ error: '至少需要保留一个脑图分类' }, 409);
-      await db.prepare('DELETE FROM settings WHERE id = ?').bind(id).run();
     } else {
       await db.prepare('DELETE FROM settings WHERE id = ?').bind(id).run();
     }

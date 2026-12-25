@@ -3,6 +3,7 @@ import type { Bindings } from '../app-types';
 import {
   BACKUP_PREFIX,
   BACKUP_TABLES,
+  LEGACY_REMOVED_BACKUP_TABLES,
   isChunkedBackup,
   type BackupManifest,
   type BackupObject,
@@ -220,6 +221,7 @@ export function classifyImportPath(path: string): ClassifiedPath {
     // 当前格式按 250 行分页：tables/<表名>-<页号>.json；旧版导出包不分页：tables/<表名>.json。
     const match = /^tables\/([a-z_]+)(?:-(\d+))?\.json$/.exec(path);
     if (!match) throw new ImportError(`压缩包里有无法识别的数据文件：${path}`);
+    if (LEGACY_REMOVED_BACKUP_TABLES.has(match[1])) return { kind: 'ignore' };
     if (!TABLE_NAMES.has(match[1])) throw new ImportError(`压缩包里有未知的数据表：${path}`);
     return { kind: 'table', table: match[1] as BackupTable, page: match[2] ? Number(match[2]) : 0 };
   }
@@ -291,6 +293,7 @@ function readExpectation(entry: ZipEntry, bytes: Uint8Array): Expectation {
     // 页号是每张表在清单里的顺序，与导出时的命名规则一致。
     const counters = new Map<string, number>();
     for (const chunk of manifest.table_chunks ?? []) {
+      if (LEGACY_REMOVED_BACKUP_TABLES.has(chunk.table)) continue;
       if (!TABLE_NAMES.has(chunk.table)) throw new ImportError(`备份清单里有未知的数据表：${chunk.table}`);
       const page = counters.get(chunk.table) ?? 0;
       counters.set(chunk.table, page + 1);
@@ -298,6 +301,7 @@ function readExpectation(entry: ZipEntry, bytes: Uint8Array): Expectation {
     }
   } else {
     for (const [table, rows] of Object.entries(manifest.tables ?? {})) {
+      if (LEGACY_REMOVED_BACKUP_TABLES.has(table)) continue;
       if (!TABLE_NAMES.has(table) || !Array.isArray(rows)) throw new ImportError(`备份清单里的数据表 ${table} 无效`);
       tables.push({ table: table as BackupTable, page: 0, rows: rows.length, bytes: null });
     }

@@ -15,8 +15,6 @@ const router = createRouter({
         { path: 'dashboard', name: 'dashboard', component: () => import('../views/DashboardView.vue') },
         { path: 'journal', name: 'journal', component: () => import('../views/JournalView.vue') },
         { path: 'images', name: 'images', component: () => import('../views/ImagesView.vue') },
-        { path: 'systems', name: 'systems', component: () => import('../views/SystemsView.vue') },
-        { path: 'rules', name: 'rules', component: () => import('../views/RulesView.vue') },
         { path: 'settings', name: 'settings', component: () => import('../views/SettingsView.vue') },
         { path: 'mcp', name: 'mcp', component: () => import('../views/McpView.vue') }
       ]

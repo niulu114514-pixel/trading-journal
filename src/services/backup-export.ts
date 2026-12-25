@@ -1,6 +1,6 @@
 import type { WorkflowStep } from 'cloudflare:workers';
 import type { Bindings } from '../app-types';
-import { isChunkedBackup, type BackupManifest, type BackupObject } from '../lib/backup-format';
+import { isBackupTable, isChunkedBackup, LEGACY_REMOVED_BACKUP_TABLES, type BackupManifest, type BackupObject } from '../lib/backup-format';
 import { journalDateKey, journalDateTimeKey } from '../lib/stats';
 import { concatBytes, safeZipPath, ZIP_MAX_ENTRIES, zipCentralDirectory, zipEntry, type ZipRecord } from '../lib/zip';
 
@@ -97,7 +97,7 @@ function buildReadme(label: string, backupId: string, exportedAt: string): strin
     '  请把本包作为账号丢失或服务不可用时的最后一份底稿妥善保管。',
     '',
     '注意',
-    '  包内包含你的全部交易记录、规则、脑图与配置。',
+    '  包内包含你的全部交易记录、图片与配置。',
     '  敏感配置已用 AES-GCM 加密，解密密钥不在包内；交易数据本身是明文，请勿公开分享。'
   ].join('\n');
 }
@@ -141,6 +141,7 @@ export async function runBackupExport(env: Bindings, step: WorkflowStep, backupI
       if (isChunkedBackup(manifest)) {
         const pagesByTable = new Map<string, number>();
         for (const chunk of manifest.table_chunks) {
+          if (!isBackupTable(chunk.table as string)) continue;
           const page = pagesByTable.get(chunk.table) ?? 0;
           pagesByTable.set(chunk.table, page + 1);
           entries.push({ name: `tables/${chunk.table}-${page}.json`, key: chunk.key, size: chunk.byte_size, deflate: true });
@@ -149,6 +150,7 @@ export async function runBackupExport(env: Bindings, step: WorkflowStep, backupI
       } else {
         // 旧版备份（v1–v3）把表数据和对象清单内联在 manifest 里：先落成独立文件，再按同样的方式打包。
         for (const [table, rows] of Object.entries(manifest.tables)) {
+          if (LEGACY_REMOVED_BACKUP_TABLES.has(table)) continue;
           const body = encoder.encode(JSON.stringify(rows));
           const key = exportPath(jobId, `inline/tables/${table}.json`);
           await env.BUCKET.put(key, body);

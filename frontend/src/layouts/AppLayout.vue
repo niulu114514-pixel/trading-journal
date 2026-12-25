@@ -16,16 +16,10 @@ const navItems = [
   { key: '/dashboard', label: '数据看板', short: '看板', icon: '▦' },
   { key: '/journal', label: '交易日志', short: '日志', icon: '◆' },
   { key: '/images', label: '图片图床', short: '图床', icon: '▧' },
-  { key: '/systems', label: '脑图', short: '脑图', icon: '⌘' },
-  { key: '/rules', label: '交易规则', short: '规则', icon: '▽' },
   { key: '/settings', label: '设置', short: '设置', icon: '✦' },
   { key: '/mcp', label: 'MCP 服务', short: 'MCP', icon: '▤' }
 ]
-const menuOptions = [
-  ...navItems.slice(0, 5).map(item => ({ label: item.label, key: item.key, icon: glyph(item.icon) })),
-  { type: 'divider', key: 'd1' },
-  ...navItems.slice(5).map(item => ({ label: item.label, key: item.key, icon: glyph(item.icon) }))
-]
+const menuOptions = navItems.map(item => ({ label: item.label, key: item.key, icon: glyph(item.icon) }))
 const activeKey = computed(() => route.path)
 
 function onResize() { if (window.innerWidth < 720) collapsed.value = true }

@@ -32,9 +32,9 @@ export function registerShareRoutes(app: Hono<AppEnv>, dependencies: ShareRouteD
   // ===================== 图片上传 API（R2 + Telegram） =====================
 
 
-  // ===================== 图片 / 文件夹 / 脑图统一分享 =====================
+  // ===================== 图片 / 文件夹统一分享 =====================
 
-  type ShareTargetType='image'|'folder'|'mindmap';
+  type ShareTargetType='image'|'folder';
   type ShareRecord={id:number;token:string;target_type:ShareTargetType;target_id:number;title:string;password_hash:string|null;password_salt:string|null;expires_at:string|null;burn_after_read:number;burned_at:string|null;burn_access_hash:string|null;access_count:number;last_accessed_at:string|null;revoked_at:string|null;created_at:string};
 
   async function shareTargetTitle(db:D1Database,type:ShareTargetType,id:number):Promise<string|null>{
@@ -42,8 +42,7 @@ export function registerShareRoutes(app: Hono<AppEnv>, dependencies: ShareRouteD
       const row=await db.prepare("SELECT COALESCE(NULLIF(display_name,''),NULLIF(filename,''),'未命名图片') AS title FROM images WHERE id=?").bind(id).first<{title:string}>();
       return row?.title||null;
     }
-    if(type==='folder')return (await db.prepare('SELECT name AS title FROM image_folders WHERE id=?').bind(id).first<{title:string}>())?.title||null;
-    return (await db.prepare('SELECT name AS title FROM trading_systems WHERE id=? AND is_template=0').bind(id).first<{title:string}>())?.title||null;
+    return (await db.prepare('SELECT name AS title FROM image_folders WHERE id=?').bind(id).first<{title:string}>())?.title||null;
   }
 
   function normalizeShareExpiry(raw:string|null|undefined):string|null{
@@ -55,7 +54,7 @@ export function registerShareRoutes(app: Hono<AppEnv>, dependencies: ShareRouteD
 
   app.get('/api/shares',async(c)=>{
     const type=c.req.query('target_type') as ShareTargetType|undefined,id=Number(c.req.query('target_id'));
-    if(!type||!['image','folder','mindmap'].includes(type)||!Number.isInteger(id)||id<=0)return c.json({error:'分享目标无效'},400);
+    if(!type||!['image','folder'].includes(type)||!Number.isInteger(id)||id<=0)return c.json({error:'分享目标无效'},400);
     const rows=await c.env.DB.prepare(`SELECT id,token,target_type,target_id,title,expires_at,burn_after_read,burned_at,access_count,last_accessed_at,revoked_at,created_at,
       CASE WHEN password_hash IS NULL THEN 0 ELSE 1 END AS has_password
       FROM share_links WHERE target_type=? AND target_id=? ORDER BY created_at DESC LIMIT 50`).bind(type,id).all<any>();
@@ -65,7 +64,7 @@ export function registerShareRoutes(app: Hono<AppEnv>, dependencies: ShareRouteD
 
   app.post('/api/shares',async(c)=>{
     const parsed=z.object({
-      target_type:z.enum(['image','folder','mindmap']),target_id:z.number().int().positive(),
+      target_type:z.enum(['image','folder']),target_id:z.number().int().positive(),
       title:z.string().trim().max(120).optional(),password:z.string().max(128).optional(),expires_at:z.string().nullable().optional(),
       burn_after_read:z.boolean().optional().default(false)
     }).safeParse(await c.req.json().catch(()=>null));
@@ -160,13 +159,7 @@ export function registerShareRoutes(app: Hono<AppEnv>, dependencies: ShareRouteD
       if(!folder)return c.json({error:'分享的文件夹已不存在'},404);
       const rows=await c.env.DB.prepare('SELECT id,filename,display_name,mime_type,size,caption,category,tags,resource_url,created_at FROM images WHERE folder_id=? ORDER BY created_at DESC').bind(record.target_id).all<any>();
       content={folder,images:rows.results.map(row=>sharedImageJson(record.token,row))};
-    }else{
-      const system=await c.env.DB.prepare(`SELECT id,name,category,description,resource_url,markets,timeframes,status,color,updated_at FROM trading_systems WHERE id=? AND is_template=0`).bind(record.target_id).first<any>();
-      if(!system)return c.json({error:'分享的脑图已不存在'},404);
-      const nodes=await c.env.DB.prepare(`SELECT n.id,n.parent_id,n.title,n.content,n.node_type,n.sort_order,n.is_collapsed,r.title AS rule_title,r.category AS rule_category
-        FROM trading_system_nodes n LEFT JOIN trading_rules r ON r.id=n.rule_id WHERE n.system_id=? ORDER BY n.sort_order,n.id`).bind(record.target_id).all<any>();
-      content={system,nodes:nodes.results};
-    }
+    }else return c.json({error:'分享目标无效'},404);
     if(record.burn_after_read&&!record.burned_at){
       const nonce=viewerAccess?.nonce||generateToken(16),accessHash=await sha256Text(nonce);
       const claim=await c.env.DB.prepare("UPDATE share_links SET burned_at=datetime('now'),burn_access_hash=?,access_count=access_count+1,last_accessed_at=datetime('now') WHERE id=? AND burned_at IS NULL AND revoked_at IS NULL").bind(accessHash,record.id).run();
@@ -232,7 +225,7 @@ export function registerShareRoutes(app: Hono<AppEnv>, dependencies: ShareRouteD
     if(!await shareUnlocked(c,record))return c.json({error:'请先输入分享密码'},401);
     const imageId=Number(c.req.param('imageId'));
     if(!Number.isInteger(imageId)||imageId<=0)return c.json({error:'无效的图片 ID'},400);
-    const clause=record.target_type==='image'?'id=? AND id=?':record.target_type==='folder'?'id=? AND folder_id=?':'';
+    const clause=record.target_type==='image'?'id=? AND id=?':'id=? AND folder_id=?';
     if(!clause)return c.json({error:'该分享不包含图片'},404);
     const image=await c.env.DB.prepare(`SELECT * FROM images WHERE ${clause}`).bind(imageId,record.target_id).first<any>();
     if(!image)return c.json({error:'图片不在此分享中'},404);

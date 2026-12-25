@@ -32,7 +32,6 @@ function insertTrade(values: {
 beforeEach(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM trade_strategy_snapshots'),
     env.DB.prepare('DELETE FROM trades'),
     env.DB.prepare('DELETE FROM sessions'),
     env.DB.prepare('DELETE FROM login_attempts'),
@@ -56,7 +55,6 @@ describe('dashboard statistics', () => {
     expect(overview.rr_count).toBe(3);
     expect(overview.avg_rr).toBeCloseTo(11, 5);
     expect(overview.total_lots).toBeCloseTo(2.3, 5);
-    expect(overview.system_linked).toBe(0);
     expect(overview.wins).toBe(1);
     expect(overview.losses).toBe(1);
     expect(overview.breakevens).toBe(1);

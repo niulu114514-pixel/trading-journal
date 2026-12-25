@@ -23,12 +23,10 @@ import {
 } from './mcp/protocol';
 import { registerSecurityMiddleware } from './middleware/security';
 import { registerAuthRoutes } from './routes/auth';
-import { registerRuleRoutes } from './routes/rules';
 import { registerSettingsRoutes } from './routes/settings';
 import { registerStatsRoutes } from './routes/stats';
 import { registerTradeRoutes } from './routes/trades';
 import { registerMcpTokenRoutes } from './routes/mcp-tokens';
-import { registerSystemRoutes } from './routes/systems';
 import { registerShareRoutes } from './routes/shares';
 import { ensureSensitiveConfigEncrypted, getAllConfig } from './services/config';
 import { createMaintenanceJob, updateMaintenanceJob } from './services/maintenance-jobs';
@@ -45,19 +43,12 @@ import {
   startImportUpload
 } from './services/backup-import';
 import {
-  parseMindmapBatchNodes,
-  type MindmapBatchNode
-} from './services/mindmap-nodes';
-import {
-  calculateMindmapQuality,
-  captureTradeStrategySnapshot,
-  resolveActiveMindmapCategory
-} from './services/mindmaps';
-import {
   BACKUP_DELETE_ORDER,
   BACKUP_PREFIX,
   BACKUP_TABLES,
+  isBackupTable,
   isChunkedBackup,
+  omitLegacyColumns,
   type BackupManifest,
   type BackupObject,
   type BackupObjectChunk,
@@ -68,18 +59,14 @@ import {
 import type { BackupWorkflowParams } from './workflows/types';
 
 export { hashSessionToken } from './routes/auth';
-export { normalizeMindmapNodeType } from './services/mindmap-nodes';
-export { orderMindmapNodesParentFirst } from './services/mindmaps';
 
 const app = new Hono<AppEnv>();
 registerSecurityMiddleware(app);
 registerAuthRoutes(app);
-registerRuleRoutes(app);
 registerSettingsRoutes(app);
 registerStatsRoutes(app);
-registerTradeRoutes(app, { captureTradeStrategySnapshot, updateMonthlyStats, rebuildMonth });
+registerTradeRoutes(app, { updateMonthlyStats, rebuildMonth });
 registerMcpTokenRoutes(app);
-registerSystemRoutes(app);
 registerShareRoutes(app, { serveTelegramImage });
 
 // ===================== 分享与 MCP 密钥辅助函数 =====================
@@ -1169,7 +1156,7 @@ async function deleteR2Prefix(bucket: R2Bucket, prefix: string): Promise<void> {
 }
 
 async function restoreBackupTables(db: D1Database, tables: Record<BackupTable,Record<string,unknown>[]>): Promise<void> {
-  const addedLater=new Set<BackupTable>(['trade_strategy_snapshots','trade_rule_checks','image_folders','daily_chart_images','share_links']);
+  const addedLater=new Set<BackupTable>(['image_folders','daily_chart_images','share_links']);
   for (const table of BACKUP_TABLES) if (!Array.isArray(tables[table])) {
     if(addedLater.has(table))tables[table]=[];
     else throw new Error(`备份缺少数据表：${table}`);
@@ -1183,10 +1170,11 @@ async function restoreBackupTables(db: D1Database, tables: Record<BackupTable,Re
     const rows = tables[table];
     for (let offset = 0; offset < rows.length; offset += 50) {
       const statements = rows.slice(offset, offset + 50).map(row => {
-        const columns = Object.keys(row).filter(column => /^[a-z_]+$/.test(column));
+        const cleaned = omitLegacyColumns(table, row);
+        const columns = Object.keys(cleaned).filter(column => /^[a-z_]+$/.test(column));
         if (!columns.length) throw new Error(`数据表 ${table} 包含无效记录`);
         return db.prepare(`INSERT INTO ${table}(${columns.join(',')}) VALUES(${columns.map(() => '?').join(',')})`)
-          .bind(...columns.map(column => row[column] ?? null));
+          .bind(...columns.map(column => cleaned[column] ?? null));
       });
       if (statements.length) await db.batch(statements);
     }
@@ -1201,14 +1189,17 @@ export async function restoreChunkedBackupWithSteps(env:Bindings,step:WorkflowSt
   let restoredRows=0;
   for(let index=0;index<manifest.table_chunks.length;index++){
     const chunk=manifest.table_chunks[index];
+    // 旧备份里的脑图 / 规则表已移除：整块跳过，只恢复当前版本仍存在的表。
+    if(!isBackupTable(chunk.table as string))continue;
     const result=await step.do(`恢复-数据块-${index}`,{retries:{limit:4,delay:'3 seconds',backoff:'exponential'},timeout:'5 minutes'},async()=>{
       const object=await env.BUCKET.get(chunk.key);if(!object)throw new Error(`备份数据块缺失：${chunk.key}`);
       const rows=await object.json<Record<string,unknown>[]>();
       for(let offset=0;offset<rows.length;offset+=50){
         const statements=rows.slice(offset,offset+50).map(row=>{
-          const columns=Object.keys(row).filter(column=>/^[a-z_]+$/.test(column));
+          const cleaned=omitLegacyColumns(chunk.table,row);
+          const columns=Object.keys(cleaned).filter(column=>/^[a-z_]+$/.test(column));
           if(!columns.length)throw new Error(`数据表 ${chunk.table} 包含无效记录`);
-          return env.DB.prepare(`INSERT OR REPLACE INTO ${chunk.table}(${columns.join(',')}) VALUES(${columns.map(()=>'?').join(',')})`).bind(...columns.map(column=>row[column]??null));
+          return env.DB.prepare(`INSERT OR REPLACE INTO ${chunk.table}(${columns.join(',')}) VALUES(${columns.map(()=>'?').join(',')})`).bind(...columns.map(column=>cleaned[column]??null));
         });
         if(statements.length)await env.DB.batch(statements);
       }
@@ -1457,46 +1448,6 @@ app.delete('/api/backups/import/:jobId', async (c) => {
 
 // ===================== MCP JSON-RPC 端点 =====================
 
-async function deleteMindmapNodesById(db: D1Database, ids: number[]): Promise<void> {
-  for (let offset = ids.length; offset > 0; offset -= 50) {
-    const chunk = ids.slice(Math.max(0,offset - 50),offset).reverse();
-    if (chunk.length) await db.batch(chunk.map(nodeId => db.prepare('DELETE FROM trading_system_nodes WHERE id=?').bind(nodeId)));
-  }
-}
-
-async function insertMindmapBatchNodes(db: D1Database, systemId: number, anchorId: number, nodes: MindmapBatchNode[]) {
-  const typeRows = await db.prepare("SELECT value FROM settings WHERE category='system_node_type' AND is_active=1").all<{value:string}>();
-  const availableTypes = new Set(typeRows.results.map(row => row.value));
-  for (const node of nodes) if (!availableTypes.has(node.nodeType)) throw new Error(`节点 ${node.ref} 使用了不存在或未启用的类型：${node.nodeType}`);
-  const idsByRef = new Map<string,number>();
-  const createdIds: number[] = [];
-  const maxDepth = Math.max(...nodes.map(node => node.depth));
-  try {
-    for (let depth = 1; depth <= maxDepth; depth++) {
-      const layer = nodes.filter(node => node.depth === depth);
-      const statements = layer.map(node => db.prepare(
-        `INSERT INTO trading_system_nodes(system_id,parent_id,rule_id,title,content,node_type,sort_order) VALUES(?,?,?,?,?,?,?)`
-      ).bind(systemId,node.parentRef ? idsByRef.get(node.parentRef)! : anchorId,node.ruleId,node.title,node.content,node.nodeType,node.sortOrder));
-      const results = await db.batch(statements);
-      results.forEach((result,index) => {
-        const nodeId = Number(result.meta.last_row_id);
-        idsByRef.set(layer[index].ref,nodeId);
-        createdIds.push(nodeId);
-      });
-    }
-    await db.prepare("UPDATE trading_systems SET updated_at=datetime('now') WHERE id=?").bind(systemId).run();
-    return {
-      created: createdIds.length,
-      node_ids: Object.fromEntries(idsByRef),
-      max_depth: maxDepth,
-      top_level_count: nodes.filter(node => node.depth === 1).length
-    };
-  } catch (error) {
-    await deleteMindmapNodesById(db,createdIds);
-    throw error;
-  }
-}
-
 // base64 → ArrayBuffer
 export function base64ToArrayBuffer(base64: string, maxBytes = MAX_IMAGE_SIZE): ArrayBuffer {
   const clean = base64.replace(/^data:[^;]+;base64,/, '').replace(/\s/g, '');
@@ -1688,7 +1639,6 @@ async function executeMcpMethod(c: Context<AppEnv>, method: string, params: any,
       if (p.symbol) { where.push('t.symbol = ?'); queryParams.push(String(p.symbol).trim()); }
       if (p.result) { where.push('t.result = ?'); queryParams.push(String(p.result)); }
       if (p.direction) { where.push('t.direction = ?'); queryParams.push(String(p.direction)); }
-      if (p.trading_system_id) { where.push('t.trading_system_id = ?'); queryParams.push(Number(p.trading_system_id)); }
       if (p.month) {
         if (!/^\\d{4}-(0[1-9]|1[0-2])$/.test(String(p.month))) {
           return c.json(jsonRpcError(-32602, 'Invalid params: month must be YYYY-MM', id), 400);
@@ -1708,12 +1658,10 @@ async function executeMcpMethod(c: Context<AppEnv>, method: string, params: any,
       const countResult = await db.prepare(`SELECT COUNT(*) as total FROM trades t ${whereSql}`).bind(...queryParams).first<{ total: number }>();
       const total = countResult?.total || 0;
       const trades = await db.prepare(
-        `SELECT t.*, COALESCE(ss.system_name, s.name) AS trading_system_name,
+        `SELECT t.*,
           ${effectiveRiskRewardSql('t')} AS effective_rr,
-          dc.image_url AS daily_chart_image,
-          CASE WHEN ss.id IS NULL THEN 0 ELSE 1 END AS strategy_snapshot_locked
-         FROM trades t LEFT JOIN trading_systems s ON s.id = t.trading_system_id
-         LEFT JOIN trade_strategy_snapshots ss ON ss.trade_id = t.id
+          dc.image_url AS daily_chart_image
+         FROM trades t
          LEFT JOIN daily_chart_images dc ON dc.trade_date=substr(t.entry_time,1,10)
          ${whereSql} ORDER BY t.entry_time DESC, t.id DESC LIMIT ? OFFSET ?`
       ).bind(...queryParams, limit, offset).all();
@@ -1730,12 +1678,10 @@ async function executeMcpMethod(c: Context<AppEnv>, method: string, params: any,
         return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
       }
       const trade = await db.prepare(
-        `SELECT t.*,COALESCE(ss.system_name,s.name) AS trading_system_name,
+        `SELECT t.*,
           ${effectiveRiskRewardSql('t')} AS effective_rr,
-          dc.image_url AS daily_chart_image,ss.version_id AS strategy_version_id,ss.created_at AS strategy_snapshot_at,
-          CASE WHEN ss.id IS NULL THEN 0 ELSE 1 END AS strategy_snapshot_locked
-         FROM trades t LEFT JOIN trading_systems s ON s.id = t.trading_system_id
-         LEFT JOIN trade_strategy_snapshots ss ON ss.trade_id=t.id
+          dc.image_url AS daily_chart_image
+         FROM trades t
          LEFT JOIN daily_chart_images dc ON dc.trade_date=substr(t.entry_time,1,10) WHERE t.id = ?`
       ).bind(Number(params.id)).first();
       if (!trade) {
@@ -1761,26 +1707,24 @@ async function executeMcpMethod(c: Context<AppEnv>, method: string, params: any,
       const trade = parsed.data;
       const derived = deriveTradeResult(trade.return_amount, trade.result);
       const result = await db.prepare(
-        `INSERT INTO trades (symbol, code, entry_time, lots, entry_price, exit_price, direction, timeframe, trading_system_id,
+        `INSERT INTO trades (symbol, code, entry_time, lots, entry_price, exit_price, direction, timeframe,
           trade_type, market_cycle, patterns, trade_logic, exit_type, return_amount,
           risk_reward_ratio, result, review)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
         trade.symbol, trade.code ?? null, trade.entry_time,
         trade.lots ?? 1, trade.entry_price ?? null, trade.exit_price ?? null,
-        trade.direction || '多', trade.timeframe || '5M', trade.trading_system_id ?? null,
+        trade.direction || '多', trade.timeframe || '5M',
         trade.trade_type ?? null, trade.market_cycle ?? null, trade.patterns ?? null,
         trade.trade_logic ?? null, trade.exit_type ?? null, trade.return_amount ?? null,
         trade.risk_reward_ratio ?? null, derived.result, trade.review ?? null
       ).run();
 
       const tradeId = Number(result.meta.last_row_id);
-      await captureTradeStrategySnapshot(db, tradeId, trade.trading_system_id ?? null);
       await updateMonthlyStats(db, trade.entry_time ?? null);
       return c.json(jsonRpcResult({
         id: tradeId, success: true, result: derived.result,
-        ...(derived.overridden ? { warning: `传入的 result 与 return_amount 符号矛盾，已按金额记为「${derived.result}」` } : {}),
-        strategy_snapshot_locked: Boolean(trade.trading_system_id)
+        ...(derived.overridden ? { warning: `传入的 result 与 return_amount 符号矛盾，已按金额记为「${derived.result}」` } : {})
       }, id));
     }
 
@@ -1798,11 +1742,11 @@ async function executeMcpMethod(c: Context<AppEnv>, method: string, params: any,
         return c.json(jsonRpcError(-32602, `Invalid params: ${formatZodIssues(parsed.error)}`, id), 400);
       }
       const trade = parsed.data;
-      const before = await db.prepare('SELECT entry_time,trading_system_id FROM trades WHERE id = ?')
-        .bind(tradeId).first<{ entry_time: string | null; trading_system_id: number | null }>();
+      const before = await db.prepare('SELECT entry_time FROM trades WHERE id = ?')
+        .bind(tradeId).first<{ entry_time: string | null }>();
       if (!before) return c.json(jsonRpcError(-32000, 'Trade not found', id), 404);
 
-      const updatable = ['symbol', 'code', 'entry_time', 'lots', 'entry_price', 'exit_price', 'direction', 'timeframe', 'trading_system_id',
+      const updatable = ['symbol', 'code', 'entry_time', 'lots', 'entry_price', 'exit_price', 'direction', 'timeframe',
         'trade_type', 'market_cycle', 'patterns', 'trade_logic', 'exit_type', 'return_amount', 'risk_reward_ratio',
         'result', 'review'] as const;
       const fields: string[] = [];
@@ -1829,11 +1773,6 @@ async function executeMcpMethod(c: Context<AppEnv>, method: string, params: any,
       values.push(tradeId);
       await db.prepare(`UPDATE trades SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
 
-      const existingSnapshot = await db.prepare('SELECT id FROM trade_strategy_snapshots WHERE trade_id = ?').bind(tradeId).first();
-      if (trade.trading_system_id !== undefined || !existingSnapshot) {
-        await captureTradeStrategySnapshot(db, tradeId, trade.trading_system_id !== undefined ? trade.trading_system_id : before.trading_system_id);
-      }
-
       const after = await db.prepare('SELECT entry_time FROM trades WHERE id = ?').bind(tradeId).first<{ entry_time: string | null }>();
       const months = new Set<string>();
       if (before.entry_time) months.add(before.entry_time.substring(0, 7));
@@ -1851,7 +1790,6 @@ async function executeMcpMethod(c: Context<AppEnv>, method: string, params: any,
         return c.json(jsonRpcError(-32000, 'Trade not found', id), 404);
       }
       await db.prepare('DELETE FROM trades WHERE id = ?').bind(Number(params.id)).run();
-      await db.prepare('DELETE FROM trade_strategy_snapshots WHERE trade_id = ?').bind(Number(params.id)).run();
       if (tradeDel.entry_time) {
         await updateMonthlyStats(db, tradeDel.entry_time);
       }
@@ -2016,158 +1954,6 @@ async function executeMcpMethod(c: Context<AppEnv>, method: string, params: any,
         ...(p.to ? { to: p.to } : {}),
         series: series.results.map(row => ({ period: row.period, ...finalizeTradeSummary(row) }))
       }, id));
-    }
-
-    // ---------- rules ----------
-    case 'list_rules': {
-      const p = params || {};
-      let where = 'WHERE 1=1';
-      const ruleParams: any[] = [];
-      if (p.category) { where += ' AND category = ?'; ruleParams.push(p.category); }
-      if (typeof p.active === 'boolean') { where += ' AND is_active = ?'; ruleParams.push(p.active ? 1 : 0); }
-      const sql = `SELECT * FROM trading_rules ${where} ORDER BY priority DESC, created_at DESC`;
-      const rules = await db.prepare(sql).bind(...ruleParams).all();
-      // 所有工具的结果顶层统一为对象：客户端按 Map 解析，数组会直接抛类型错误。
-      return c.json(jsonRpcResult({ rules: rules.results, total: rules.results.length }, id));
-    }
-
-    case 'add_rule': {
-      const p = params || {};
-      if (!String(p.title || '').trim() || !String(p.content || '').trim()) {
-        return c.json(jsonRpcError(-32602, 'Invalid params: title and content are required', id), 400);
-      }
-      const res = await db.prepare(
-        `INSERT INTO trading_rules (title, category, content, tags, is_active, priority)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      ).bind(
-        String(p.title).trim(), String(p.category || '入场规则').trim(), String(p.content).trim(),
-        p.tags ? String(p.tags) : null, p.is_active === false ? 0 : 1, Number.isFinite(Number(p.priority)) ? Number(p.priority) : 0
-      ).run();
-      return c.json(jsonRpcResult({ id: res.meta.last_row_id, success: true }, id));
-    }
-
-    case 'update_rule': {
-      const p = params || {};
-      if (!p.id) return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
-      const fields: string[] = [];
-      const values: any[] = [];
-      for (const field of ['title', 'category', 'content', 'tags', 'priority', 'is_active']) {
-        if (p[field] !== undefined) {
-          fields.push(`${field} = ?`);
-          values.push(field === 'is_active' ? (p[field] ? 1 : 0) : p[field]);
-        }
-      }
-      if (!fields.length) return c.json(jsonRpcError(-32602, 'No fields to update', id), 400);
-      fields.push("updated_at = datetime('now')");
-      values.push(String(p.id));
-      const res = await db.prepare(`UPDATE trading_rules SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
-      if (!res.meta.changes) return c.json(jsonRpcError(-32000, 'Rule not found', id), 404);
-      return c.json(jsonRpcResult({ success: true, id: p.id }, id));
-    }
-
-    case 'list_systems': {
-      const p = params || {};
-      const validStatus = ['draft', 'active', 'archived'].includes(String(p.status || ''));
-      const whereParts: string[] = ['s.is_template=0'];
-      const values: string[] = [];
-      if (validStatus) { whereParts.push('s.status = ?'); values.push(String(p.status)); }
-      if (p.category) { whereParts.push('s.category = ?'); values.push(String(p.category)); }
-      const where = whereParts.length ? `WHERE ${whereParts.join(' AND ')}` : '';
-      const systems = await db.prepare(
-        `SELECT s.*, COUNT(DISTINCT n.id) AS node_count, COUNT(DISTINCT t.id) AS trade_count
-         FROM trading_systems s
-         LEFT JOIN trading_system_nodes n ON n.system_id = s.id
-         LEFT JOIN trades t ON t.trading_system_id = s.id
-         ${where} GROUP BY s.id
-         ORDER BY CASE s.status WHEN 'active' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, s.updated_at DESC`
-      ).bind(...values).all();
-      return c.json(jsonRpcResult({ systems: systems.results, total: systems.results.length }, id));
-    }
-
-    case 'get_system': {
-      if (!params?.id) return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
-      const system = await db.prepare('SELECT * FROM trading_systems WHERE id = ?').bind(String(params.id)).first();
-      if (!system) return c.json(jsonRpcError(-32000, 'Trading system not found', id), 404);
-      const nodes = await db.prepare(
-        `SELECT n.*, r.title AS rule_title, r.category AS rule_category, r.is_active AS rule_is_active
-         FROM trading_system_nodes n LEFT JOIN trading_rules r ON r.id = n.rule_id
-         WHERE n.system_id = ? ORDER BY n.sort_order ASC, n.id ASC`
-      ).bind(String(params.id)).all();
-      return c.json(jsonRpcResult({ system, nodes: nodes.results, quality:calculateMindmapQuality(nodes.results as Record<string,any>[]) }, id));
-    }
-
-    case 'create_detailed_mindmap': {
-      const p = params || {};
-      const name = String(p.name || '').trim();
-      if (!name || name.length > 100) return c.json(jsonRpcError(-32602, 'Invalid params: name is required and must be <= 100 characters', id), 400);
-      let nodes: MindmapBatchNode[];
-      try { nodes = parseMindmapBatchNodes(p.nodes); }
-      catch (error) { return c.json(jsonRpcError(-32602, `Detailed mind map validation failed: ${error instanceof Error ? error.message : String(error)}`, id),400); }
-      const status = ['draft','active','archived'].includes(String(p.status)) ? String(p.status) : 'draft';
-      const color = /^#[0-9a-f]{6}$/i.test(String(p.color || '')) ? String(p.color) : '#3ec9c5';
-      const category = await resolveActiveMindmapCategory(db, p.category);
-      if (!category) return c.json(jsonRpcError(-32602, 'Invalid params: mind map category does not exist or is disabled', id),400);
-      let resourceUrl: string | null;
-      try { resourceUrl = normalizeExternalUrl(p.resource_url); }
-      catch (error) { return c.json(jsonRpcError(-32602,error instanceof Error ? error.message : 'Invalid resource URL',id),400); }
-      const created = await db.prepare(
-        `INSERT INTO trading_systems(name,category,description,resource_url,markets,timeframes,status,color) VALUES(?,?,?,?,?,?,?,?)`
-      ).bind(name,category,p.description ? String(p.description) : null,resourceUrl,p.markets ? String(p.markets) : null,p.timeframes ? String(p.timeframes) : null,status,color).run();
-      const systemId = Number(created.meta.last_row_id);
-      const root = await db.prepare(`INSERT INTO trading_system_nodes(system_id,title,content,node_type,sort_order) VALUES(?,?,?,'root',0)`)
-        .bind(systemId,name,p.description ? String(p.description) : '详细脑图根节点').run();
-      const rootId = Number(root.meta.last_row_id);
-      try {
-        const report = await insertMindmapBatchNodes(db,systemId,rootId,nodes);
-        return c.json(jsonRpcResult({
-          success:true,id:systemId,system_id:systemId,root_id:rootId,
-          node_count:report.created + 1,created_nodes:report.created,
-          max_depth:report.max_depth + 1,top_level_count:report.top_level_count,
-          node_ids:report.node_ids,
-          quality:'detailed',message:'详细脑图已一次性创建；请调用 get_system 检查具体内容'
-        },id));
-      } catch (error) {
-        await db.batch([
-          db.prepare('DELETE FROM trading_system_nodes WHERE system_id=?').bind(systemId),
-          db.prepare('DELETE FROM trading_systems WHERE id=?').bind(systemId)
-        ]);
-        return c.json(jsonRpcError(-32602,`Detailed mind map creation failed: ${error instanceof Error ? error.message : String(error)}`,id),400);
-      }
-    }
-
-    case 'update_system': {
-      const p = params || {};
-      if (!p.id) return c.json(jsonRpcError(-32602, 'Invalid params: id is required', id), 400);
-      if (p.status !== undefined && !['draft', 'active', 'archived'].includes(String(p.status))) {
-        return c.json(jsonRpcError(-32602, 'Invalid status', id), 400);
-      }
-      if (p.color !== undefined && !/^#[0-9a-f]{6}$/i.test(String(p.color))) {
-        return c.json(jsonRpcError(-32602, 'Invalid color', id), 400);
-      }
-      if (p.category !== undefined) {
-        const category = await resolveActiveMindmapCategory(db, p.category);
-        if (!category) return c.json(jsonRpcError(-32602, 'Invalid or disabled mind map category', id), 400);
-        p.category = category;
-      }
-      if (p.resource_url !== undefined) {
-        try { p.resource_url = normalizeExternalUrl(p.resource_url); }
-        catch (error) { return c.json(jsonRpcError(-32602, error instanceof Error ? error.message : 'Invalid resource URL', id), 400); }
-      }
-      const fields: string[] = [];
-      const values: any[] = [];
-      for (const field of ['name', 'category', 'description', 'resource_url', 'markets', 'timeframes', 'status', 'color']) {
-        if (p[field] !== undefined) { fields.push(`${field} = ?`); values.push(p[field]); }
-      }
-      if (!fields.length) return c.json(jsonRpcError(-32602, 'No fields to update', id), 400);
-      fields.push("updated_at = datetime('now')");
-      values.push(String(p.id));
-      const result = await db.prepare(`UPDATE trading_systems SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
-      if (!result.meta.changes) return c.json(jsonRpcError(-32000, 'Trading system not found', id), 404);
-      if (p.name !== undefined) {
-        await db.prepare("UPDATE trading_system_nodes SET title = ?, updated_at = datetime('now') WHERE system_id = ? AND parent_id IS NULL")
-          .bind(String(p.name), String(p.id)).run();
-      }
-      return c.json(jsonRpcResult({ success: true, id: p.id }, id));
     }
 
     default:

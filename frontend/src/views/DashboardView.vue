@@ -9,7 +9,7 @@ import {
   type EquityGranularity, type EquityRange, type EquityTrade
 } from '../lib/equity'
 
-interface Overview { total: number; total_return: number; wins: number; losses: number; breakevens: number; avg_rr: number; expectancy:number; gross_profit:number; gross_loss:number; best_trade:number; worst_trade:number; snapshot_trades:number; total_lots:number; avg_win:number; avg_loss:number; rr_count:number; system_linked:number }
+interface Overview { total: number; total_return: number; wins: number; losses: number; breakevens: number; avg_rr: number; expectancy:number; gross_profit:number; gross_loss:number; best_trade:number; worst_trade:number; total_lots:number; avg_win:number; avg_loss:number; rr_count:number }
 interface SeriesItem { period: string; trades: number; wins: number; losses: number; total_return: number }
 interface SymbolStat { symbol: string; trades: number; total_return: number; avg_rr: number }
 interface DaySummary { total:number; wins:number; losses:number; breakevens:number; total_return:number; total_lots:number; expectancy:number; avg_win:number; avg_loss:number; best_trade:number; worst_trade:number; avg_rr:number }
@@ -21,7 +21,7 @@ const today = new Date()
 const loading = ref(true)
 const calendarLoading = ref(false)
 const calendarMonth = ref(toMonthKey(today))
-const overview = ref<Overview>({ total: 0, total_return: 0, wins: 0, losses: 0, breakevens: 0, avg_rr: 0,expectancy:0,gross_profit:0,gross_loss:0,best_trade:0,worst_trade:0,snapshot_trades:0,total_lots:0,avg_win:0,avg_loss:0,rr_count:0,system_linked:0 })
+const overview = ref<Overview>({ total: 0, total_return: 0, wins: 0, losses: 0, breakevens: 0, avg_rr: 0,expectancy:0,gross_profit:0,gross_loss:0,best_trade:0,worst_trade:0,total_lots:0,avg_win:0,avg_loss:0,rr_count:0 })
 const series = ref<SeriesItem[]>([])
 const symbols = ref<SymbolStat[]>([])
 const weekdays = ['一', '二', '三', '四', '五', '六', '日']
@@ -219,7 +219,6 @@ onMounted(load)
         <div class="panel metric-card"><div class="metric-label">平均风险/回报比</div><div class="metric-value">{{ ratio(overview.avg_rr) }}</div><div class="metric-note">{{ overview.rr_count ? `盈利单平均幅度 ÷ 亏损单平均幅度 · ${overview.rr_count} 笔` : '需同时填写开仓价和平仓价' }}</div></div>
         <div class="panel metric-card"><div class="metric-label">单笔期望</div><div class="metric-value" :class="signClass(overview.expectancy)">{{ money(overview.expectancy) }}</div><div class="metric-note">平均每笔交易结果</div></div>
         <div class="panel metric-card"><div class="metric-label">利润因子</div><div class="metric-value">{{profitFactor===Infinity?'∞':profitFactor.toFixed(2)}}</div><div class="metric-note">总盈利 ÷ 总亏损</div></div>
-        <div class="panel metric-card"><div class="metric-label">系统版本锁定</div><div class="metric-value">{{overview.snapshot_trades||0}}</div><div class="metric-note">{{ overview.system_linked ? `已关联系统 ${overview.system_linked} / ${overview.total} 笔` : '暂无交易关联交易系统' }}</div></div>
       </div>
       <div class="dashboard-insights panel"><div><span>最佳单笔</span><strong class="positive">{{money(overview.best_trade)}}</strong></div><div><span>最差单笔</span><strong class="negative">{{money(overview.worst_trade)}}</strong></div><div><span>{{calendarTitle}}盈亏</span><strong :class="signClass(monthReturn)">{{money(monthReturn)}}</strong><small>{{monthTrades}} 笔交易</small></div><div><span>表现最佳品种</span><strong>{{bestSymbol?.symbol||'—'}}</strong><small v-if="bestSymbol">{{money(bestSymbol.total_return)}}</small></div></div>
       <div class="panel equity-panel">

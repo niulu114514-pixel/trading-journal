@@ -50,7 +50,7 @@ try {
   const discover = await rpc('server/discover', {
     _meta: {
       'io.modelcontextprotocol/protocolVersion': '2026-07-28',
-      'io.modelcontextprotocol/clientInfo': { name: 'trading-journal-e2e', version: '2.4.0' },
+      'io.modelcontextprotocol/clientInfo': { name: 'trading-journal-e2e', version: '2.5.0' },
       'io.modelcontextprotocol/clientCapabilities': {}
     }
   })
@@ -62,13 +62,13 @@ try {
   const listed = await rpc('tools/list')
   const tools = listed.body.result?.tools || []
   const names = tools.map(item => item.name)
-  expect(tools.length === 17, `Expected 17 compact tools, received ${tools.length}`)
+  expect(tools.length === 10, `Expected 10 compact tools, received ${tools.length}`)
   expect(names.includes('upload_chart_image'), 'Daily chart upload tool is missing')
   expect(tools.find(item => item.name === 'upload_chart_image')?.inputSchema?.required?.includes('trade_date'), 'Daily chart date is not required')
   expect(tools.every(item => item.title && item.annotations), 'Every tool must carry a title and annotations')
   expect(tools.find(item => item.name === 'delete_trade')?.annotations?.destructiveHint === true, 'delete_trade must be annotated as destructive')
   expect(tools.find(item => item.name === 'get_stats')?.annotations?.readOnlyHint === true, 'get_stats must be annotated as read-only')
-  for (const removed of ['get_market_candles', 'refine_mindmap', 'add_setting', 'reconcile_images']) {
+  for (const removed of ['get_market_candles', 'refine_mindmap', 'add_setting', 'reconcile_images', 'list_rules', 'list_systems']) {
     expect(!names.includes(removed), `Removed tool is still exposed: ${removed}`)
     const response = await rpc('tools/call', { name: removed, arguments: {} })
     expect(response.response.status === 400 && response.body.error?.code === -32602, `Removed tool is still callable: ${removed}`)
@@ -101,10 +101,6 @@ try {
   const conflicting = await tool('add_trade', { symbol: 'MCP-E2E', entry_time: '2026-10-14 11:00', return_amount: 5, result: '败' })
   tradeIds.push(conflicting.id)
   expect(conflicting.result === '胜' && typeof conflicting.warning === 'string', 'Conflicting result must be overridden by the amount with a warning')
-  const rules = await tool('list_rules')
-  expect(Array.isArray(rules.rules) && rules.total === rules.rules.length, 'list_rules must return an object { rules, total }')
-  const systems = await tool('list_systems')
-  expect(Array.isArray(systems.systems) && systems.total === systems.systems.length, 'list_systems must return an object { systems, total }')
   await tool('list_images', { limit: 1 })
 
   const invalidDate = await rpc('tools/call', { name: 'upload_chart_image', arguments: { image_base64: 'bm90LWEtcG5n', trade_date: '2026-02-31' } })

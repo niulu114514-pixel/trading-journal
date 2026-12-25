@@ -92,9 +92,6 @@ const categories: Record<string, string> = {
   trade_type: "交易类型",
   market_cycle: "市场周期",
   exit_type: "出场方式",
-  rule_category: "规则分类",
-  mindmap_category: "脑图分类",
-  system_node_type: "脑图节点类型",
 };
 const sections = [
   { key: "business-heading", label: "业务设置", heading: true },
@@ -194,13 +191,6 @@ function open(item?: Setting) {
 async function save() {
   if (!form.label.trim() || !form.value.trim())
     return message.error("请填写名称和保存值");
-  if (
-    active.value === "system_node_type" &&
-    !/^[\p{L}\p{N}_-]{1,40}$/u.test(form.value.trim())
-  )
-    return message.error(
-      "节点类型保存值只能包含文字、数字、下划线或连字符，最多 40 个字符",
-    );
   const payload = { category: active.value, ...form };
   if (editId.value) await api.put(`/settings/${editId.value}`, payload);
   else await api.post("/settings", payload);
@@ -950,7 +940,7 @@ onBeforeUnmount(() => {
               </article>
               <div v-if="!backups.length" class="empty-box">
                 <strong>还没有完整备份</strong
-                ><span>建议在批量修改规则、脑图或交易前创建一份</span>
+                ><span>建议在批量修改交易前创建一份</span>
               </div>
             </div>
           </div>

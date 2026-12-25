@@ -3,7 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useDialog, useMessage } from 'naive-ui'
 import { api } from '../services/api'
 
-type TargetType = 'image' | 'folder' | 'mindmap'
+type TargetType = 'image' | 'folder'
 type ShareStatus = 'active' | 'expired' | 'revoked' | 'burned'
 interface ShareLink { id:number;url:string;title:string;expires_at?:string|null;has_password:number|boolean;burn_after_read:number|boolean;burned_at?:string|null;access_count:number;created_at:string;status:ShareStatus }
 

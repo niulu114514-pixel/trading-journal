@@ -25,10 +25,7 @@ beforeEach(async () => {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM daily_chart_images'),
     env.DB.prepare('DELETE FROM images'),
-    env.DB.prepare('DELETE FROM trade_rule_checks'),
-    env.DB.prepare('DELETE FROM trade_strategy_snapshots'),
     env.DB.prepare('DELETE FROM trades'),
-    env.DB.prepare('DELETE FROM trading_rules'),
     env.DB.prepare('DELETE FROM sessions'),
     env.DB.prepare('DELETE FROM login_attempts'),
     env.DB.prepare('DELETE FROM mcp_tokens'),
@@ -38,31 +35,22 @@ beforeEach(async () => {
 
 describe('modular route registration', () => {
   it('keeps authentication in front of routes registered from separate modules', async () => {
-    const rules = await SELF.fetch('https://example.com/api/rules');
+    const trades = await SELF.fetch('https://example.com/api/trades');
     const stats = await SELF.fetch('https://example.com/api/stats/overview');
     const settings = await SELF.fetch('https://example.com/api/settings');
-    const aiModels = await SELF.fetch('https://example.com/api/ai/models');
-    expect([rules.status, stats.status, settings.status, aiModels.status]).toEqual([401, 401, 401, 401]);
+    const tokens = await SELF.fetch('https://example.com/api/mcp/tokens');
+    expect([trades.status, stats.status, settings.status, tokens.status]).toEqual([401, 401, 401, 401]);
   });
 
-  it('validates rule writes and reports missing updates', async () => {
+  it('does not expose removed rules and mind map endpoints', async () => {
     const cookie = await setupOwner();
-    const invalid = await SELF.fetch('https://example.com/api/rules', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify({ title: '' })
-    });
-    expect(invalid.status).toBe(400);
-
-    const created = await SELF.fetch('https://example.com/api/rules', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: cookie },
-      body: JSON.stringify({ title: '只在收盘确认后入场', content: '等待当前周期收盘后再确认结构是否仍然成立。' })
-    });
-    expect(created.status).toBe(201);
-
-    const missing = await SELF.fetch('https://example.com/api/rules/999999', {
-      method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify({ priority: 1 })
-    });
-    expect(missing.status).toBe(404);
+    const responses = await Promise.all([
+      SELF.fetch('https://example.com/api/rules', { headers: { Cookie: cookie } }),
+      SELF.fetch('https://example.com/api/rules', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify({ title: '规则', content: '内容' }) }),
+      SELF.fetch('https://example.com/api/systems', { headers: { Cookie: cookie } }),
+      SELF.fetch('https://example.com/api/trades/1/strategy-snapshot', { headers: { Cookie: cookie } })
+    ]);
+    expect(responses.map(response => response.status)).toEqual([404, 404, 404, 404]);
   });
 
   it('bounds trade pagination and rejects unsupported statistic periods', async () => {
@@ -174,7 +162,7 @@ describe('modular route registration', () => {
     const forbidden = await SELF.fetch('https://example.com/api/mcp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token.token}` },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'add_rule', params: { title: '测试', content: '测试内容' } })
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'add_trade', params: { symbol: 'XAUUSD', entry_time: '2026-10-14' } })
     });
     expect(forbidden.status).toBe(403);
     expect(await forbidden.json<{ error: { code: number } }>()).toMatchObject({ error: { code: -32002 } });
@@ -182,8 +170,8 @@ describe('modular route registration', () => {
 
   it('exposes only the compact core MCP tool set', () => {
     const names = MCP_TOOLS.map(tool => tool.name);
-    expect(names).toHaveLength(17);
-    expect(names).toEqual(expect.arrayContaining(['list_trades', 'get_stats', 'list_rules', 'list_systems', 'upload_chart_image']));
-    expect(names).not.toEqual(expect.arrayContaining(['get_market_candles', 'refine_mindmap', 'reconcile_images', 'add_setting']));
+    expect(names).toHaveLength(10);
+    expect(names).toEqual(expect.arrayContaining(['list_trades', 'get_stats', 'upload_chart_image', 'list_images']));
+    expect(names).not.toEqual(expect.arrayContaining(['list_rules', 'list_systems', 'get_market_candles', 'refine_mindmap', 'reconcile_images', 'add_setting']));
   });
 });

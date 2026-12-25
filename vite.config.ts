@@ -21,7 +21,6 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('@vue-flow')) return 'vue-flow'
           if (id.includes('node_modules/vue') || id.includes('node_modules/pinia')) return 'vue-core'
         }
       }

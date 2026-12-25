@@ -30,19 +30,7 @@ CREATE TABLE trades (
   review TEXT,                                  -- 反馈/复盘
 
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-, trading_system_id INTEGER REFERENCES trading_systems(id) ON DELETE SET NULL);
-CREATE TABLE trading_rules (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  title TEXT NOT NULL,                          -- 规则标题
-  category TEXT NOT NULL DEFAULT '入场规则',     -- 分类: 入场规则/出场规则/资金管理/心态纪律/复盘总结
-  content TEXT NOT NULL,                        -- 规则内容（富文本/markdown）
-  tags TEXT,                                    -- 标签（逗号分隔）
-  is_active INTEGER NOT NULL DEFAULT 1,         -- 是否启用
-  priority INTEGER NOT NULL DEFAULT 0,          -- 优先级/重要程度
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE monthly_stats (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   month TEXT NOT NULL UNIQUE,                   -- 月份：YYYY-MM
@@ -58,7 +46,7 @@ CREATE TABLE monthly_stats (
 );
 CREATE TABLE settings (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  category TEXT NOT NULL,            -- 分类: symbol / trade_type / market_cycle / pattern / exit_type / timeframe / rule_category
+  category TEXT NOT NULL,            -- 分类: symbol / trade_type / market_cycle / pattern / exit_type / timeframe / image_category
   label TEXT NOT NULL,               -- 显示名称
   value TEXT NOT NULL,               -- 选项值
   color TEXT,                        -- 颜色（可选）
@@ -142,7 +130,7 @@ CREATE INDEX idx_daily_chart_images_date ON daily_chart_images(trade_date);
 CREATE TABLE share_links (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   token TEXT NOT NULL UNIQUE,
-  target_type TEXT NOT NULL CHECK (target_type IN ('image', 'folder', 'mindmap')),
+  target_type TEXT NOT NULL CHECK (target_type IN ('image', 'folder')),
   target_id INTEGER NOT NULL,
   title TEXT NOT NULL,
   password_hash TEXT,
@@ -155,44 +143,6 @@ CREATE TABLE share_links (
   last_accessed_at TEXT,
   revoked_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE TABLE trading_systems (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL,
-  description TEXT,
-  markets TEXT,
-  timeframes TEXT,
-  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'active', 'archived')),
-  color TEXT NOT NULL DEFAULT '#3ec9c5',
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-, category TEXT NOT NULL DEFAULT '交易系统', resource_url TEXT,
-  is_template INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS "trading_system_nodes" (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  system_id INTEGER NOT NULL,
-  parent_id INTEGER,
-  rule_id INTEGER,
-  title TEXT NOT NULL,
-  content TEXT,
-  node_type TEXT NOT NULL DEFAULT 'condition',
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  is_collapsed INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-  FOREIGN KEY (system_id) REFERENCES trading_systems(id) ON DELETE CASCADE,
-  FOREIGN KEY (parent_id) REFERENCES "trading_system_nodes"(id) ON DELETE CASCADE,
-  FOREIGN KEY (rule_id) REFERENCES trading_rules(id) ON DELETE SET NULL
-);
-CREATE TABLE mindmap_versions (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  system_id INTEGER NOT NULL,
-  action TEXT NOT NULL DEFAULT 'manual',
-  label TEXT,
-  snapshot_json TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  FOREIGN KEY (system_id) REFERENCES trading_systems(id) ON DELETE CASCADE
 );
 CREATE TABLE backups (
   id TEXT PRIMARY KEY,
@@ -224,43 +174,13 @@ CREATE TABLE maintenance_jobs (
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   completed_at TEXT
 );
-CREATE TABLE trade_strategy_snapshots (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  trade_id INTEGER NOT NULL UNIQUE,
-  system_id INTEGER,
-  system_name TEXT NOT NULL,
-  version_id INTEGER,
-  snapshot_json TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  FOREIGN KEY (trade_id) REFERENCES trades(id) ON DELETE CASCADE,
-  FOREIGN KEY (version_id) REFERENCES mindmap_versions(id) ON DELETE SET NULL
-);
-CREATE TABLE trade_rule_checks (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  trade_id INTEGER NOT NULL,
-  rule_id INTEGER,
-  rule_title_snapshot TEXT NOT NULL,
-  rule_category_snapshot TEXT NOT NULL,
-  rule_content_snapshot TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'not_applicable' CHECK (status IN ('followed','violated','not_applicable')),
-  note TEXT,
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-  FOREIGN KEY (trade_id) REFERENCES trades(id) ON DELETE CASCADE,
-  FOREIGN KEY (rule_id) REFERENCES trading_rules(id) ON DELETE SET NULL
-);
 CREATE INDEX idx_trades_entry_time ON trades(entry_time);
 CREATE INDEX idx_trades_symbol ON trades(symbol);
-CREATE INDEX idx_trading_rules_category ON trading_rules(category);
-CREATE INDEX idx_trading_rules_is_active ON trading_rules(is_active);
 CREATE INDEX idx_sessions_user ON sessions(user_id);
 CREATE INDEX idx_login_attempts_ip ON login_attempts(ip, attempted_at);
 CREATE INDEX idx_share_unlock_attempts_lookup ON share_unlock_attempts(share_id, ip_hash, attempted_at);
 CREATE INDEX idx_images_key ON images(key);
 CREATE UNIQUE INDEX idx_images_public_id ON images(public_id);
-CREATE INDEX idx_trading_systems_status ON trading_systems(status);
-CREATE INDEX idx_trades_trading_system ON trades(trading_system_id);
 CREATE INDEX idx_images_category ON images(category);
 CREATE INDEX idx_images_created_at ON images(created_at);
 CREATE INDEX idx_images_folder ON images(folder_id, created_at DESC);
@@ -268,18 +188,9 @@ CREATE INDEX idx_image_folders_sort ON image_folders(sort_order, id);
 CREATE INDEX idx_share_links_target ON share_links(target_type, target_id, created_at DESC);
 CREATE UNIQUE INDEX idx_share_links_token ON share_links(token);
 CREATE INDEX idx_share_links_expiry ON share_links(expires_at) WHERE revoked_at IS NULL;
-CREATE INDEX idx_system_nodes_system ON trading_system_nodes(system_id, sort_order, id);
-CREATE INDEX idx_system_nodes_parent ON trading_system_nodes(parent_id, sort_order, id);
-CREATE INDEX idx_system_nodes_rule ON trading_system_nodes(rule_id);
-CREATE INDEX idx_trading_systems_category ON trading_systems(category);
-CREATE INDEX idx_trading_systems_template ON trading_systems(is_template, updated_at DESC);
-CREATE INDEX idx_mindmap_versions_system ON mindmap_versions(system_id, id DESC);
 CREATE INDEX idx_backups_created ON backups(created_at DESC);
 CREATE INDEX idx_maintenance_jobs_created ON maintenance_jobs(created_at DESC);
 CREATE INDEX idx_trades_result_entry_time ON trades(result, entry_time DESC);
-CREATE INDEX idx_trade_strategy_snapshots_trade ON trade_strategy_snapshots(trade_id);
-CREATE INDEX idx_trade_rule_checks_trade ON trade_rule_checks(trade_id, sort_order, id);
-CREATE INDEX idx_trade_rule_checks_status ON trade_rule_checks(status, trade_id);
 
 -- 新数据库默认配置
 INSERT OR IGNORE INTO settings (category, label, value, sort_order) VALUES
@@ -317,20 +228,6 @@ INSERT OR IGNORE INTO settings (category, label, value, sort_order) VALUES
   ('timeframe', '30M', '30M', 2),
   ('timeframe', '1h', '1h', 3),
   ('timeframe', '1D', '1D', 4);
-
-INSERT OR IGNORE INTO settings (category, label, value, color, sort_order) VALUES
-  ('system_node_type', '市场环境', 'setup', '#5b8def', 1),
-  ('system_node_type', '判断条件', 'condition', '#9b8afb', 2),
-  ('system_node_type', '入场', 'entry', '#22c55e', 3),
-  ('system_node_type', '风控', 'risk', '#f0b429', 4),
-  ('system_node_type', '出场', 'exit', '#ef5b66', 5),
-  ('system_node_type', '复盘', 'review', '#4fb6d8', 6),
-  ('system_node_type', '备注', 'note', '#8b95a8', 7);
-
-INSERT OR IGNORE INTO settings (category, label, value, color, sort_order, is_active) VALUES
-  ('mindmap_category', '交易系统', '交易系统', '#3ec9c5', 1, 1),
-  ('mindmap_category', '复盘脑图', '复盘脑图', '#5b8def', 2, 1),
-  ('mindmap_category', '学习笔记', '学习笔记', '#9b8afb', 3, 1);
 
 INSERT OR IGNORE INTO app_config (config_key, config_value, description) VALUES
   ('app_name', '交易日志系统', '应用名称'),

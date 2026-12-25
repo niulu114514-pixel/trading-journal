@@ -11,8 +11,8 @@ function fmtTime(value?:string|null){if(!value)return '';const d=new Date(/^\d{4
 interface ToolProperty{key:string;type?:string;enum?:string[];description?:string}
 interface Tool{name:string;title:string;desc:string;group:string;write:boolean;destructive:boolean;required:string[];properties:ToolProperty[]}
 interface Catalog{server:{name:string;version:string};protocolVersion:string;instructions:string;tools:Tool[]}
-const GROUP_META:Record<string,{label:string;icon:string}>={trades:{label:'交易',icon:'↗'},stats:{label:'统计',icon:'▥'},rules:{label:'规则',icon:'✓'},mindmaps:{label:'脑图',icon:'⌘'},images:{label:'每日K线与图片',icon:'▧'}}
-const GROUP_ORDER=['trades','stats','rules','mindmaps','images']
+const GROUP_META:Record<string,{label:string;icon:string}>={trades:{label:'交易',icon:'↗'},stats:{label:'统计',icon:'▥'},images:{label:'每日K线与图片',icon:'▧'}}
+const GROUP_ORDER=['trades','stats','images']
 
 const message=useMessage(),dialog=useDialog(),tokens=ref<Token[]>([]),catalog=ref<Catalog|null>(null),loading=ref(false),showCreate=ref(false),showToken=ref(false),newToken=ref(''),query=ref(''),activeGroup=ref('全部'),expanded=ref<Set<string>>(new Set()),form=reactive({name:'',permissions:'read'})
 const endpoint=computed(()=>`${location.origin}/api/mcp`)
@@ -29,7 +29,7 @@ function remove(token:Token){dialog.warning({title:'删除 MCP 密钥',content:`
 async function copy(value:string){await navigator.clipboard.writeText(value);message.success('已复制')}
 onMounted(load)
 </script>
-<template><section class="page"><header class="page-head"><div><h1>MCP 服务</h1><p>用精简的核心工具管理交易、统计、规则、脑图与每日 K 线</p></div><n-button type="primary" @click="showCreate=true">创建访问密钥</n-button></header>
+<template><section class="page"><header class="page-head"><div><h1>MCP 服务</h1><p>用精简的核心工具管理交易、统计与每日 K 线</p></div><n-button type="primary" @click="showCreate=true">创建访问密钥</n-button></header>
  <div class="mcp-hero panel"><div><span class="service-dot"></span><div><strong>Trading Journal MCP</strong><small>JSON-RPC 2.0 · Streamable HTTP · Bearer Auth<template v-if="catalog"> · v{{catalog.server.version}} · {{catalog.protocolVersion}}</template></small></div></div><code>{{endpoint}}</code><n-button size="small" @click="copy(endpoint)">复制端点</n-button></div>
  <div class="mcp-metrics"><div class="panel"><span>可用工具</span><strong>{{totalTools}}</strong></div><div class="panel"><span>只读工具</span><strong>{{totalTools-writeCount}}</strong></div><div class="panel"><span>写入工具</span><strong>{{writeCount}}</strong></div><div class="panel"><span>有效密钥</span><strong>{{tokens.length}}</strong></div></div>
  <div class="mcp-grid"><div class="panel"><div class="panel-head"><h3>访问密钥</h3><n-tag size="small">按权限隔离</n-tag></div><n-spin :show="loading"><div class="token-list"><div v-for="token in tokens" :key="token.id" class="token-row"><div><strong>{{token.name}}</strong><code>{{token.token_mask}}</code><small>创建于 {{fmtTime(token.created_at)}} · {{token.last_used_at?`最近使用 ${fmtTime(token.last_used_at)}`:'从未使用'}}</small></div><n-tag size="small" :type="token.permissions==='read'?'default':'success'">{{permissionLabel(token.permissions)}}</n-tag><n-button size="tiny" type="error" ghost @click="remove(token)">删除</n-button></div><div v-if="!tokens.length" class="empty-box compact"><strong>暂无密钥</strong></div></div></n-spin></div>

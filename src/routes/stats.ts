@@ -89,9 +89,7 @@ export function registerStatsRoutes(app: Hono<AppEnv>): void {
        COALESCE(SUM(lots), 0) as total_lots,
        COALESCE(AVG(CASE WHEN return_amount > 0 THEN return_amount END), 0) as avg_win,
        COALESCE(AVG(CASE WHEN return_amount < 0 THEN return_amount END), 0) as avg_loss,
-       SUM(CASE WHEN ${effectiveRiskRewardSql()} IS NOT NULL THEN 1 ELSE 0 END) as rr_count,
-       SUM(CASE WHEN trading_system_id IS NOT NULL THEN 1 ELSE 0 END) as system_linked,
-       (SELECT COUNT(*) FROM trade_strategy_snapshots) as snapshot_trades
+       SUM(CASE WHEN ${effectiveRiskRewardSql()} IS NOT NULL THEN 1 ELSE 0 END) as rr_count
        FROM trades`
     ).first();
     return context.json(total);

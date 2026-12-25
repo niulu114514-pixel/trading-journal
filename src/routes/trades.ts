@@ -25,7 +25,6 @@ export const tradeFieldsSchema = z.object({
   exit_price: z.number().min(0).max(1e12).nullable().optional(),
   direction: z.enum(['多', '空']).optional(),
   timeframe: timeframeSchema.optional(),
-  trading_system_id: z.number().int().positive().nullable().optional(),
   trade_type: z.string().min(1).max(20).nullable().optional(),
   market_cycle: z.string().min(1).max(30).nullable().optional(),
   patterns: z.string().min(1).max(255).nullable().optional(),
@@ -42,7 +41,6 @@ const dailyChartSchema = z.object({
 });
 
 type TradeRouteDependencies = {
-  captureTradeStrategySnapshot(db: D1Database, tradeId: number, systemId: number | null | undefined): Promise<void>;
   updateMonthlyStats(db: D1Database, entryTime: string | null): Promise<void>;
   rebuildMonth(db: D1Database, month: string): Promise<void>;
 };
@@ -117,8 +115,7 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
       symbol: context.req.query('symbol'),
       result: context.req.query('result'),
       direction: context.req.query('direction'),
-      timeframe: context.req.query('timeframe'),
-      systemId: context.req.query('trading_system_id')
+      timeframe: context.req.query('timeframe')
     };
     if (filters.symbol) { where.push('t.symbol = ?'); parameters.push(filters.symbol.trim()); }
     if (filters.result) { where.push('t.result = ?'); parameters.push(filters.result); }
@@ -127,7 +124,6 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
       where.push("instr(',' || replace(t.timeframe, ' ', '') || ',', ',' || ? || ',') > 0");
       parameters.push(filters.timeframe.trim());
     }
-    if (filters.systemId) { where.push('t.trading_system_id = ?'); parameters.push(filters.systemId); }
     const month = context.req.query('month');
     if (month) {
       if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
@@ -142,12 +138,10 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
     const count = await context.env.DB.prepare(`SELECT COUNT(*) as total FROM trades t ${whereSql}`)
       .bind(...parameters).first<{ total: number }>();
     const trades = await context.env.DB.prepare(
-      `SELECT t.*, COALESCE(ss.system_name,s.name) AS trading_system_name,
+      `SELECT t.*,
         ${effectiveRiskRewardSql('t')} AS effective_rr,
-        dc.id AS daily_chart_id,dc.image_url AS daily_chart_image,
-        CASE WHEN ss.id IS NULL THEN 0 ELSE 1 END AS strategy_snapshot_locked
-       FROM trades t LEFT JOIN trading_systems s ON s.id=t.trading_system_id
-       LEFT JOIN trade_strategy_snapshots ss ON ss.trade_id=t.id
+        dc.id AS daily_chart_id,dc.image_url AS daily_chart_image
+       FROM trades t
        LEFT JOIN daily_chart_images dc ON dc.trade_date=substr(t.entry_time,1,10)
        ${whereSql} ORDER BY t.entry_time DESC LIMIT ? OFFSET ?`
     ).bind(...parameters, limit, (page - 1) * limit).all();
@@ -157,25 +151,14 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
   app.get('/api/trades/:id', async context => {
     const id = context.req.param('id');
     const trade = await context.env.DB.prepare(
-      `SELECT t.*, COALESCE(ss.system_name,s.name) AS trading_system_name,
+      `SELECT t.*,
        ${effectiveRiskRewardSql('t')} AS effective_rr,
-       dc.id AS daily_chart_id,dc.image_url AS daily_chart_image,
-       ss.version_id AS strategy_version_id,ss.created_at AS strategy_snapshot_at,
-       CASE WHEN ss.id IS NULL THEN 0 ELSE 1 END AS strategy_snapshot_locked
-       FROM trades t LEFT JOIN trading_systems s ON s.id=t.trading_system_id
-       LEFT JOIN trade_strategy_snapshots ss ON ss.trade_id=t.id
+       dc.id AS daily_chart_id,dc.image_url AS daily_chart_image
+       FROM trades t
        LEFT JOIN daily_chart_images dc ON dc.trade_date=substr(t.entry_time,1,10) WHERE t.id=?`
     ).bind(id).first<Record<string, unknown>>();
     if (!trade) return context.json({ error: 'Not found' }, 404);
     return context.json(trade);
-  });
-
-  app.get('/api/trades/:id/strategy-snapshot', async context => {
-    const row = await context.env.DB.prepare(
-      'SELECT system_id,system_name,version_id,snapshot_json,created_at FROM trade_strategy_snapshots WHERE trade_id=?'
-    ).bind(context.req.param('id')).first<Record<string, unknown> & { snapshot_json: string }>();
-    if (!row) return context.json({ error: '这笔历史交易尚未锁定脑图版本' }, 404);
-    return context.json({ ...row, snapshot: JSON.parse(row.snapshot_json) });
   });
 
   app.post('/api/trades', async context => {
@@ -185,20 +168,19 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
     }
     const trade = parsed.data;
     const result = await context.env.DB.prepare(
-      `INSERT INTO trades (symbol,code,entry_time,lots,entry_price,exit_price,direction,timeframe,trading_system_id,trade_type,market_cycle,patterns,trade_logic,exit_type,return_amount,risk_reward_ratio,result,review)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      `INSERT INTO trades (symbol,code,entry_time,lots,entry_price,exit_price,direction,timeframe,trade_type,market_cycle,patterns,trade_logic,exit_type,return_amount,risk_reward_ratio,result,review)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
     ).bind(
       trade.symbol || 'XAUUSD', trade.code || null, trade.entry_time || null, trade.lots ?? 1,
       trade.entry_price ?? null, trade.exit_price ?? null,
-      trade.direction || '多', trade.timeframe || '5M', trade.trading_system_id ?? null,
+      trade.direction || '多', trade.timeframe || '5M',
       trade.trade_type || null, trade.market_cycle || null, trade.patterns || null, trade.trade_logic || null,
       trade.exit_type || null, trade.return_amount ?? null, trade.risk_reward_ratio ?? null,
       trade.result || null, trade.review || null
     ).run();
     const tradeId = Number(result.meta.last_row_id);
-    await dependencies.captureTradeStrategySnapshot(context.env.DB, tradeId, trade.trading_system_id);
     await dependencies.updateMonthlyStats(context.env.DB, trade.entry_time ?? null);
-    return context.json({ id: tradeId, success: true, strategy_snapshot_locked: Boolean(trade.trading_system_id) }, 201);
+    return context.json({ id: tradeId, success: true }, 201);
   });
 
   app.put('/api/trades/:id', async context => {
@@ -208,11 +190,11 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
     }
     const trade = parsed.data;
     const id = context.req.param('id');
-    const before = await context.env.DB.prepare('SELECT entry_time,trading_system_id FROM trades WHERE id=?')
-      .bind(id).first<{ entry_time: string | null; trading_system_id: number | null }>();
+    const before = await context.env.DB.prepare('SELECT entry_time FROM trades WHERE id=?')
+      .bind(id).first<{ entry_time: string | null }>();
     if (!before) return context.json({ error: 'Not found' }, 404);
 
-    const updatable = ['symbol', 'code', 'entry_time', 'lots', 'entry_price', 'exit_price', 'direction', 'timeframe', 'trading_system_id',
+    const updatable = ['symbol', 'code', 'entry_time', 'lots', 'entry_price', 'exit_price', 'direction', 'timeframe',
       'trade_type', 'market_cycle', 'patterns', 'trade_logic', 'exit_type', 'return_amount', 'risk_reward_ratio',
       'result', 'review'] as const;
     const fields: string[] = [];
@@ -224,11 +206,6 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
     if (fields.length) {
       fields.push("updated_at = datetime('now')");
       await context.env.DB.prepare(`UPDATE trades SET ${fields.join(', ')} WHERE id=?`).bind(...values, id).run();
-    }
-
-    const existingSnapshot = await context.env.DB.prepare('SELECT id FROM trade_strategy_snapshots WHERE trade_id=?').bind(id).first();
-    if (trade.trading_system_id !== undefined || !existingSnapshot) {
-      await dependencies.captureTradeStrategySnapshot(context.env.DB, Number(id), trade.trading_system_id !== undefined ? trade.trading_system_id : before.trading_system_id);
     }
 
     const after = await context.env.DB.prepare('SELECT entry_time FROM trades WHERE id=?').bind(id).first<{ entry_time: string | null }>();

@@ -33,11 +33,11 @@ async function call(token: string, name: string, args: Json = {}): Promise<{ isE
 
 describe('MCP catalog', () => {
   it('derives the write set from the catalog and annotates every tool', () => {
-    expect(MCP_TOOLS).toHaveLength(17);
+    expect(MCP_TOOLS).toHaveLength(10);
     for (const tool of MCP_TOOLS) {
       expect(tool.title).toBeTruthy();
       expect(tool.desc.length).toBeGreaterThan(10);
-      expect(['trades', 'stats', 'rules', 'mindmaps', 'images']).toContain(tool.group);
+      expect(['trades', 'stats', 'images']).toContain(tool.group);
       expect(MCP_WRITE_METHODS.has(tool.name)).toBe(tool.write);
       if (tool.destructive) expect(tool.write).toBe(true);
       if (tool.inputSchema?.required) {
@@ -46,7 +46,7 @@ describe('MCP catalog', () => {
         }
       }
     }
-    expect([...MCP_WRITE_METHODS].sort()).toEqual(['add_rule', 'add_trade', 'create_detailed_mindmap', 'delete_trade', 'update_rule', 'update_system', 'update_trade', 'upload_chart_image']);
+    expect([...MCP_WRITE_METHODS].sort()).toEqual(['add_trade', 'delete_trade', 'update_trade', 'upload_chart_image']);
   });
 });
 
@@ -103,10 +103,7 @@ describe('MCP tools over JSON-RPC', () => {
   beforeEach(async () => {
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
     await env.DB.batch([
-      env.DB.prepare('DELETE FROM trade_strategy_snapshots'),
       env.DB.prepare('DELETE FROM trades'),
-      env.DB.prepare('DELETE FROM trading_systems'),
-      env.DB.prepare('DELETE FROM trading_rules'),
       env.DB.prepare('DELETE FROM sessions'),
       env.DB.prepare('DELETE FROM login_attempts'),
       env.DB.prepare('DELETE FROM mcp_tokens'),
@@ -169,7 +166,7 @@ describe('MCP tools over JSON-RPC', () => {
     expect(tooLong.text).toContain('direction');
 
     const detail = await call(reader, 'get_trade', { id });
-    expect(detail.data).toMatchObject({ id, effective_rr: 1, strategy_snapshot_locked: 0 });
+    expect(detail.data).toMatchObject({ id, effective_rr: 1 });
 
     const stats = await call(reader, 'get_stats', { period: 'day', anchor: '2026-10-14' });
     expect(stats.data).toMatchObject({ period: 'day', from: '2026-10-14', to: '2026-10-15', total: 2, wins: 1, losses: 1, total_return: 40, win_rate: 50 });
@@ -186,7 +183,7 @@ describe('MCP tools over JSON-RPC', () => {
 
     const listed = await call(reader, 'list_trades', { direction: '多', from: '2026-10-14', to: '2026-10-15' });
     expect(listed.data.total).toBe(1);
-    expect(listed.data.trades[0]).toMatchObject({ id, effective_rr: 1, strategy_snapshot_locked: 0 });
+    expect(listed.data.trades[0]).toMatchObject({ id, effective_rr: 1 });
 
     const badRange = await call(reader, 'list_trades', { from: '2026-13-01' });
     expect(badRange.isError).toBe(true);
@@ -233,22 +230,11 @@ describe('MCP tools over JSON-RPC', () => {
     expect(direct.status).toBe(403);
   });
 
-  it('returns rules and systems as objects like every other tool', async () => {
-    await env.DB.batch([
-      env.DB.prepare("INSERT INTO trading_rules (title, category, content, tags, priority) VALUES ('突破入场', '入场规则', '站上日内开盘价后回踩不破', '趋势', 10)"),
-      env.DB.prepare("INSERT INTO trading_rules (title, category, content, is_active, priority) VALUES ('单笔止损', '风控规则', '单笔亏损不超过账户的 1%', 0, 5)"),
-      env.DB.prepare("INSERT INTO trading_systems (name, category, status) VALUES ('趋势跟踪', '交易系统', 'active')"),
-      env.DB.prepare("INSERT INTO trading_systems (name, category, status) VALUES ('区间震荡', '交易系统', 'draft')"),
-      env.DB.prepare("INSERT INTO trading_systems (name, category, status, is_template) VALUES ('空白模板', '交易系统', 'active', 1)")
-    ]);
-    const system = await env.DB.prepare("SELECT id FROM trading_systems WHERE name = '趋势跟踪'").first<{ id: number }>();
-    if (!system) throw new Error('seed system missing');
-    await env.DB.prepare("INSERT INTO trading_system_nodes (system_id, title, content, node_type) VALUES (?, '趋势跟踪', '根节点说明', 'root')").bind(system.id).run();
-    await call(writer, 'add_trade', { symbol: 'XAUUSD', entry_time: '2026-10-14 10:00', trading_system_id: system.id });
-
+  it('returns list results as objects and no longer exposes rules or systems tools', async () => {
+    await call(writer, 'add_trade', { symbol: 'XAUUSD', entry_time: '2026-10-14 10:00', return_amount: 10 });
     // 客户端统一把结果解析成 Map：任何工具的顶层都不能是数组，否则会抛
     // “List<dynamic> is not a subtype of Map<String, dynamic>”。
-    for (const [name, key] of [['list_rules', 'rules'], ['list_systems', 'systems'], ['list_trades', 'trades'], ['list_images', 'images']] as const) {
+    for (const [name, key] of [['list_trades', 'trades'], ['list_images', 'images']] as const) {
       const listed = await call(reader, name);
       expect(listed.isError).toBe(false);
       expect(Array.isArray(listed.data)).toBe(false);
@@ -258,18 +244,12 @@ describe('MCP tools over JSON-RPC', () => {
       expect(JSON.parse(listed.text)).toEqual(listed.data);
     }
 
-    const rules = await call(reader, 'list_rules');
-    expect(rules.data.rules.map((item: Json) => item.title)).toEqual(['突破入场', '单笔止损']);
-    const inactive = await call(reader, 'list_rules', { category: '风控规则', active: false });
-    expect(inactive.data).toMatchObject({ total: 1 });
-    expect(inactive.data.rules[0].title).toBe('单笔止损');
-
-    // active → draft，不含模板；带节点数与关联交易数。
-    const systems = await call(reader, 'list_systems');
-    expect(systems.data.systems.map((item: Json) => item.name)).toEqual(['趋势跟踪', '区间震荡']);
-    expect(systems.data.systems[0]).toMatchObject({ node_count: 1, trade_count: 1 });
-    const drafts = await call(reader, 'list_systems', { status: 'draft' });
-    expect(drafts.data).toMatchObject({ total: 1 });
-    expect(drafts.data.systems[0].name).toBe('区间震荡');
+    for (const name of ['list_rules', 'add_rule', 'update_rule', 'list_systems', 'get_system', 'create_detailed_mindmap', 'update_system']) {
+      const missing = await mcp(reader, { method: 'tools/call', params: { name, arguments: {} } });
+      expect(missing.status).toBe(400);
+      expect(missing.body.error.code).toBe(-32602);
+      const legacy = await mcp(reader, { method: name, params: {} });
+      expect(legacy.status).toBe(404);
+    }
   });
 });
