@@ -183,7 +183,7 @@ fun ErrorState(message: String, onRetry: () -> Unit) {
     Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(
-                Icons.Default.CloudOff, null,
+                Icons.Default.CloudOff, "加载失败",
                 Modifier.size(56.dp), tint = MaterialTheme.colorScheme.error
             )
             Spacer(Modifier.height(16.dp))
