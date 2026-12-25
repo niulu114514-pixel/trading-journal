@@ -15,6 +15,7 @@ declare module 'vue' {
     DashboardAnalysis: typeof import('./components/DashboardAnalysis.vue')['default']
     DashboardImageDialog: typeof import('./components/DashboardImageDialog.vue')['default']
     DashboardShareDialog: typeof import('./components/DashboardShareDialog.vue')['default']
+    DisciplineCritiqueCalendar: typeof import('./components/DisciplineCritiqueCalendar.vue')['default']
     DisciplineOverview: typeof import('./components/DisciplineOverview.vue')['default']
     DisciplineReviewPanel: typeof import('./components/DisciplineReviewPanel.vue')['default']
     EquityChart: typeof import('./components/EquityChart.vue')['default']
@@ -47,5 +48,6 @@ declare module 'vue' {
     RouterView: typeof import('vue-router')['RouterView']
     SettingsBackupPanel: typeof import('./components/SettingsBackupPanel.vue')['default']
     ShareDialog: typeof import('./components/ShareDialog.vue')['default']
+    TradeDetailDialog: typeof import('./components/TradeDetailDialog.vue')['default']
   }
 }

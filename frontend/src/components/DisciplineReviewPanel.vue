@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useMessage, useDialog } from 'naive-ui'
 import { api } from '../services/api'
 import DisciplineOverview from './DisciplineOverview.vue'
+import DisciplineCritiqueCalendar from './DisciplineCritiqueCalendar.vue'
 
 interface ReviewTrade {
   id: number
@@ -99,11 +100,6 @@ const uploadingNote = ref(false)
 const context = ref<ContextPayload | null>(null)
 const failure = ref('')
 const overviewRefresh = ref(0)
-const showAllReviewTrades = ref(false)
-const reviewTradeItems = computed(() => review.value?.review?.trades || [])
-const visibleReviewTrades = computed(() =>
-  showAllReviewTrades.value ? reviewTradeItems.value : reviewTradeItems.value.slice(0, 5)
-)
 let initialDateResolved = false
 
 const summary = computed(() => context.value?.summary)
@@ -207,7 +203,6 @@ async function analyze(skipConfirm = false) {
     await api.post<ReviewData>('/discipline/reviews', { date: date.value })
     await load()
     overviewRefresh.value += 1
-    showAllReviewTrades.value = false
     const failedNote = context.value?.review?.note_error
     if (context.value?.review?.note_memo_id) message.success('AI 复盘完成，已上传到笔记')
     else if (failedNote) message.warning('AI 复盘完成，但笔记上传失败：' + failedNote)
@@ -236,10 +231,7 @@ async function retryUpload() {
 }
 
 onMounted(load)
-watch(date, () => {
-  showAllReviewTrades.value = false
-  void load()
-})
+watch(date, () => void load())
 </script>
 
 <template>
@@ -378,52 +370,6 @@ watch(date, () => {
             </article>
           </div>
 
-          <div v-if="review.review.trades.length" class="panel discipline-trades">
-            <div class="panel-head">
-              <div>
-                <h3>逐笔指正</h3>
-                <span class="subtle">共 {{ review.review.trades.length }} 笔</span>
-              </div>
-              <n-button
-                v-if="review.review.trades.length > 5"
-                size="small"
-                quaternary
-                type="primary"
-                @click="showAllReviewTrades = !showAllReviewTrades"
-                >{{ showAllReviewTrades ? '收起列表' : `展开全部 ${review.review.trades.length} 笔` }}</n-button
-              >
-            </div>
-            <div class="discipline-trade-list">
-              <article v-for="item in visibleReviewTrades" :key="item.trade_id" class="discipline-trade">
-                <div class="discipline-trade-top">
-                  <span class="trade-id">#{{ item.trade_id }}</span>
-                  <template v-if="tradeMap.get(item.trade_id)">
-                    <time
-                      >{{ clock(tradeMap.get(item.trade_id)!.entry_time)
-                      }}<template v-if="tradeMap.get(item.trade_id)!.exit_time"
-                        >–{{ clock(tradeMap.get(item.trade_id)!.exit_time) }}</template
-                      ></time
-                    >
-                    <strong>{{ tradeMap.get(item.trade_id)!.symbol }}</strong>
-                    <span
-                      >{{ tradeMap.get(item.trade_id)!.direction }} · {{ tradeMap.get(item.trade_id)!.lots }} 手</span
-                    >
-                    <b :class="pnlClass(tradeMap.get(item.trade_id)!.return_amount)">{{
-                      money(tradeMap.get(item.trade_id)!.return_amount)
-                    }}</b>
-                  </template>
-                  <n-tag size="small" :type="tradeVerdictType(item.verdict)" :bordered="false">{{
-                    tradeVerdictLabel(item.verdict)
-                  }}</n-tag>
-                </div>
-                <div v-if="item.issues.length" class="trade-issues">
-                  <span v-for="issue in item.issues" :key="issue">{{ issue }}</span>
-                </div>
-                <p v-if="item.comment">{{ item.comment }}</p>
-              </article>
-            </div>
-          </div>
-
           <div v-if="review.review.tomorrow_rules.length" class="panel discipline-rules">
             <h3>明日规则</h3>
             <ul>
@@ -446,6 +392,7 @@ watch(date, () => {
           </div>
         </div>
       </template>
+      <DisciplineCritiqueCalendar />
     </div>
 
     <div class="discipline-secondary">

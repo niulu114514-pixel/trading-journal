@@ -607,7 +607,7 @@ export function buildPrompt(
 7. 输入中的 ai_memories 是历史长期记忆（含用户置顶的纪律承诺）：优先对照本次交易是否重蹈覆辙或违背承诺；若本次证据与记忆不一致，以本次证据为准并说明。
 8. 只输出一个 JSON 对象，不要 Markdown 代码块，不要额外解释。字段：
 {"summary":"今日整体表现 2-4 句","verdict":"合规|一般|较差|无法判断","problems":[{"title":"问题标题","severity":"high|medium|low","trade_ids":[1,2],"detail":"证据与原因","fix":"具体改法"}],"trades":[{"trade_id":1,"verdict":"good|mixed|mistake|unclear","issues":["简短问题"],"comment":"一句点评"}],"tomorrow_rules":["明天的一条可执行规则"],"cooling_line":"一句冷静/降温提醒"}
-要求：problems 最多 5 条、按严重度排序；trades 必须覆盖输入中的每一笔交易；tomorrow_rules 2-4 条；cooling_line 不超过 60 字。`
+要求：problems 最多 5 条、按严重度排序；trades 必须覆盖输入中的每一笔交易（严格按输入顺序逐笔输出，严禁漏掉、合并或提前结束），summary 不超过 120 字，problems[].detail 不超过 80 字、fix 不超过 45 字，trades[].comment 一般不超过 45 字、issues 最多 2 个短语，tomorrow_rules 2-4 条（每条不超过 40 字），cooling_line 不超过 50 字。`
   const behaviorNotes: string[] = []
   if (summary.max_trades_60m >= 4)
     behaviorNotes.push(`1小时内最多 ${summary.max_trades_60m} 笔交易（10分钟内最多 ${summary.max_trades_10m} 笔）`)

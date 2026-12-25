@@ -6667,3 +6667,213 @@ textarea {
 .discipline-block {
   scroll-margin-top: 12px;
 }
+
+/* ===== 交易详情内的 AI 逐笔指正卡片 ===== */
+.ai-critique-card {
+  gap: 7px !important;
+  background: var(--accent-soft) !important;
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--line)) !important;
+}
+.ai-critique-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ai-critique-head > span {
+  color: var(--accent-strong) !important;
+  font-size: 11.5px !important;
+  font-weight: 700;
+}
+.ai-critique-card p {
+  color: var(--text-strong);
+  font-size: 12.5px !important;
+  line-height: 1.65;
+}
+.ai-critique-issues {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.ai-critique-issues span {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--yellow) 12%, transparent);
+  color: var(--yellow);
+  font-size: 10.5px;
+}
+.ai-critique-time {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.ai-critique-empty {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ai-critique-empty p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px !important;
+}
+
+/* ===== 逐笔指正日历与当日弹窗 ===== */
+.critique-calendar-panel {
+  overflow: hidden;
+}
+.critique-calendar-panel .calendar-day {
+  text-align: left;
+  cursor: pointer;
+}
+.critique-calendar-panel .calendar-day:disabled {
+  cursor: default;
+}
+.calendar-day.has-review {
+  background: color-mix(in srgb, var(--accent) 5%, var(--panel));
+}
+.calendar-day.review-good {
+  background: color-mix(in srgb, var(--green) 13%, var(--panel));
+}
+.calendar-day.review-good > strong {
+  color: var(--green);
+}
+.calendar-day.review-mixed {
+  background: color-mix(in srgb, var(--yellow) 14%, var(--panel));
+}
+.calendar-day.review-mixed > strong {
+  color: var(--yellow);
+}
+.calendar-day.review-bad {
+  background: color-mix(in srgb, var(--red) 13%, var(--panel));
+}
+.calendar-day.review-bad > strong {
+  color: var(--red);
+}
+.calendar-legend i.warn-dot {
+  background: var(--yellow);
+}
+.critique-day-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.critique-day-summary > span {
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 650;
+}
+.critique-day-summary .n-button {
+  min-height: 36px;
+}
+.critique-day-meta {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+.critique-day-meta .n-tag {
+  flex: none;
+}
+.critique-day-meta span {
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.critique-no-review {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.critique-day-trade-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.critique-day-trade {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--panel-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+.critique-day-trade:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--hover);
+}
+.critique-day-trade-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.critique-day-trade-top time {
+  font-family: ui-monospace, monospace;
+}
+.critique-day-trade-top strong {
+  color: var(--text-strong);
+  font-size: 13px;
+}
+.critique-day-trade-top b {
+  margin-left: auto;
+  font-family: ui-monospace, monospace;
+}
+.critique-day-trade-body {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.critique-day-trade-body .n-tag {
+  flex: none;
+}
+.critique-comment {
+  flex: 1;
+  min-width: 140px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.critique-comment.muted {
+  color: var(--muted);
+}
+.critique-open-arrow {
+  flex: none;
+  color: var(--accent-strong);
+  font-size: 11.5px;
+  font-weight: 650;
+}
+.trade-detail .detail-image {
+  padding: 0 !important;
+}
+@media (max-width: 720px) {
+  .critique-day-summary .n-button {
+    width: 100%;
+    min-height: 42px;
+  }
+  .critique-day-trade-top b {
+    margin-left: 0;
+  }
+}

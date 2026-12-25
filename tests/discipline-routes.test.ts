@@ -114,4 +114,35 @@ describe('discipline overview routes', () => {
     })
     expect(removed.status).toBe(200)
   })
+
+  it('returns monthly discipline review marks for the critique calendar', async () => {
+    const cookie = await setupOwner()
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO discipline_reviews (trade_date,verdict,summary,review_json) VALUES ('2026-11-28','一般','十一月','{}')"
+      ),
+      env.DB.prepare(
+        "INSERT INTO discipline_reviews (trade_date,verdict,summary,review_json) VALUES ('2026-12-05','较差','十二月','{}')"
+      )
+    ])
+    const response = await SELF.fetch('https://example.com/api/discipline/calendar?month=2026-12', {
+      headers: { Cookie: cookie }
+    })
+    expect(response.status).toBe(200)
+    const payload = await response.json<{ month: string; reviews: Array<{ trade_date: string; verdict: string }> }>()
+    expect(payload.month).toBe('2026-12')
+    expect(payload.reviews).toEqual([
+      { trade_date: '2026-12-05', verdict: '较差', summary: '十二月', model: null, updated_at: expect.any(String) }
+    ])
+
+    expect(
+      (await SELF.fetch('https://example.com/api/discipline/calendar?month=2026-13', { headers: { Cookie: cookie } }))
+        .status
+    ).toBe(400)
+    const optionalMissing = await SELF.fetch('https://example.com/api/discipline/reviews/2026-11-01?optional=1', {
+      headers: { Cookie: cookie }
+    })
+    expect(optionalMissing.status).toBe(200)
+    expect((await optionalMissing.json<{ review: unknown }>()).review).toBeNull()
+  })
 })

@@ -7,6 +7,7 @@ import { useRoute, useRouter } from 'vue-router'
 import type { Trade } from '../types'
 import DashboardShareDialog from '../components/DashboardShareDialog.vue'
 import DashboardImageDialog from '../components/DashboardImageDialog.vue'
+import TradeDetailDialog from '../components/TradeDetailDialog.vue'
 import {
   DASHBOARD_IMAGE_OPTIONS,
   buildMonthList,
@@ -67,7 +68,7 @@ const loading = ref(false),
   showForm = ref(false),
   showDetail = ref(false),
   editingId = ref<number | null>(null),
-  detail = ref<Trade | null>(null)
+  detailTradeId = ref<number | null>(null)
 const showShare = ref(false),
   showImageDialog = ref(false),
   imageKind = ref<DashboardImageKind | null>(null),
@@ -167,10 +168,6 @@ function displayTimeframes(value: unknown) {
 function formatRatio(value: number | null | undefined) {
   if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—'
   return Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 4 })
-}
-function formatPrice(value: number | null | undefined) {
-  if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—'
-  return Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 8 })
 }
 async function load() {
   loading.value = true
@@ -292,13 +289,9 @@ async function save() {
     saving.value = false
   }
 }
-async function viewTrade(row: Trade) {
-  try {
-    detail.value = await api.get<Trade>(`/trades/${row.id}`)
-    showDetail.value = true
-  } catch (error) {
-    message.error(error instanceof Error ? error.message : '交易详情加载失败')
-  }
+function viewTrade(row: Trade) {
+  detailTradeId.value = row.id
+  showDetail.value = true
 }
 function tradeRowProps(row: Trade) {
   return {
@@ -389,19 +382,12 @@ function removeDailyChart() {
     }
   })
 }
-function chartForTrade(trade: Trade) {
-  return trade.daily_chart_image || null
-}
 // 从看板「当日详情」跳转过来时（?trade=ID），直接打开这笔交易的详情。
-async function openTradeFromQuery() {
+function openTradeFromQuery() {
   const id = Number(route.query.trade)
   if (!Number.isInteger(id) || id <= 0) return
-  try {
-    detail.value = await api.get<Trade>(`/trades/${id}`)
-    showDetail.value = true
-  } catch {
-    /* 交易可能已被删除，停留在列表页即可 */
-  }
+  detailTradeId.value = id
+  showDetail.value = true
 }
 function reviewCell(row: Trade) {
   const review = String(row.review || '').trim()
@@ -766,55 +752,7 @@ onMounted(async () => {
         </div></n-form
       ></n-modal
     >
-    <n-modal v-model:show="showDetail" preset="card" title="交易详情" class="form-modal trade-detail-modal"
-      ><div v-if="detail" class="trade-detail">
-        <div class="wide symbol-strip">
-          <span>品种与方向</span><strong>{{ detail.symbol }} · {{ detail.direction }} · {{ detail.lots }} 手</strong>
-        </div>
-        <div class="exec-card entry-card">
-          <span class="exec-label">开仓</span>
-          <strong class="exec-price">{{ formatPrice(detail.entry_price) }}</strong>
-          <time class="exec-time">{{ formatTradeTime(detail.entry_time) }}</time>
-        </div>
-        <div class="exec-card exit-card">
-          <span class="exec-label">平仓</span>
-          <strong class="exec-price">{{ formatPrice(detail.exit_price) }}</strong>
-          <time class="exec-time">{{ detail.exit_time ? formatTradeTime(detail.exit_time) : '未记录平仓时间' }}</time>
-        </div>
-        <div>
-          <span>时间级别</span><strong>{{ displayTimeframes(detail.timeframe) }}</strong>
-        </div>
-        <div>
-          <span>风险/回报比</span><strong>{{ formatRatio(detail.effective_rr ?? detail.risk_reward_ratio) }}</strong>
-        </div>
-        <div>
-          <span>结果</span
-          ><strong :class="Number(detail.return_amount) >= 0 ? 'positive' : 'negative'">{{
-            money(detail.return_amount)
-          }}</strong>
-        </div>
-        <div class="wide">
-          <span>交易逻辑</span>
-          <p>{{ detail.trade_logic || '—' }}</p>
-        </div>
-        <div class="wide">
-          <span>复盘反馈</span>
-          <p>{{ detail.review || '—' }}</p>
-        </div>
-        <div v-if="chartForTrade(detail)" class="detail-image">
-          <n-image
-            :src="chartForTrade(detail)!"
-            :preview-src="chartForTrade(detail)!"
-            width="100%"
-            object-fit="contain"
-            show-toolbar-tooltip
-            :img-props="{ alt: `${detail.entry_time?.slice(0, 10)} 全天K线走势` }"
-          /><span class="detail-image-hint"
-            >{{ detail.daily_chart_image ? '当日全部交易共用 · ' : '' }}点击图片放大查看</span
-          >
-        </div>
-      </div></n-modal
-    >
+    <TradeDetailDialog v-model:show="showDetail" :trade-id="detailTradeId" />
     <DashboardShareDialog v-model:show="showShare" />
     <DashboardImageDialog
       v-model:show="showImageDialog"

@@ -132,7 +132,7 @@ async function requestAiReview(
             { role: 'user', content: user }
           ],
           temperature: 0.15,
-          max_tokens: 2400
+          max_tokens: 4096
         }),
         new Promise((_, reject) => setTimeout(() => reject(new Error('AI 调用超时')), 32_000))
       ])
@@ -212,6 +212,23 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
     })
   })
 
+  // 按月返回纪律复盘摘要，供「逐笔指正日历」标记哪些日期已有复盘；不含大段正文。
+  app.get('/api/discipline/calendar', async (context) => {
+    const month = context.req.query('month') || beijingToday().slice(0, 7)
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return context.json({ error: 'month 必须是 YYYY-MM 格式' }, 400)
+    const [year, monthNumber] = month.split('-').map(Number)
+    const nextMonth = monthNumber === 12 ? 1 : monthNumber + 1
+    const nextYear = monthNumber === 12 ? year + 1 : year
+    const start = `${month}-01`
+    const end = `${nextYear}-${String(nextMonth).padStart(2, '0')}-01`
+    const rows = await context.env.DB.prepare(
+      'SELECT trade_date,verdict,summary,model,updated_at FROM discipline_reviews WHERE trade_date >= ? AND trade_date < ? ORDER BY trade_date ASC'
+    )
+      .bind(start, end)
+      .all()
+    return context.json({ month, reviews: rows.results })
+  })
+
   app.get('/api/discipline/reviews', async (context) => {
     const limit = Math.max(1, Math.min(60, Number.parseInt(context.req.query('limit') || '20', 10) || 20))
     const rows = await context.env.DB.prepare(
@@ -226,7 +243,12 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
     const date = context.req.param('date')
     if (!isValidDateKey(date)) return context.json({ error: '日期格式无效' }, 400)
     const row = await readReview(context.env.DB, date)
-    if (!row) return context.json({ error: '这一天还没有复盘记录' }, 404)
+    if (!row) {
+      if (context.req.query('optional') === '1') {
+        return context.json({ date, summary: '', verdict: '', review: null, model: null, updated_at: null })
+      }
+      return context.json({ error: '这一天还没有复盘记录' }, 404)
+    }
     return context.json(serializeReview(row))
   })
 

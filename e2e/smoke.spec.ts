@@ -547,3 +547,45 @@ test('交易详情开平仓时间价格合并卡片且不显示复盘删除按�
     await context.request.delete(`/api/trades/${id}`)
   }
 })
+
+test('看板日历点击交易在当前页弹出详情与 AI 指正，不再跳转日志页', async ({ page }) => {
+  await login(page)
+  await page.goto('/dashboard')
+  await page.waitForSelector('.calendar-panel .calendar-day:not([disabled])')
+  await page.locator('.calendar-panel .calendar-day:not([disabled])').first().click()
+  await expect(page.locator('.day-modal .day-trade').first()).toBeVisible()
+  const beforeUrl = page.url()
+
+  await page.locator('.day-modal .day-trade').first().click()
+  const detail = page.locator('.trade-detail-modal')
+  await expect(detail.locator('.ai-critique-card')).toBeVisible()
+  await expect(detail.locator('.exec-card')).toHaveCount(2)
+  expect(page.url()).toBe(beforeUrl)
+  await expect(page.locator('.day-modal')).toBeVisible()
+})
+
+test('纪律页以逐笔指正日历替代逐笔列表，点日期与单笔均原地弹窗', async ({ page }) => {
+  await login(page)
+  await page.goto('/discipline')
+  await expect(page.locator('.discipline-trades')).toHaveCount(0)
+  const calendar = page.locator('.critique-calendar-panel')
+  await expect(calendar).toBeVisible()
+
+  const todayDay = Number(beijingDateKey().slice(8, 10))
+  await calendar
+    .locator('.calendar-day:not([disabled])', {
+      has: page.locator('span', { hasText: new RegExp('^' + todayDay + '$') })
+    })
+    .first()
+    .click()
+  const dayModal = page.locator('.critique-day-modal')
+  await expect(dayModal.locator('.critique-day-trade').first()).toBeVisible()
+  const beforeUrl = page.url()
+
+  await dayModal.locator('.critique-day-trade').first().click()
+  const detail = page.locator('.trade-detail-modal')
+  await expect(detail.locator('.ai-critique-card')).toBeVisible()
+  await expect(detail.locator('.exec-card')).toHaveCount(2)
+  expect(page.url()).toBe(beforeUrl)
+  expect(page.url()).not.toContain('/journal')
+})

@@ -14,7 +14,11 @@ export default defineConfig({
     timezoneId: 'Asia/Shanghai',
     locale: 'zh-CN',
     acceptDownloads: true,
-    trace: 'retain-on-failure'
+    trace: 'only-on-failure',
+    launchOptions: {
+      // 容器默认 /dev/shm 只有 64MB，高清导出 canvas 会撑爆共享内存导致渲染进程崩溃。
+      args: ['--disable-dev-shm-usage']
+    }
   },
   webServer: {
     command: 'bash e2e/start-server.sh',

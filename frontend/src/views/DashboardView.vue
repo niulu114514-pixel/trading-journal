@@ -5,6 +5,7 @@ import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
 import EquityChart from '../components/EquityChart.vue'
 import DashboardAnalysis from '../components/DashboardAnalysis.vue'
+import TradeDetailDialog from '../components/TradeDetailDialog.vue'
 import {
   exportDashboardImage,
   isDashboardImageKind,
@@ -121,6 +122,8 @@ const dayLoading = ref(false)
 const dayDate = ref('')
 const daySummary = ref<DaySummary | null>(null)
 const dayTrades = ref<DayTrade[]>([])
+const showTradeDetail = ref(false)
+const detailTradeId = ref<number | null>(null)
 let dayRequest = 0
 
 // 收益曲线：接口一次性取回全部已出结果的交易，切换时间范围 / 粒度都在前端即时重算。
@@ -307,8 +310,9 @@ async function openDay(key: string) {
   }
 }
 function openTrade(id: number) {
-  showDay.value = false
-  router.push({ path: '/journal', query: { trade: String(id) } })
+  // 保留当天日历弹窗，直接在其上方弹出交易详情与 AI 逐笔指正，不跳转页面。
+  detailTradeId.value = id
+  showTradeDetail.value = true
 }
 
 async function loadCalendar() {
@@ -696,8 +700,9 @@ onMounted(load)
           </button>
           <div v-if="!dayTrades.length" class="empty-box compact"><strong>当天没有交易</strong></div>
         </div>
-        <p v-if="dayTrades.length" class="day-hint">点击任意一笔可查看完整详情</p>
+        <p v-if="dayTrades.length" class="day-hint">点击任意一笔在当前页查看完整详情与 AI 指正</p>
       </template>
     </n-modal>
+    <TradeDetailDialog v-model:show="showTradeDetail" :trade-id="detailTradeId" />
   </section>
 </template>
