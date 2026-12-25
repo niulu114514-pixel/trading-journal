@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useDialog, useMessage } from 'naive-ui'
 import { api } from '../services/api'
 
@@ -82,6 +82,35 @@ const emit = defineEmits<{ (event: 'reanalyze'): void }>()
 const message = useMessage()
 const dialog = useDialog()
 const windowFilter = ref<'30d' | '90d' | 'all'>('30d')
+type SectionKey = 'cooling' | 'errors' | 'recent' | 'memory' | 'label'
+const SECTION_IDS: Record<SectionKey, string> = {
+  cooling: 'disc-sec-cooling',
+  errors: 'disc-sec-errors',
+  recent: 'disc-sec-recent',
+  memory: 'disc-sec-memory',
+  label: 'disc-sec-label'
+}
+const openSections = reactive<Record<SectionKey, boolean>>({
+  cooling: true,
+  errors: false,
+  recent: false,
+  memory: false,
+  label: false
+})
+function toggleSection(key: SectionKey) {
+  openSections[key] = !openSections[key]
+}
+function openSection(key: SectionKey) {
+  openSections[key] = true
+  void nextTick(() => {
+    document.getElementById(SECTION_IDS[key])?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
+}
+function setAllSections(open: boolean) {
+  for (const key of Object.keys(openSections) as SectionKey[]) openSections[key] = open
+}
+defineExpose({ openSection, setAllSections })
+
 const overview = ref<OverviewData | null>(null)
 const overviewLoading = ref(false)
 const overviewError = ref('')
@@ -102,6 +131,26 @@ const memoryForm = reactive({
 })
 
 const tagOptions = computed(() => overview.value?.mistake_tag_options || [])
+const errorSummary = computed(() => {
+  const errors = overview.value?.errors || []
+  if (!overview.value) return '加载中…'
+  return errors.length ? `近窗口共 ${errors.length} 类错误，影响最大：${errors[0].tag}` : '当前窗口还没有错误标签'
+})
+const recentSummary = computed(() =>
+  overview.value?.recent_mistake
+    ? `${overview.value.recent_mistake.title} · 置信度 ${overview.value.recent_mistake.confidence}`
+    : '还没有 AI 诊断记录'
+)
+const memorySummary = computed(() => {
+  const memories = overview.value?.memories || []
+  return `${memories.length} 条记忆 · ${memories.filter((item) => item.pinned).length} 条置顶`
+})
+const labelSummary = computed(() =>
+  dirtyUpdates.value.length
+    ? `有 ${dirtyUpdates.value.length} 笔修改待保存`
+    : `最近 ${overview.value?.label_trades?.length || 0} 笔交易 · 批量补错误标签`
+)
+
 const dirtyUpdates = computed(() =>
   Object.keys(tagEdits)
     .map(Number)
@@ -264,254 +313,318 @@ watch(
 
 <template>
   <div class="discipline-overview">
-    <!-- 1. 顶部降温卡 -->
-    <section class="panel cooling-card">
-      <div class="cooling-card-head">
-        <div>
-          <span class="cooling-kicker">{{
-            overview?.latest_review ? `最近复盘 · ${overview.latest_review.trade_date}` : `降温卡 · ${date}`
-          }}</span>
-          <h3>先看清问题，再决定要不要开下一笔</h3>
-        </div>
-        <n-button
-          type="primary"
-          secondary
-          :loading="reviewing"
-          @click="emit('reanalyze')"
-          aria-label="重新分析降温卡"
-          >{{ reviewing ? '分析中…' : '重新分析' }}</n-button
-        >
+    <div class="overview-collapse-bar">
+      <span>扩展模块（点击标题折叠 / 展开）</span>
+      <div>
+        <button type="button" @click="setAllSections(true)">全部展开</button>
+        <button type="button" @click="setAllSections(false)">全部收起</button>
       </div>
-      <p v-if="overview?.latest_review" class="cooling-summary">
-        {{ overview.latest_review.summary }}
-      </p>
-      <p v-else class="cooling-summary muted">还没有 AI 日评。点击右侧“重新分析”生成本日复盘，完成后自动上传到笔记。</p>
-      <div class="cooling-facts">
-        <div class="cooling-fact">
-          <span>近期最严重错误</span>
-          <strong>{{ overview?.recent_mistake?.title || '待 AI 分析确认' }}</strong>
-        </div>
-        <div class="cooling-fact">
-          <span>历史错误影响最大</span>
-          <strong v-if="overview?.top_error" class="negative">
-            {{ overview.top_error.tag }} · {{ overview.top_error.count }} 次 ·
-            {{ lossMoney(overview.top_error.total_loss) }}
-          </strong>
-          <strong v-else class="muted">补标后统计</strong>
-        </div>
-      </div>
-      <div class="cooling-action">
-        <span>行动提醒</span>
-        <strong>{{ overview?.action_line || '先按计划执行；连亏后先暂停，不要急着把亏损赚回来。' }}</strong>
-      </div>
-    </section>
+    </div>
 
     <div v-if="overviewError" class="panel discipline-error">{{ overviewError }}</div>
-    <div v-if="overviewLoading && !overview" class="loading-center panel" style="min-height: 140px">
+    <div v-if="overviewLoading && !overview" class="loading-center panel" style="min-height: 120px">
       <n-spin size="small" />
     </div>
 
     <template v-else-if="overview">
-      <!-- 2. 历史错误档案 -->
-      <section class="panel discipline-block">
-        <header class="block-head">
-          <div>
-            <h3>历史错误档案</h3>
-            <p>按你确认的错误标签汇总，点开查看关联交易</p>
-          </div>
-          <div class="window-tabs" role="tablist" aria-label="历史错误时间窗口">
-            <button
-              v-for="item in [
-                { key: '30d', label: '近 30 天' },
-                { key: '90d', label: '近 90 天' },
-                { key: 'all', label: '全部' }
-              ]"
-              :key="item.key"
-              type="button"
-              :class="{ active: windowFilter === item.key }"
-              @click="windowFilter = item.key as '30d' | '90d' | 'all'"
+      <section id="disc-sec-cooling" class="panel discipline-block cooling-card">
+        <header>
+          <button
+            type="button"
+            class="block-head collapsible-head"
+            :aria-expanded="openSections.cooling"
+            @click="toggleSection('cooling')"
+          >
+            <span class="block-head-text">
+              <strong>降温卡</strong>
+              <small>{{ overview?.latest_review ? `最近复盘 · ${overview.latest_review.trade_date}` : date }}</small>
+            </span>
+            <span class="collapse-pill"
+              >{{ openSections.cooling ? '收起' : '展开' }}<i>{{ openSections.cooling ? '⌃' : '⌄' }}</i></span
             >
-              {{ item.label }}
-            </button>
-          </div>
+          </button>
         </header>
-        <div v-if="overview.errors.length" class="error-archive-list">
-          <article v-for="error in overview.errors" :key="error.tag" class="error-archive-item">
-            <button
-              type="button"
-              class="error-archive-head"
-              :aria-expanded="expandedTag === error.tag"
-              @click="expandedTag = expandedTag === error.tag ? null : error.tag"
+        <div v-show="openSections.cooling" class="cooling-body">
+          <p v-if="overview?.latest_review" class="cooling-summary">
+            {{ overview.latest_review.summary }}
+          </p>
+          <p v-else class="cooling-summary muted">
+            还没有 AI 日评。点击下方“重新分析”生成本日复盘，完成后自动上传到笔记。
+          </p>
+          <div class="cooling-facts">
+            <div class="cooling-fact">
+              <span>近期最严重错误</span>
+              <strong>{{ overview?.recent_mistake?.title || '待 AI 分析确认' }}</strong>
+            </div>
+            <div class="cooling-fact">
+              <span>历史错误影响最大</span>
+              <strong v-if="overview?.top_error" class="negative">
+                {{ overview.top_error.tag }} · {{ overview.top_error.count }} 次 ·
+                {{ lossMoney(overview.top_error.total_loss) }}
+              </strong>
+              <strong v-else class="muted">补标后统计</strong>
+            </div>
+          </div>
+          <div class="cooling-action">
+            <span>行动提醒</span>
+            <strong>{{ overview?.action_line || '先按计划执行；连亏后先暂停，不要急着把亏损赚回来。' }}</strong>
+          </div>
+          <div class="cooling-reanalyze">
+            <n-button type="primary" secondary :loading="reviewing" @click="emit('reanalyze')">{{
+              reviewing ? '分析中…' : '重新分析 ' + date
+            }}</n-button>
+          </div>
+        </div>
+      </section>
+
+      <section id="disc-sec-errors" class="panel discipline-block">
+        <header>
+          <button
+            type="button"
+            class="block-head collapsible-head"
+            :aria-expanded="openSections.errors"
+            @click="toggleSection('errors')"
+          >
+            <span class="block-head-text">
+              <strong>历史错误档案</strong>
+              <small>{{ errorSummary }}</small>
+            </span>
+            <span class="collapse-pill"
+              >{{ openSections.errors ? '收起' : '展开' }}<i>{{ openSections.errors ? '⌃' : '⌄' }}</i></span
             >
-              <span class="error-tag">{{ error.tag }}</span>
-              <span class="error-count">{{ error.count }} 次</span>
-              <span class="error-stat"
-                >累计 <b class="negative">{{ lossMoney(error.total_loss) }}</b></span
+          </button>
+        </header>
+        <div v-show="openSections.errors" class="collapsible-body">
+          <div class="block-body-toolbar">
+            <div class="window-tabs" role="tablist" aria-label="历史错误时间窗口">
+              <button
+                v-for="item in [
+                  { key: '30d', label: '近 30 天' },
+                  { key: '90d', label: '近 90 天' },
+                  { key: 'all', label: '全部' }
+                ]"
+                :key="item.key"
+                type="button"
+                :class="{ active: windowFilter === item.key }"
+                @click="windowFilter = item.key as '30d' | '90d' | 'all'"
               >
-              <span class="error-stat"
-                >最大单笔 <b class="negative">{{ lossMoney(error.max_loss) }}</b></span
+                {{ item.label }}
+              </button>
+            </div>
+          </div>
+          <div v-if="overview.errors.length" class="error-archive-list">
+            <article v-for="error in overview.errors" :key="error.tag" class="error-archive-item">
+              <button
+                type="button"
+                class="error-archive-head"
+                :aria-expanded="expandedTag === error.tag"
+                @click="expandedTag = expandedTag === error.tag ? null : error.tag"
               >
-              <span class="error-last">最近 {{ error.last_at.slice(5, 16) }}</span>
-              <span class="expand-arrow">{{ expandedTag === error.tag ? '−' : '＋' }}</span>
-            </button>
-            <div v-if="expandedTag === error.tag" class="error-trade-list">
-              <div v-for="item in error.sample_trades" :key="item.id" class="error-trade-row">
+                <span class="error-tag">{{ error.tag }}</span>
+                <span class="error-count">{{ error.count }} 次</span>
+                <span class="error-stat"
+                  >累计 <b class="negative">{{ lossMoney(error.total_loss) }}</b></span
+                >
+                <span class="error-stat"
+                  >最大单笔 <b class="negative">{{ lossMoney(error.max_loss) }}</b></span
+                >
+                <span class="error-last">最近 {{ error.last_at.slice(5, 16) }}</span>
+                <span class="expand-arrow">{{ expandedTag === error.tag ? '−' : '＋' }}</span>
+              </button>
+              <div v-if="expandedTag === error.tag" class="error-trade-list">
+                <div v-for="item in error.sample_trades" :key="item.id" class="error-trade-row">
+                  <span class="trade-id">#{{ item.id }}</span>
+                  <span>{{ item.entry_time }}</span>
+                  <strong>{{ item.symbol }}</strong>
+                  <b :class="pnlClass(item.return_amount)">{{ money(item.return_amount) }}</b>
+                </div>
+                <p v-if="error.trade_ids.length > error.sample_trades.length" class="field-hint">
+                  共 {{ error.trade_ids.length }} 笔，这里按亏损额列出前 {{ error.sample_trades.length }} 笔。
+                </p>
+              </div>
+            </article>
+          </div>
+          <div v-else class="empty-box compact">
+            <strong>这个窗口内还没有错误标签</strong>
+            <p>到下方“历史补标”给历史交易打标签后，这里会自动汇总。</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="disc-sec-recent" class="panel discipline-block recent-mistake-block">
+        <header>
+          <button
+            type="button"
+            class="block-head collapsible-head"
+            :aria-expanded="openSections.recent"
+            @click="toggleSection('recent')"
+          >
+            <span class="block-head-text">
+              <strong>近期最严重错误</strong>
+              <small>{{ recentSummary }}</small>
+            </span>
+            <span class="collapse-pill"
+              >{{ openSections.recent ? '收起' : '展开' }}<i>{{ openSections.recent ? '⌃' : '⌄' }}</i></span
+            >
+          </button>
+        </header>
+        <div v-show="openSections.recent" class="collapsible-body">
+          <div v-if="overview.recent_mistake" class="recent-mistake-body">
+            <div class="recent-mistake-title-row">
+              <h4>{{ overview.recent_mistake.title }}</h4>
+              <span class="confidence">置信度：{{ overview.recent_mistake.confidence }}</span>
+            </div>
+            <p v-if="overview.recent_mistake.evidence" class="mistake-evidence">
+              <b>亏损证据</b>{{ overview.recent_mistake.evidence }}
+            </p>
+            <p v-if="overview.recent_mistake.fix" class="mistake-fix">
+              <b>诊断建议</b>{{ overview.recent_mistake.fix }}
+            </p>
+            <div v-if="overview.recent_mistake.trade_ids.length" class="mistake-trade-chips">
+              <span v-for="id in overview.recent_mistake.trade_ids.slice(0, 16)" :key="id">#{{ id }}</span>
+            </div>
+            <div v-if="overview.recent_mistake.trades.length" class="error-trade-list">
+              <div v-for="item in overview.recent_mistake.trades" :key="item.id" class="error-trade-row">
                 <span class="trade-id">#{{ item.id }}</span>
                 <span>{{ item.entry_time }}</span>
                 <strong>{{ item.symbol }}</strong>
                 <b :class="pnlClass(item.return_amount)">{{ money(item.return_amount) }}</b>
               </div>
-              <p v-if="error.trade_ids.length > error.sample_trades.length" class="field-hint">
-                共 {{ error.trade_ids.length }} 笔，这里按亏损额列出前 {{ error.sample_trades.length }} 笔。
-              </p>
             </div>
-          </article>
-        </div>
-        <div v-else class="empty-box compact">
-          <strong>这个窗口内还没有错误标签</strong>
-          <p>到下方“历史补标”给历史交易打标签后，这里会自动汇总。</p>
+            <small class="update-time"
+              >更新于 {{ overview.recent_mistake.updated_at }}（{{ overview.recent_mistake.review_date }}）</small
+            >
+          </div>
+          <div v-else class="empty-box compact">
+            <strong>还没有 AI 诊断记录</strong>
+            <p>先在上方选择有交易的日期并生成纪律复盘。</p>
+          </div>
         </div>
       </section>
 
-      <!-- 3. 近期最严重错误 -->
-      <section class="panel discipline-block recent-mistake-block">
-        <header class="block-head">
-          <div>
-            <h3>近期最严重错误</h3>
-            <p>来自最近一次 AI 纪律复盘，引用真实交易 ID 与证据</p>
-          </div>
-          <div v-if="overview.recent_mistake" class="mistake-tags-inline">
-            <n-tag size="small" type="warning" round>{{ overview.recent_mistake.tag }}</n-tag>
-            <n-tag size="small" :type="severityType(overview.recent_mistake.severity)" round>{{
-              severityText(overview.recent_mistake.severity)
-            }}</n-tag>
-          </div>
-        </header>
-        <div v-if="overview.recent_mistake" class="recent-mistake-body">
-          <div class="recent-mistake-title-row">
-            <h4>{{ overview.recent_mistake.title }}</h4>
-            <span class="confidence">置信度：{{ overview.recent_mistake.confidence }}</span>
-          </div>
-          <p v-if="overview.recent_mistake.evidence" class="mistake-evidence">
-            <b>亏损证据</b>{{ overview.recent_mistake.evidence }}
-          </p>
-          <p v-if="overview.recent_mistake.fix" class="mistake-fix"><b>诊断建议</b>{{ overview.recent_mistake.fix }}</p>
-          <div v-if="overview.recent_mistake.trade_ids.length" class="mistake-trade-chips">
-            <span v-for="id in overview.recent_mistake.trade_ids.slice(0, 16)" :key="id">#{{ id }}</span>
-          </div>
-          <div v-if="overview.recent_mistake.trades.length" class="error-trade-list">
-            <div v-for="item in overview.recent_mistake.trades" :key="item.id" class="error-trade-row">
-              <span class="trade-id">#{{ item.id }}</span>
-              <span>{{ item.entry_time }}</span>
-              <strong>{{ item.symbol }}</strong>
-              <b :class="pnlClass(item.return_amount)">{{ money(item.return_amount) }}</b>
-            </div>
-          </div>
-          <small class="update-time"
-            >更新于 {{ overview.recent_mistake.updated_at }}（{{ overview.recent_mistake.review_date }}）</small
+      <section id="disc-sec-memory" class="panel discipline-block">
+        <header>
+          <button
+            type="button"
+            class="block-head collapsible-head"
+            :aria-expanded="openSections.memory"
+            @click="toggleSection('memory')"
           >
-        </div>
-        <div v-else class="empty-box compact">
-          <strong>还没有 AI 诊断记录</strong>
-          <p>先在上方选择有交易的日期并生成纪律复盘。</p>
-        </div>
-      </section>
-
-      <!-- 4. AI 记忆库 -->
-      <section class="panel discipline-block">
-        <header class="block-head">
-          <div>
-            <h3>AI 记忆库</h3>
-            <p>保存反复出现的错误模式、触发场景与你置顶的提醒；置顶内容不会被自动覆盖</p>
-          </div>
-          <n-button size="small" type="primary" secondary @click="openMemory()">新增记忆</n-button>
+            <span class="block-head-text">
+              <strong>AI 记忆库</strong>
+              <small>{{ memorySummary }}</small>
+            </span>
+            <span class="collapse-pill"
+              >{{ openSections.memory ? '收起' : '展开' }}<i>{{ openSections.memory ? '⌃' : '⌄' }}</i></span
+            >
+          </button>
         </header>
-        <div v-if="overview.memories.length" class="memory-list">
-          <article v-for="item in overview.memories" :key="item.id" class="memory-card">
-            <div class="memory-card-head">
-              <span class="memory-kind" :class="{ pinned: item.pinned }">{{
-                item.pinned ? '已置顶' : kindLabel(item.kind)
-              }}</span>
-              <small v-if="item.trigger_text">{{ item.trigger_text }}</small>
-            </div>
-            <p>{{ item.content }}</p>
-            <div v-if="item.evidence_trade_ids.length" class="memory-evidence">
-              证据：{{
-                item.evidence_trade_ids
-                  .slice(0, 8)
-                  .map((id) => '#' + id)
-                  .join('、')
-              }}
-            </div>
-            <div class="memory-actions">
-              <n-button size="tiny" @click="toggleMemoryPin(item)">{{ item.pinned ? '取消置顶' : '置顶' }}</n-button>
-              <n-button size="tiny" @click="openMemory(item)">编辑</n-button>
-              <n-button size="tiny" type="error" quaternary @click="removeMemory(item)">删除</n-button>
-            </div>
-          </article>
-        </div>
-        <div v-else class="empty-box compact">
-          <strong>记忆库还是空的</strong>
-          <p>生成 AI 日评会自动沉淀候选记忆；你也可以手动新增或置顶一条纪律承诺。</p>
+        <div v-show="openSections.memory" class="collapsible-body">
+          <div class="block-body-toolbar memory-toolbar">
+            <span class="field-hint">生成 AI 日评会自动沉淀候选记忆；手动新增或置顶一条纪律承诺。</span>
+            <n-button size="small" type="primary" secondary @click="openMemory()">新增记忆</n-button>
+          </div>
+          <div v-if="overview.memories.length" class="memory-list">
+            <article v-for="item in overview.memories" :key="item.id" class="memory-card">
+              <div class="memory-card-head">
+                <span class="memory-kind" :class="{ pinned: item.pinned }">{{
+                  item.pinned ? '已置顶' : kindLabel(item.kind)
+                }}</span>
+                <small v-if="item.trigger_text">{{ item.trigger_text }}</small>
+              </div>
+              <p>{{ item.content }}</p>
+              <div v-if="item.evidence_trade_ids.length" class="memory-evidence">
+                证据：{{
+                  item.evidence_trade_ids
+                    .slice(0, 8)
+                    .map((id) => '#' + id)
+                    .join('、')
+                }}
+              </div>
+              <div class="memory-actions">
+                <n-button size="tiny" @click="toggleMemoryPin(item)">{{ item.pinned ? '取消置顶' : '置顶' }}</n-button>
+                <n-button size="tiny" @click="openMemory(item)">编辑</n-button>
+                <n-button size="tiny" type="error" quaternary @click="removeMemory(item)">删除</n-button>
+              </div>
+            </article>
+          </div>
+          <div v-else class="empty-box compact">
+            <strong>记忆库还是空的</strong>
+            <p>生成 AI 日评会自动沉淀候选记忆；你也可以手动新增或置顶一条纪律承诺。</p>
+          </div>
         </div>
       </section>
 
-      <!-- 5. 历史补标 -->
-      <section class="panel discipline-block">
-        <header class="block-head">
-          <div>
-            <h3>历史补标</h3>
-            <p>给最近交易打错误标签；虚线高亮的“待确认”标签来自规则特征建议，点一下即可采纳</p>
-          </div>
-          <n-button
-            type="primary"
-            size="small"
-            :disabled="!dirtyUpdates.length"
-            :loading="savingTags"
-            @click="saveTags"
+      <section id="disc-sec-label" class="panel discipline-block">
+        <header>
+          <button
+            type="button"
+            class="block-head collapsible-head"
+            :aria-expanded="openSections.label"
+            @click="toggleSection('label')"
           >
-            保存修改{{ dirtyUpdates.length ? `（${dirtyUpdates.length}）` : '' }}
-          </n-button>
+            <span class="block-head-text">
+              <strong>历史补标</strong>
+              <small>{{ labelSummary }}</small>
+            </span>
+            <span class="collapse-pill"
+              >{{ openSections.label ? '收起' : '展开' }}<i>{{ openSections.label ? '⌃' : '⌄' }}</i></span
+            >
+          </button>
         </header>
-        <div v-if="overview.label_trades.length" class="label-trade-list">
-          <article v-for="trade in visibleLabelTrades" :key="trade.id" class="label-trade-card">
-            <div class="label-trade-top">
-              <span class="trade-id">#{{ trade.id }}</span>
-              <span>{{ clockRange(trade) }}</span>
-              <strong>{{ trade.symbol }}</strong>
-              <span>{{ trade.direction }} · {{ trade.lots }} 手</span>
-              <b class="label-pnl" :class="pnlClass(trade.return_amount)">{{ money(trade.return_amount) }}</b>
-            </div>
-            <div class="label-trade-meta">
-              <span class="full-date">{{ trade.entry_time.slice(0, 10) }}</span>
-              <n-button
-                v-if="trade.suggested_tags.length"
-                size="tiny"
-                quaternary
-                type="warning"
-                @click="applySuggested(trade)"
-                >全部采纳建议</n-button
-              >
-            </div>
-            <div class="tag-chip-list">
-              <button
-                v-for="tag in tagOptions"
-                :key="tag"
-                type="button"
-                class="tag-chip"
-                :class="{ selected: isTagSelected(trade.id, tag), suggested: isSuggested(trade, tag) }"
-                @click="toggleTag(trade.id, tag)"
-              >
-                {{ tag }}<small v-if="isSuggested(trade, tag)">待确认</small>
-              </button>
-            </div>
-          </article>
-        </div>
-        <div v-else class="empty-box compact"><strong>还没有交易记录</strong></div>
-        <div v-if="overview.label_trades.length > 15" class="label-more">
-          <n-button text type="primary" @click="showAllLabels = !showAllLabels">
-            {{ showAllLabels ? '收起' : `展开最近 ${overview.label_trades.length} 笔` }}
-          </n-button>
+        <div v-show="openSections.label" class="collapsible-body">
+          <div class="block-body-toolbar label-toolbar">
+            <span class="field-hint">虚线高亮的“待确认”标签来自规则特征建议，点一下即可采纳。</span>
+            <n-button
+              type="primary"
+              size="small"
+              :disabled="!dirtyUpdates.length"
+              :loading="savingTags"
+              @click="saveTags"
+            >
+              保存修改{{ dirtyUpdates.length ? `（${dirtyUpdates.length}）` : '' }}
+            </n-button>
+          </div>
+          <div v-if="overview.label_trades.length" class="label-trade-list">
+            <article v-for="trade in visibleLabelTrades" :key="trade.id" class="label-trade-card">
+              <div class="label-trade-top">
+                <span class="trade-id">#{{ trade.id }}</span>
+                <span>{{ clockRange(trade) }}</span>
+                <strong>{{ trade.symbol }}</strong>
+                <span>{{ trade.direction }} · {{ trade.lots }} 手</span>
+                <b class="label-pnl" :class="pnlClass(trade.return_amount)">{{ money(trade.return_amount) }}</b>
+              </div>
+              <div class="label-trade-meta">
+                <span class="full-date">{{ trade.entry_time.slice(0, 10) }}</span>
+                <n-button
+                  v-if="trade.suggested_tags.length"
+                  size="tiny"
+                  quaternary
+                  type="warning"
+                  @click="applySuggested(trade)"
+                  >全部采纳建议</n-button
+                >
+              </div>
+              <div class="tag-chip-list">
+                <button
+                  v-for="tag in tagOptions"
+                  :key="tag"
+                  type="button"
+                  class="tag-chip"
+                  :class="{ selected: isTagSelected(trade.id, tag), suggested: isSuggested(trade, tag) }"
+                  @click="toggleTag(trade.id, tag)"
+                >
+                  {{ tag }}<small v-if="isSuggested(trade, tag)">待确认</small>
+                </button>
+              </div>
+            </article>
+          </div>
+          <div v-else class="empty-box compact"><strong>还没有交易记录</strong></div>
+          <div v-if="overview.label_trades.length > 15" class="label-more">
+            <n-button text type="primary" @click="showAllLabels = !showAllLabels">
+              {{ showAllLabels ? '收起' : `展开最近 ${overview.label_trades.length} 笔` }}
+            </n-button>
+          </div>
         </div>
       </section>
     </template>

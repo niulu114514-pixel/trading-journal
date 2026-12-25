@@ -99,6 +99,19 @@ const uploadingNote = ref(false)
 const context = ref<ContextPayload | null>(null)
 const failure = ref('')
 const overviewRefresh = ref(0)
+type OverviewExpose = {
+  openSection: (key: 'cooling' | 'errors' | 'recent' | 'memory' | 'label') => void
+  setAllSections: (open: boolean) => void
+}
+const overviewRef = ref<OverviewExpose | null>(null)
+const showAllReviewTrades = ref(false)
+const reviewTradeItems = computed(() => review.value?.review?.trades || [])
+const visibleReviewTrades = computed(() =>
+  showAllReviewTrades.value ? reviewTradeItems.value : reviewTradeItems.value.slice(0, 5)
+)
+function scrollToDaily() {
+  document.getElementById('disc-daily-review')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
 let initialDateResolved = false
 
 const summary = computed(() => context.value?.summary)
@@ -202,6 +215,7 @@ async function analyze(skipConfirm = false) {
     await api.post<ReviewData>('/discipline/reviews', { date: date.value })
     await load()
     overviewRefresh.value += 1
+    showAllReviewTrades.value = false
     const failedNote = context.value?.review?.note_error
     if (context.value?.review?.note_memo_id) message.success('AI 复盘完成，已上传到笔记')
     else if (failedNote) message.warning('AI 复盘完成，但笔记上传失败：' + failedNote)
@@ -230,201 +244,234 @@ async function retryUpload() {
 }
 
 onMounted(load)
-watch(date, () => void load())
+watch(date, () => {
+  showAllReviewTrades.value = false
+  void load()
+})
 </script>
 
 <template>
   <div class="discipline-panel">
-    <DisciplineOverview :date="date" :reviewing="analyzing" :refresh-key="overviewRefresh" @reanalyze="analyze()" />
-    <div class="panel discipline-toolbar">
-      <div class="discipline-intro">
-        <strong>纪律复盘</strong>
-        <p>
-          AI 会分析当天全部交易，并拉取当天及前两天的 1 分钟 K 线作为背景来指正执行问题。K
-          线只在分析时临时使用，不保存到数据库；分析完成后自动上传到笔记
-          <code>#交易日志/纪律复盘</code> 方便阅读。
-        </p>
-        <div class="discipline-config">
-          <span class="discipline-pill" :class="context?.config.yaf_note ? 'ok' : 'warn'">{{
-            context?.config.yaf_note ? '笔记：已连接' : '笔记：未配置'
-          }}</span>
-          <span class="discipline-pill" :class="context?.config.market ? 'ok' : 'warn'">{{
-            context?.config.market ? '行情：FX 行情 MCP' : '行情：未配置'
-          }}</span>
-          <span class="discipline-pill">K 线不落库</span>
-        </div>
-      </div>
-      <div class="discipline-controls">
-        <label>
-          <span>复盘日期</span>
-          <input v-model="date" class="native-input" type="date" :max="today" aria-label="选择复盘日期" />
-        </label>
-        <n-button type="primary" :loading="analyzing" :disabled="loading || !hasTrades" @click="analyze()">
-          {{ review ? '重新分析' : '分析这一天' }}
-        </n-button>
-      </div>
-      <div v-if="recent.length" class="discipline-history">
-        <span>已有复盘</span>
-        <button
-          v-for="item in recent.slice(0, 8)"
-          :key="item.trade_date"
-          type="button"
-          :class="{ active: item.trade_date === date }"
-          @click="selectDate(item.trade_date)"
-        >
-          {{ item.trade_date.slice(5) }}
-        </button>
-      </div>
-    </div>
-
-    <div v-if="loading" class="loading-center" style="min-height: 220px"><n-spin size="large" /></div>
-    <template v-else>
-      <div v-if="failure" class="discipline-error panel">{{ failure }}</div>
-
-      <div v-if="review && analyzing" class="panel discipline-analyzing">
-        <n-spin size="small" /><span>正在重新拉取 K 线并调用 AI 分析，请稍候…</span>
-      </div>
-
-      <template v-if="summary">
-        <div class="discipline-stats">
-          <div class="panel">
-            <span>当日交易</span><strong>{{ summary.total }}</strong
-            ><small>已出结果 {{ summary.closed }} · 待定 {{ summary.pending }}</small>
-          </div>
-          <div class="panel">
-            <span>净盈亏</span><strong :class="pnlClass(summary.net)">{{ money(summary.net) }}</strong
-            ><small>胜 {{ summary.wins }} / 负 {{ summary.losses }} / 平 {{ summary.flats }}</small>
-          </div>
-          <div class="panel">
-            <span>胜率</span><strong>{{ summary.win_rate }}%</strong><small>已出结果交易口径</small>
-          </div>
-          <div class="panel">
-            <span>盈亏比（利润因子）</span><strong>{{ summary.payoff === null ? '—' : summary.payoff }}</strong
-            ><small>总盈利 ÷ 总亏损</small>
-          </div>
-          <div class="panel">
-            <span>总手数</span><strong>{{ summary.total_lots }}</strong
-            ><small>连亏 {{ summary.max_loss_streak }} 笔 · 亏后加码 {{ summary.after_loss_lot_increase }} 次</small>
+    <nav class="panel discipline-jump-bar" aria-label="纪律复盘快捷跳转">
+      <button type="button" class="jump-primary" @click="scrollToDaily">当日复盘</button>
+      <button type="button" @click="overviewRef?.openSection('cooling')">降温卡</button>
+      <button type="button" @click="overviewRef?.openSection('errors')">错误档案</button>
+      <button type="button" @click="overviewRef?.openSection('recent')">近期错误</button>
+      <button type="button" @click="overviewRef?.openSection('memory')">AI 记忆</button>
+      <button type="button" @click="overviewRef?.openSection('label')">历史补标</button>
+    </nav>
+    <div id="disc-daily-review" class="discipline-daily-wrap">
+      <div class="panel discipline-toolbar">
+        <div class="discipline-intro">
+          <strong>纪律复盘</strong>
+          <p>
+            AI 会分析当天全部交易，并拉取当天及前两天的 1 分钟 K 线作为背景来指正执行问题。K
+            线只在分析时临时使用，不保存到数据库；分析完成后自动上传到笔记
+            <code>#交易日志/纪律复盘</code> 方便阅读。
+          </p>
+          <div class="discipline-config">
+            <span class="discipline-pill" :class="context?.config.yaf_note ? 'ok' : 'warn'">{{
+              context?.config.yaf_note ? '笔记：已连接' : '笔记：未配置'
+            }}</span>
+            <span class="discipline-pill" :class="context?.config.market ? 'ok' : 'warn'">{{
+              context?.config.market ? '行情：FX 行情 MCP' : '行情：未配置'
+            }}</span>
+            <span class="discipline-pill">K 线不落库</span>
           </div>
         </div>
-      </template>
-
-      <div v-if="!hasTrades" class="panel empty-box discipline-empty">
-        <strong>这一天没有交易记录</strong>
-        <p>换一个日期，或者先去交易记录里录入当天的交易。</p>
+        <div class="discipline-controls">
+          <label>
+            <span>复盘日期</span>
+            <input v-model="date" class="native-input" type="date" :max="today" aria-label="选择复盘日期" />
+          </label>
+          <n-button type="primary" :loading="analyzing" :disabled="loading || !hasTrades" @click="analyze()">
+            {{ review ? '重新分析' : '分析这一天' }}
+          </n-button>
+        </div>
+        <div v-if="recent.length" class="discipline-history">
+          <span>已有复盘</span>
+          <button
+            v-for="item in recent.slice(0, 8)"
+            :key="item.trade_date"
+            type="button"
+            :class="{ active: item.trade_date === date }"
+            @click="selectDate(item.trade_date)"
+          >
+            {{ item.trade_date.slice(5) }}
+          </button>
+        </div>
       </div>
 
-      <template v-else-if="review && review.review">
-        <div class="panel discipline-result-head">
-          <div class="discipline-verdict">
-            <n-tag :type="verdictType(review.verdict)" size="large" round>{{ verdictLabel(review.verdict) }}</n-tag>
-            <div>
-              <strong>{{ date }} 纪律复盘</strong>
-              <small
-                >{{ review.updated_at }} · {{ review.model || 'AI' }} · {{ review.data_source || '无行情数据' }}</small
-              >
+      <div v-if="loading" class="loading-center" style="min-height: 220px"><n-spin size="large" /></div>
+      <template v-else>
+        <div v-if="failure" class="discipline-error panel">{{ failure }}</div>
+
+        <div v-if="review && analyzing" class="panel discipline-analyzing">
+          <n-spin size="small" /><span>正在重新拉取 K 线并调用 AI 分析，请稍候…</span>
+        </div>
+
+        <template v-if="summary">
+          <div class="discipline-stats">
+            <div class="panel">
+              <span>当日交易</span><strong>{{ summary.total }}</strong
+              ><small>已出结果 {{ summary.closed }} · 待定 {{ summary.pending }}</small>
+            </div>
+            <div class="panel">
+              <span>净盈亏</span><strong :class="pnlClass(summary.net)">{{ money(summary.net) }}</strong
+              ><small>胜 {{ summary.wins }} / 负 {{ summary.losses }} / 平 {{ summary.flats }}</small>
+            </div>
+            <div class="panel">
+              <span>胜率</span><strong>{{ summary.win_rate }}%</strong><small>已出结果交易口径</small>
+            </div>
+            <div class="panel">
+              <span>盈亏比（利润因子）</span><strong>{{ summary.payoff === null ? '—' : summary.payoff }}</strong
+              ><small>总盈利 ÷ 总亏损</small>
+            </div>
+            <div class="panel">
+              <span>总手数</span><strong>{{ summary.total_lots }}</strong
+              ><small>连亏 {{ summary.max_loss_streak }} 笔 · 亏后加码 {{ summary.after_loss_lot_increase }} 次</small>
             </div>
           </div>
-          <div class="discipline-note-state">
-            <template v-if="review.note_memo_id">
-              <n-tag type="success" :bordered="false">已上传到笔记</n-tag>
-              <small>标签 #交易日志/纪律复盘</small>
-            </template>
-            <template v-else>
-              <n-tag type="warning" :bordered="false">尚未上传笔记</n-tag>
-              <small v-if="review.note_error">{{ review.note_error }}</small>
-              <n-button size="small" :loading="uploadingNote" @click="retryUpload">重新上传笔记</n-button>
-            </template>
-          </div>
+        </template>
+
+        <div v-if="!hasTrades" class="panel empty-box discipline-empty">
+          <strong>这一天没有交易记录</strong>
+          <p>换一个日期，或者先去交易记录里录入当天的交易。</p>
         </div>
 
-        <div v-if="review.kline_meta?.warnings?.length" class="discipline-warnings">
-          <span v-for="(warning, index) in review.kline_meta.warnings" :key="index">· {{ warning }}</span>
-        </div>
-
-        <div class="panel discipline-summary">
-          <h3>今日结论</h3>
-          <p>{{ review.review.summary }}</p>
-          <div v-if="review.review.cooling_line" class="cooling-line">
-            <span>降温提醒</span>
-            <strong>{{ review.review.cooling_line }}</strong>
-          </div>
-        </div>
-
-        <div v-if="review.review.problems.length" class="discipline-problems">
-          <article v-for="(problem, index) in review.review.problems" :key="index" class="panel discipline-problem">
-            <div class="problem-head">
-              <span class="problem-index">{{ index + 1 }}</span>
-              <h3>{{ problem.title }}</h3>
-              <n-tag size="small" :type="severityType(problem.severity)" :bordered="false">{{
-                severityLabel(problem.severity)
-              }}</n-tag>
+        <template v-else-if="review && review.review">
+          <div class="panel discipline-result-head">
+            <div class="discipline-verdict">
+              <n-tag :type="verdictType(review.verdict)" size="large" round>{{ verdictLabel(review.verdict) }}</n-tag>
+              <div>
+                <strong>{{ date }} 纪律复盘</strong>
+                <small
+                  >{{ review.updated_at }} · {{ review.model || 'AI' }} ·
+                  {{ review.data_source || '无行情数据' }}</small
+                >
+              </div>
             </div>
-            <div v-if="problem.trade_ids.length" class="problem-ids">
-              <span v-for="id in problem.trade_ids" :key="id">#{{ id }}</span>
-            </div>
-            <p v-if="problem.detail"><b>证据</b>{{ problem.detail }}</p>
-            <p v-if="problem.fix"><b>改法</b>{{ problem.fix }}</p>
-          </article>
-        </div>
-
-        <div v-if="review.review.trades.length" class="panel discipline-trades">
-          <div class="panel-head">
-            <div>
-              <h3>逐笔指正</h3>
-              <span class="subtle">共 {{ review.review.trades.length }} 笔</span>
+            <div class="discipline-note-state">
+              <template v-if="review.note_memo_id">
+                <n-tag type="success" :bordered="false">已上传到笔记</n-tag>
+                <small>标签 #交易日志/纪律复盘</small>
+              </template>
+              <template v-else>
+                <n-tag type="warning" :bordered="false">尚未上传笔记</n-tag>
+                <small v-if="review.note_error">{{ review.note_error }}</small>
+                <n-button size="small" :loading="uploadingNote" @click="retryUpload">重新上传笔记</n-button>
+              </template>
             </div>
           </div>
-          <div class="discipline-trade-list">
-            <article v-for="item in review.review.trades" :key="item.trade_id" class="discipline-trade">
-              <div class="discipline-trade-top">
-                <span class="trade-id">#{{ item.trade_id }}</span>
-                <template v-if="tradeMap.get(item.trade_id)">
-                  <time
-                    >{{ clock(tradeMap.get(item.trade_id)!.entry_time)
-                    }}<template v-if="tradeMap.get(item.trade_id)!.exit_time"
-                      >–{{ clock(tradeMap.get(item.trade_id)!.exit_time) }}</template
-                    ></time
-                  >
-                  <strong>{{ tradeMap.get(item.trade_id)!.symbol }}</strong>
-                  <span>{{ tradeMap.get(item.trade_id)!.direction }} · {{ tradeMap.get(item.trade_id)!.lots }} 手</span>
-                  <b :class="pnlClass(tradeMap.get(item.trade_id)!.return_amount)">{{
-                    money(tradeMap.get(item.trade_id)!.return_amount)
-                  }}</b>
-                </template>
-                <n-tag size="small" :type="tradeVerdictType(item.verdict)" :bordered="false">{{
-                  tradeVerdictLabel(item.verdict)
+
+          <div v-if="review.kline_meta?.warnings?.length" class="discipline-warnings">
+            <span v-for="(warning, index) in review.kline_meta.warnings" :key="index">· {{ warning }}</span>
+          </div>
+
+          <div class="panel discipline-summary">
+            <h3>今日结论</h3>
+            <p>{{ review.review.summary }}</p>
+            <div v-if="review.review.cooling_line" class="cooling-line">
+              <span>降温提醒</span>
+              <strong>{{ review.review.cooling_line }}</strong>
+            </div>
+          </div>
+
+          <div v-if="review.review.problems.length" class="discipline-problems">
+            <article v-for="(problem, index) in review.review.problems" :key="index" class="panel discipline-problem">
+              <div class="problem-head">
+                <span class="problem-index">{{ index + 1 }}</span>
+                <h3>{{ problem.title }}</h3>
+                <n-tag size="small" :type="severityType(problem.severity)" :bordered="false">{{
+                  severityLabel(problem.severity)
                 }}</n-tag>
               </div>
-              <div v-if="item.issues.length" class="trade-issues">
-                <span v-for="issue in item.issues" :key="issue">{{ issue }}</span>
+              <div v-if="problem.trade_ids.length" class="problem-ids">
+                <span v-for="id in problem.trade_ids" :key="id">#{{ id }}</span>
               </div>
-              <p v-if="item.comment">{{ item.comment }}</p>
+              <p v-if="problem.detail"><b>证据</b>{{ problem.detail }}</p>
+              <p v-if="problem.fix"><b>改法</b>{{ problem.fix }}</p>
             </article>
           </div>
-        </div>
 
-        <div v-if="review.review.tomorrow_rules.length" class="panel discipline-rules">
-          <h3>明日规则</h3>
-          <ul>
-            <li v-for="(rule, index) in review.review.tomorrow_rules" :key="index">{{ rule }}</li>
-          </ul>
+          <div v-if="review.review.trades.length" class="panel discipline-trades">
+            <div class="panel-head">
+              <div>
+                <h3>逐笔指正</h3>
+                <span class="subtle">共 {{ review.review.trades.length }} 笔</span>
+              </div>
+              <n-button
+                v-if="review.review.trades.length > 5"
+                size="small"
+                quaternary
+                type="primary"
+                @click="showAllReviewTrades = !showAllReviewTrades"
+                >{{ showAllReviewTrades ? '收起列表' : `展开全部 ${review.review.trades.length} 笔` }}</n-button
+              >
+            </div>
+            <div class="discipline-trade-list">
+              <article v-for="item in visibleReviewTrades" :key="item.trade_id" class="discipline-trade">
+                <div class="discipline-trade-top">
+                  <span class="trade-id">#{{ item.trade_id }}</span>
+                  <template v-if="tradeMap.get(item.trade_id)">
+                    <time
+                      >{{ clock(tradeMap.get(item.trade_id)!.entry_time)
+                      }}<template v-if="tradeMap.get(item.trade_id)!.exit_time"
+                        >–{{ clock(tradeMap.get(item.trade_id)!.exit_time) }}</template
+                      ></time
+                    >
+                    <strong>{{ tradeMap.get(item.trade_id)!.symbol }}</strong>
+                    <span
+                      >{{ tradeMap.get(item.trade_id)!.direction }} · {{ tradeMap.get(item.trade_id)!.lots }} 手</span
+                    >
+                    <b :class="pnlClass(tradeMap.get(item.trade_id)!.return_amount)">{{
+                      money(tradeMap.get(item.trade_id)!.return_amount)
+                    }}</b>
+                  </template>
+                  <n-tag size="small" :type="tradeVerdictType(item.verdict)" :bordered="false">{{
+                    tradeVerdictLabel(item.verdict)
+                  }}</n-tag>
+                </div>
+                <div v-if="item.issues.length" class="trade-issues">
+                  <span v-for="issue in item.issues" :key="issue">{{ issue }}</span>
+                </div>
+                <p v-if="item.comment">{{ item.comment }}</p>
+              </article>
+            </div>
+          </div>
+
+          <div v-if="review.review.tomorrow_rules.length" class="panel discipline-rules">
+            <h3>明日规则</h3>
+            <ul>
+              <li v-for="(rule, index) in review.review.tomorrow_rules" :key="index">{{ rule }}</li>
+            </ul>
+          </div>
+        </template>
+
+        <div v-else-if="hasTrades && !review" class="panel discipline-prompt">
+          <n-spin v-if="analyzing" size="small" />
+          <div>
+            <strong>{{ analyzing ? '正在分析…' : '这一天还没做纪律复盘' }}</strong>
+            <p>
+              {{
+                analyzing
+                  ? '正在拉取当天及前两天的 1 分钟 K 线，并让 AI 逐笔指正今天的问题，通常需要 10–30 秒。'
+                  : `当天有 ${summary?.total || 0} 笔交易，点击“分析这一天”生成复盘；完成后会自动保存到笔记。`
+              }}
+            </p>
+          </div>
         </div>
       </template>
+    </div>
 
-      <div v-else-if="hasTrades && !review" class="panel discipline-prompt">
-        <n-spin v-if="analyzing" size="small" />
-        <div>
-          <strong>{{ analyzing ? '正在分析…' : '这一天还没做纪律复盘' }}</strong>
-          <p>
-            {{
-              analyzing
-                ? '正在拉取当天及前两天的 1 分钟 K 线，并让 AI 逐笔指正今天的问题，通常需要 10–30 秒。'
-                : `当天有 ${summary?.total || 0} 笔交易，点击“分析这一天”生成复盘；完成后会自动保存到笔记。`
-            }}
-          </p>
-        </div>
-      </div>
-    </template>
+    <div class="discipline-secondary">
+      <DisciplineOverview
+        ref="overviewRef"
+        :date="date"
+        :reviewing="analyzing"
+        :refresh-key="overviewRefresh"
+        @reanalyze="analyze()"
+      />
+    </div>
   </div>
 </template>

@@ -463,6 +463,15 @@ test('手机底部导航为看板/日志/纪律/图床/设置/MCP，退出登录
     for (const title of ['历史错误档案', '近期最严重错误', 'AI 记忆库', '历史补标']) {
       await expect(page.locator('.block-head').filter({ hasText: title })).toBeVisible()
     }
+    // 当日纪律复盘在扩展模块上方；历史补标默认折叠，可通过快捷按钮直接展开并跳转。
+    const dailyBox = await page.locator('#disc-daily-review').boundingBox()
+    const labelHeaderBox = await page.locator('.block-head').filter({ hasText: '历史补标' }).boundingBox()
+    expect(dailyBox!.y).toBeLessThan(labelHeaderBox!.y)
+    await expect(page.locator('.label-trade-card').first()).toBeHidden()
+    await page.locator('.discipline-jump-bar').getByRole('button', { name: '历史补标' }).click()
+    await expect(page.locator('.label-trade-card').first()).toBeVisible()
+    await page.locator('.block-head').filter({ hasText: '历史补标' }).click()
+    await expect(page.locator('.label-trade-card').first()).toBeHidden()
 
     await tabbar.locator('button').filter({ hasText: '设置' }).click()
     await expect(page).toHaveURL(/\/settings/)
@@ -498,5 +507,47 @@ test('新增交易可保存精确到秒的开平仓时间', async ({ page, conte
   expect(found).toBeTruthy()
   if (found) {
     await context.request.delete(`/api/trades/${found.id}`)
+  }
+})
+
+test('交易详情开平仓时间价格合并卡片且可单独删除复盘', async ({ page, context }) => {
+  await login(page)
+  const today = beijingDateKey()
+  const created = await context.request.post('/api/trades', {
+    data: {
+      symbol: 'XAUUSD',
+      entry_time: `${today} 11:20:05`,
+      exit_time: `${today} 11:35:40`,
+      entry_price: 2630.12,
+      exit_price: 2628.5,
+      direction: '多',
+      lots: 0.1,
+      timeframe: ['5M'],
+      return_amount: -16.2,
+      review: 'E2E 待删除复盘'
+    }
+  })
+  expect(created.status()).toBe(201)
+  const id = (await created.json()).id as number
+  try {
+    await page.goto(`/journal?trade=${id}`)
+    const detail = page.locator('.trade-detail-modal')
+    await expect(detail).toBeVisible()
+    const execCards = detail.locator('.exec-card')
+    await expect(execCards).toHaveCount(2)
+    await expect(execCards.nth(0)).toContainText(`${today} 11:20:05`)
+    await expect(execCards.nth(0)).toContainText('2,630.12')
+    await expect(execCards.nth(1)).toContainText(`${today} 11:35:40`)
+    await expect(execCards.nth(1)).toContainText('2,628.5')
+
+    await detail.getByRole('button', { name: '删除复盘' }).click()
+    await page.locator('.n-dialog').getByRole('button', { name: '删除复盘' }).click()
+    await expect(detail.getByRole('button', { name: '删除复盘' })).toHaveCount(0)
+    await expect(detail).toContainText('—')
+
+    const stored = await (await context.request.get(`/api/trades/${id}`)).json()
+    expect(stored.review).toBeNull()
+  } finally {
+    await context.request.delete(`/api/trades/${id}`)
   }
 })

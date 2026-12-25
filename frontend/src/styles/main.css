@@ -6304,3 +6304,270 @@ textarea {
     min-height: 34px;
   }
 }
+
+/* ===== 纪律页重排：主复盘在上，模块折叠 + 快捷跳转 ===== */
+.discipline-daily-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+.discipline-jump-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  overflow-x: auto;
+  background: var(--panel-glass-strong);
+  backdrop-filter: blur(10px);
+  scrollbar-width: none;
+}
+.discipline-jump-bar::-webkit-scrollbar {
+  display: none;
+}
+.discipline-jump-bar button {
+  flex: none;
+  min-height: 34px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+.discipline-jump-bar button:hover {
+  background: var(--hover);
+  color: var(--text-strong);
+}
+.discipline-jump-bar button.jump-primary {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 650;
+}
+.collapsible-head {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  flex-wrap: nowrap !important;
+  width: 100%;
+  margin: 0;
+  padding: 13px 16px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  text-align: left;
+  cursor: pointer;
+}
+.collapsible-head:hover {
+  background: var(--hover) !important;
+}
+.block-head-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+}
+.block-head-text strong {
+  color: var(--text-strong);
+  font-size: 14px;
+}
+.block-head-text small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.collapse-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--panel-2);
+  color: var(--accent-strong);
+  font-size: 11px;
+}
+.collapse-pill i {
+  font-style: normal;
+}
+.cooling-card {
+  padding: 0 !important;
+}
+.cooling-body {
+  padding: 0 17px 16px;
+}
+.cooling-reanalyze {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 11px;
+}
+.cooling-reanalyze .n-button {
+  min-height: 38px;
+}
+.block-body-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px 0;
+}
+.block-body-toolbar .field-hint {
+  max-width: 520px;
+}
+.block-body-toolbar .window-tabs {
+  width: auto;
+}
+.overview-collapse-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 3px;
+}
+.overview-collapse-bar > span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.overview-collapse-bar > div {
+  display: flex;
+  gap: 6px;
+}
+.overview-collapse-bar button {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--accent-strong);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+@media (max-width: 767px) {
+  .discipline-jump-bar {
+    top: -8px;
+    margin-bottom: 0;
+    padding: 5px;
+  }
+  .discipline-jump-bar button {
+    min-height: 38px;
+  }
+  .collapsible-head {
+    padding: 12px 13px !important;
+  }
+  .cooling-body {
+    padding: 0 13px 13px;
+  }
+  .cooling-reanalyze .n-button {
+    width: 100%;
+    min-height: 44px;
+  }
+  .block-body-toolbar .window-tabs {
+    width: 100%;
+  }
+  .block-body-toolbar .field-hint {
+    width: 100%;
+  }
+  .block-body-toolbar .n-button {
+    min-height: 40px;
+  }
+}
+
+/* ===== 交易详情：开/平仓时间价格合卡 + 复盘删除 ===== */
+.symbol-strip {
+  flex-direction: row !important;
+  align-items: center;
+  justify-content: space-between;
+}
+.trade-detail .exec-card {
+  position: relative;
+  gap: 6px !important;
+  padding: 13px 14px !important;
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--line)) !important;
+  border-radius: 12px !important;
+  background: var(--panel-2) !important;
+  overflow: hidden;
+}
+.trade-detail .exec-card::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--accent);
+}
+.trade-detail .exit-card {
+  border-color: color-mix(in srgb, var(--yellow) 28%, var(--line)) !important;
+}
+.trade-detail .exit-card::before {
+  background: var(--yellow);
+}
+.trade-detail .exec-label {
+  color: var(--muted) !important;
+  font-size: 11px !important;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+}
+.trade-detail .exec-price {
+  color: var(--text-strong) !important;
+  font:
+    700 20px/1.2 ui-monospace,
+    monospace !important;
+}
+.trade-detail .exec-time {
+  color: var(--text-2);
+  font:
+    600 11.5px/1.45 ui-monospace,
+    monospace;
+  word-break: break-all;
+}
+.review-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.trade-detail .review-detail-head .delete-review-btn {
+  min-height: 30px;
+  padding: 0 10px !important;
+  border: 1px solid color-mix(in srgb, var(--red) 35%, var(--line)) !important;
+  border-radius: 8px !important;
+  background: color-mix(in srgb, var(--red) 7%, transparent) !important;
+  color: var(--red) !important;
+  font-size: 11.5px !important;
+  font-weight: 600;
+}
+@media (max-width: 720px) {
+  .trade-detail {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 9px !important;
+  }
+  .trade-detail .wide,
+  .trade-detail .detail-image {
+    grid-column: 1 / -1 !important;
+  }
+  .trade-detail > div {
+    padding: 11px 12px !important;
+    border-radius: 11px !important;
+  }
+  .trade-detail .exec-card {
+    padding: 12px 12px 12px 14px !important;
+  }
+  .trade-detail .exec-price {
+    font-size: 18px !important;
+  }
+  .trade-detail .exec-time {
+    font-size: 11px;
+  }
+  .symbol-strip strong {
+    font-size: 14px !important;
+  }
+}

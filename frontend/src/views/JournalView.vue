@@ -70,6 +70,7 @@ function switchView(next: 'records' | 'review') {
 }
 const loading = ref(false),
   saving = ref(false),
+  deletingReview = ref(false),
   trades = ref<Trade[]>([]),
   total = ref(0),
   page = ref(1),
@@ -300,6 +301,31 @@ async function save() {
   } finally {
     saving.value = false
   }
+}
+function removeReview() {
+  const current = detail.value
+  if (!current?.id || !current.review) return
+  dialog.warning({
+    title: '删除这条复盘？',
+    content: '只会清空这笔交易的复盘反馈文字，不会删除交易记录与价格、盈亏数据。',
+    positiveText: '删除复盘',
+    negativeText: '取消',
+    async onPositiveClick() {
+      deletingReview.value = true
+      try {
+        await api.put(`/trades/${current.id}`, { review: null })
+        if (detail.value?.id === current.id) detail.value = { ...detail.value, review: null }
+        const index = trades.value.findIndex((item) => item.id === current.id)
+        if (index >= 0) trades.value[index] = { ...trades.value[index], review: null }
+        message.success('复盘已删除')
+      } catch (error) {
+        message.error(error instanceof Error ? error.message : '删除复盘失败')
+        return false
+      } finally {
+        deletingReview.value = false
+      }
+    }
+  })
 }
 async function viewTrade(row: Trade) {
   try {
@@ -800,20 +826,18 @@ onMounted(async () => {
     >
     <n-modal v-model:show="showDetail" preset="card" title="交易详情" class="form-modal trade-detail-modal"
       ><div v-if="detail" class="trade-detail">
-        <div>
-          <span>品种</span><strong>{{ detail.symbol }} · {{ detail.direction }}</strong>
+        <div class="wide symbol-strip">
+          <span>品种与方向</span><strong>{{ detail.symbol }} · {{ detail.direction }} · {{ detail.lots }} 手</strong>
         </div>
-        <div>
-          <span>开仓时间</span><strong>{{ formatTradeTime(detail.entry_time) }}</strong>
+        <div class="exec-card entry-card">
+          <span class="exec-label">开仓</span>
+          <strong class="exec-price">{{ formatPrice(detail.entry_price) }}</strong>
+          <time class="exec-time">{{ formatTradeTime(detail.entry_time) }}</time>
         </div>
-        <div>
-          <span>平仓时间</span><strong>{{ detail.exit_time ? formatTradeTime(detail.exit_time) : '—' }}</strong>
-        </div>
-        <div>
-          <span>开仓价格</span><strong>{{ formatPrice(detail.entry_price) }}</strong>
-        </div>
-        <div>
-          <span>平仓价格</span><strong>{{ formatPrice(detail.exit_price) }}</strong>
+        <div class="exec-card exit-card">
+          <span class="exec-label">平仓</span>
+          <strong class="exec-price">{{ formatPrice(detail.exit_price) }}</strong>
+          <time class="exec-time">{{ detail.exit_time ? formatTradeTime(detail.exit_time) : '未记录平仓时间' }}</time>
         </div>
         <div>
           <span>时间级别</span><strong>{{ displayTimeframes(detail.timeframe) }}</strong>
@@ -831,8 +855,20 @@ onMounted(async () => {
           <span>交易逻辑</span>
           <p>{{ detail.trade_logic || '—' }}</p>
         </div>
-        <div class="wide">
-          <span>复盘反馈</span>
+        <div class="wide review-detail-block">
+          <div class="review-detail-head">
+            <span>复盘反馈</span>
+            <n-button
+              v-if="detail.review"
+              size="tiny"
+              text
+              type="error"
+              :loading="deletingReview"
+              class="delete-review-btn"
+              @click="removeReview"
+              >删除复盘</n-button
+            >
+          </div>
           <p>{{ detail.review || '—' }}</p>
         </div>
         <div v-if="chartForTrade(detail)" class="detail-image">
