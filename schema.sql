@@ -144,6 +144,16 @@ CREATE TABLE share_links (
   revoked_at TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE dashboard_shares (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  token TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  expires_at TEXT,
+  revoked_at TEXT,
+  access_count INTEGER NOT NULL DEFAULT 0,
+  last_accessed_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 CREATE TABLE backups (
   id TEXT PRIMARY KEY,
   label TEXT NOT NULL,
@@ -188,6 +198,8 @@ CREATE INDEX idx_image_folders_sort ON image_folders(sort_order, id);
 CREATE INDEX idx_share_links_target ON share_links(target_type, target_id, created_at DESC);
 CREATE UNIQUE INDEX idx_share_links_token ON share_links(token);
 CREATE INDEX idx_share_links_expiry ON share_links(expires_at) WHERE revoked_at IS NULL;
+CREATE UNIQUE INDEX idx_dashboard_shares_token ON dashboard_shares(token);
+CREATE INDEX idx_dashboard_shares_expiry ON dashboard_shares(expires_at) WHERE revoked_at IS NULL;
 CREATE INDEX idx_backups_created ON backups(created_at DESC);
 CREATE INDEX idx_maintenance_jobs_created ON maintenance_jobs(created_at DESC);
 CREATE INDEX idx_trades_result_entry_time ON trades(result, entry_time DESC);

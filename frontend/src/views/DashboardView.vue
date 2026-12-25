@@ -4,6 +4,8 @@ import { useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
 import EquityChart from '../components/EquityChart.vue'
+import DashboardShareDialog from '../components/DashboardShareDialog.vue'
+import { DASHBOARD_IMAGE_OPTIONS, downloadDashboardImage, type DashboardImageKind } from '../lib/download-image'
 import {
   buildEquityPoints, computeDrawdownStats, computeLosingStreak, filterTradesInRange,
   type EquityGranularity, type EquityRange, type EquityTrade
@@ -17,6 +19,8 @@ interface DayTrade { id:number; symbol:string; direction:string; lots:number; en
 
 const router = useRouter()
 const message = useMessage()
+const showShare = ref(false)
+const downloading = ref<DashboardImageKind | ''>('')
 const today = new Date()
 const loading = ref(true)
 const calendarLoading = ref(false)
@@ -189,6 +193,18 @@ async function loadEquity() {
     equityFailed.value = true
   }
 }
+async function download(kind: DashboardImageKind) {
+  if (downloading.value) return
+  downloading.value = kind
+  try {
+    await downloadDashboardImage(kind)
+    message.success('图片已开始下载')
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : '导出图片失败')
+  } finally {
+    downloading.value = ''
+  }
+}
 async function load() {
   loading.value = true
   try {
@@ -208,9 +224,18 @@ onMounted(load)
 
 <template>
   <section class="page">
-    <header class="page-head"><div><h1>数据看板</h1><p>交易绩效、收益曲线、盈亏日历与品种表现</p></div></header>
+    <header class="page-head">
+      <div><h1>数据看板</h1><p>交易绩效、收益曲线、盈亏日历与品种表现</p></div>
+      <div class="page-actions">
+        <n-button @click="showShare = true">分享看板</n-button>
+        <n-dropdown trigger="click" :options="DASHBOARD_IMAGE_OPTIONS" @select="download">
+          <n-button :loading="Boolean(downloading)" :disabled="loading">下载图片</n-button>
+        </n-dropdown>
+      </div>
+    </header>
     <div v-if="loading" class="loading-center"><n-spin size="large" /></div>
     <template v-else>
+      <div class="dashboard-export">
       <div class="metric-grid">
         <div class="panel metric-card"><div class="metric-label">总交易</div><div class="metric-value">{{ overview.total || 0 }}</div><div class="metric-note">胜 {{ overview.wins }} / 败 {{ overview.losses }} / 平 {{ overview.breakevens }}</div></div>
         <div class="panel metric-card"><div class="metric-label">总手数</div><div class="metric-value">{{ totalLots.toFixed(2) }}</div><div class="metric-note">全部交易手数合计</div></div>
@@ -261,7 +286,10 @@ onMounted(load)
           <div v-if="!symbols.length" class="empty-box"><strong>暂无品种数据</strong></div>
         </div></div>
       </div>
+      </div>
     </template>
+
+    <DashboardShareDialog v-model:show="showShare" />
 
     <n-modal v-model:show="showDay" preset="card" :title="dayTitle" class="day-modal">
       <div v-if="dayLoading" class="loading-center" style="min-height:180px"><n-spin size="small" /></div>

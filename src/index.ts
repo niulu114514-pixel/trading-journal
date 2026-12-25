@@ -28,6 +28,7 @@ import { registerStatsRoutes } from './routes/stats';
 import { registerTradeRoutes } from './routes/trades';
 import { registerMcpTokenRoutes } from './routes/mcp-tokens';
 import { registerShareRoutes } from './routes/shares';
+import { registerDashboardShareRoutes } from './routes/dashboard-shares';
 import { ensureSensitiveConfigEncrypted, getAllConfig } from './services/config';
 import { createMaintenanceJob, updateMaintenanceJob } from './services/maintenance-jobs';
 import { exportDownloadResponse, isValidExportJobId, pruneExpiredExports, readExportMeta, readExportStatus, runBackupExport } from './services/backup-export';
@@ -68,6 +69,7 @@ registerStatsRoutes(app);
 registerTradeRoutes(app, { updateMonthlyStats, rebuildMonth });
 registerMcpTokenRoutes(app);
 registerShareRoutes(app, { serveTelegramImage });
+registerDashboardShareRoutes(app);
 
 // ===================== 分享与 MCP 密钥辅助函数 =====================
 

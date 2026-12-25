@@ -64,7 +64,7 @@ function setSessionCookie(context: Context<AppEnv>, token: string): void {
 export function registerAuthRoutes(app: Hono<AppEnv>): void {
   app.use('/api/*', async (context, next) => {
     const path = context.req.path;
-    if (path === '/api/mcp' || PUBLIC_API_PATHS.has(path) || path.startsWith('/api/public/shares/')) {
+    if (path === '/api/mcp' || PUBLIC_API_PATHS.has(path) || path.startsWith('/api/public/shares/') || path.startsWith('/api/public/dashboard-shares/')) {
       await next();
       return;
     }

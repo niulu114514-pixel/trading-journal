@@ -11,6 +11,9 @@ importers:
       hono:
         specifier: ^4.13.5
         version: 4.13.5
+      html-to-image:
+        specifier: ^2.3.3
+        version: 2.3.3
       naive-ui:
         specifier: ^2.45.2
         version: 2.45.2(vue@3.5.42(typescript@5.9.3))
@@ -1141,6 +1144,7 @@ packages:
   eslint@9.39.5:
     resolution: {integrity: sha512-DgZS62aPLXKlnxILS/AYCoRvHaZeXceIzlXPkkGGzJWSow1aEk0lbTlxUSlyjC8jcaKxAdOnTDz+o1JFSBsyjw==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
+    deprecated: This version is no longer supported. Please see https://eslint.org/version-support for other options.
     hasBin: true
     peerDependencies:
       jiti: '*'
@@ -1256,6 +1260,9 @@ packages:
 
   hookable@5.5.3:
     resolution: {integrity: sha512-Yc+BQe8SvoXH1643Qez1zqLRmbA5rCL+sSmk6TVos0LWVfNIB7PGncdlId77WzLGSIB5KaWgTaNTs2lNVEI6VQ==}
+
+  html-to-image@2.3.3:
+    resolution: {integrity: sha512-lTwzePx6/J7EKJpiWJzA2PFDt/qMr6qSczD1IYpzmJNcyNwWaaSy3fhxecXODAyl1GD/aal9Ar728MCCKLOpfQ==}
 
   ignore@5.3.2:
     resolution: {integrity: sha512-hsBTNUqQTDwkWtcdYI2i06Y/nUBEsNEDJKjWdigLvegy8kDuJAS8uRlpkkcQpyEXL0Z/pjDy5HBmMjRCJ2gq+g==}
@@ -3022,6 +3029,8 @@ snapshots:
   hono@4.13.5: {}
 
   hookable@5.5.3: {}
+
+  html-to-image@2.3.3: {}
 
   ignore@5.3.2: {}
 

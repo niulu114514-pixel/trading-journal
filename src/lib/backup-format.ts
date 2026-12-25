@@ -3,7 +3,7 @@
 export const BACKUP_PREFIX = '__backups/';
 export const BACKUP_TABLES = [
   'users','app_config','settings',
-  'trades','monthly_stats','image_folders','images','daily_chart_images','share_links','mcp_tokens'
+  'trades','monthly_stats','image_folders','images','daily_chart_images','share_links','dashboard_shares','mcp_tokens'
 ] as const;
 export const BACKUP_DELETE_ORDER = [...BACKUP_TABLES].reverse();
 export type BackupTable = typeof BACKUP_TABLES[number];

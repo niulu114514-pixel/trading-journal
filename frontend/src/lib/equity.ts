@@ -339,7 +339,7 @@ function advance(time: number, step: TimeStep): number {
 }
 
 /** 每种标签至少要占的横向像素（标签宽度加留白），用来决定刻度能排多密。 */
-const MIN_TICK_GAP: Record<TimeStep['label'], number> = { day: 72, month: 60, year: 64 };
+const MIN_TICK_GAP: Record<TimeStep['label'], number> = { day: 72, month: 56, year: 64 };
 // 按笔模式的横轴标签是交易序号，最多五六位数字。
 const MIN_INDEX_GAP = 50;
 

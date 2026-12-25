@@ -153,6 +153,8 @@ describe('equity curve scales', () => {
     expect(timeTicks(at('2025-11-20'), at('2026-02-10'), 300).map(tick => tick.label)).toEqual(['2025-12', '2026-01', '2026-02']);
     // 起点在月中时，本月 1 日早于起点，第一个刻度应顺延到下个月。
     expect(timeTicks(at('2026-03-15'), at('2026-08-20'), 500).map(tick => tick.label)).toEqual(['2026-04', '2026-05', '2026-06', '2026-07', '2026-08']);
+    // 手机宽度下约四个半月的跨度仍按月标，不会因为差几个像素退化成一个刻度。
+    expect(timeTicks(at('2026-09-01'), at('2026-12-25'), 288).map(tick => tick.label)).toEqual(['2026-09', '2026-10', '2026-11', '2026-12']);
     // 同样半年：画布够宽就改标到日，放不下才退到月、再到季度。
     const wide = timeTicks(at('2026-03-15'), at('2026-08-20'), 986);
     expect(wide.length).toBeGreaterThan(5);

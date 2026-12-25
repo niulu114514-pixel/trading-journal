@@ -283,7 +283,7 @@ describe('从本地导出包导入备份', () => {
     expect(verified).toEqual([backupId]);
     const row = await env.DB.prepare('SELECT * FROM backups WHERE id=?').bind(backupId).first<Record<string, any>>();
     // 标签带「导入」前缀；原备份的「未能备份」警告带到新备份上。
-    expect(row).toMatchObject({ status: 'completed', label: '导入 · 导出测试备份', table_count: 10, row_count: 5, object_count: 2, reused_object_count: 0, error: '有 1 个文件未能备份：b.jpg：Telegram 下载失败' });
+    expect(row).toMatchObject({ status: 'completed', label: '导入 · 导出测试备份', table_count: 11, row_count: 5, object_count: 2, reused_object_count: 0, error: '有 1 个文件未能备份：b.jpg：Telegram 下载失败' });
     expect(row.total_size).toBe(Object.values({ users, trades, images }).reduce((sum, list) => sum + encoder.encode(JSON.stringify(list)).length, 0) + png.length + jpeg.length);
 
     const root = `__backups/${backupId}`;
