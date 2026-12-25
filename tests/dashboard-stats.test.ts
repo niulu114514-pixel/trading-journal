@@ -102,4 +102,28 @@ describe('dashboard statistics', () => {
     const response = await SELF.fetch('https://example.com/api/stats/day?date=2026-12-09');
     expect(response.status).toBe(401);
   });
+
+  it('feeds the equity curve with closed trades in chronological order', async () => {
+    const cookie = await setupOwner();
+
+    const data = await (await SELF.fetch('https://example.com/api/stats/equity', { headers: { Cookie: cookie } })).json<{
+      trades: { id: number; symbol: string; entry_time: string; return_amount: number; result: string }[];
+    }>();
+    // 最早的一笔排在最前；还没填结果的那笔不参与累计。
+    expect(data.trades.map(trade => trade.entry_time)).toEqual(['2026-12-08 16:00:00', '2026-12-09 10:00:00', '2026-12-09 14:00:00']);
+    expect(data.trades.map(trade => trade.return_amount)).toEqual([0, 50, -30]);
+    expect(data.trades.map(trade => trade.symbol)).toEqual(['EURUSD', 'XAUUSD', 'XAUUSD']);
+    // 同一天内按录入先后（id）排列，保证曲线在日内也是按实际顺序累计的。
+    expect(data.trades[1].id).toBeLessThan(data.trades[2].id);
+
+    // 区间左闭右开：to 当天的交易不算在内。
+    const ranged = await (await SELF.fetch('https://example.com/api/stats/equity?from=2026-12-09&to=2026-12-10', { headers: { Cookie: cookie } })).json<{ trades: unknown[] }>();
+    expect(ranged.trades).toHaveLength(2);
+    const openEnded = await (await SELF.fetch('https://example.com/api/stats/equity?from=2026-12-09', { headers: { Cookie: cookie } })).json<{ trades: unknown[] }>();
+    expect(openEnded.trades).toHaveLength(2);
+
+    expect((await SELF.fetch('https://example.com/api/stats/equity?from=2026-02-30', { headers: { Cookie: cookie } })).status).toBe(400);
+    expect((await SELF.fetch('https://example.com/api/stats/equity?from=2026-12-10&to=2026-12-01', { headers: { Cookie: cookie } })).status).toBe(400);
+    expect((await SELF.fetch('https://example.com/api/stats/equity')).status).toBe(401);
+  });
 });

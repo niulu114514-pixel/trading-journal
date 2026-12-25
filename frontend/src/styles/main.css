@@ -313,3 +313,52 @@ button, input, textarea { font: inherit; }
   .system-choice{flex:0 0 210px;width:210px;margin:0}
   .system-choices .empty-box{flex:1;min-height:110px}
 }
+
+/* ===== 收益曲线：累计盈亏，纯 SVG 绘制 ===== */
+.equity-panel{overflow:hidden}
+.equity-head{gap:12px;flex-wrap:wrap}
+.equity-switch{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.equity-segments{display:inline-flex;padding:2px;border:1px solid var(--line);border-radius:7px;background:#0c1119}
+.equity-segments button{border:0;border-radius:5px;background:transparent;color:var(--muted);padding:3px 9px;font-size:11px;line-height:18px;cursor:pointer;white-space:nowrap}
+.equity-segments button:hover{color:#dce4ef}
+.equity-segments button.active{background:rgba(62,201,197,.14);color:#73dcd8}
+.equity-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-bottom:1px solid var(--line)}
+.equity-stat{min-width:0;padding:12px 16px;border-right:1px solid var(--line)}
+.equity-stat:last-child{border-right:0}
+.equity-stat>span{display:block;color:var(--muted);font-size:11px}
+.equity-stat>strong{display:block;margin-top:3px;color:#e9eef6;font:650 17px ui-monospace,monospace;overflow-wrap:anywhere}
+.equity-stat>small{display:block;margin-top:2px;color:var(--muted);font-size:10.5px;line-height:1.45;overflow-wrap:anywhere}
+.equity-body{padding:6px 12px 10px}
+/* 曲线颜色跟随区间整体盈亏，与看板其它盈亏数字的着色一致。 */
+.equity-chart{--equity-color:var(--green);--equity-rgb:53,199,122;position:relative;height:300px;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.equity-chart.is-negative{--equity-color:var(--red);--equity-rgb:239,98,98}
+.equity-chart svg{display:block;outline:none;cursor:crosshair}
+.equity-chart svg:focus-visible{border-radius:8px;box-shadow:inset 0 0 0 1px rgba(62,201,197,.55)}
+.equity-grid{stroke:rgba(255,255,255,.055)}
+.equity-grid.zero{stroke:rgba(255,255,255,.22);stroke-dasharray:3 4}
+.equity-axis-label{fill:#7c879b;font:10px ui-monospace,monospace}
+.equity-line{fill:none;stroke:var(--equity-color);stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+.equity-stop-top{stop-color:rgb(var(--equity-rgb));stop-opacity:.27}
+.equity-stop-bottom{stop-color:rgb(var(--equity-rgb));stop-opacity:0}
+.equity-last-halo{fill:rgb(var(--equity-rgb));opacity:.18}
+.equity-last-dot{fill:var(--equity-color);stroke:#090d14;stroke-width:1.5}
+.equity-last-label{fill:var(--equity-color);font:700 11px ui-monospace,monospace}
+.equity-cursor{stroke:rgba(62,201,197,.6);stroke-width:1;stroke-dasharray:2 3}
+.equity-dot{fill:var(--equity-color);stroke:#090d14;stroke-width:1.5}
+.equity-tooltip{position:absolute;z-index:5;pointer-events:none;min-width:138px;padding:9px 11px;border:1px solid #2b3850;border-radius:8px;background:rgba(13,19,28,.97);box-shadow:0 10px 28px rgba(0,0,0,.45);color:#cdd5e1;font-size:11px;line-height:1.7}
+.equity-tooltip-title{display:block;margin-bottom:2px;color:#e9eef6;font-size:12px}
+.equity-tooltip-row{display:flex;justify-content:space-between;gap:16px}
+.equity-tooltip-row span{color:var(--muted)}
+.equity-tooltip-row b{font:600 11px ui-monospace,monospace}
+.equity-tooltip-detail{display:block;margin-top:3px;padding-top:4px;border-top:1px solid var(--line);color:var(--muted);font-size:10.5px}
+.equity-empty{min-height:230px}
+@media(max-width:720px){
+  .equity-stats{grid-template-columns:1fr 1fr}
+  .equity-stat{padding:11px 13px}
+  .equity-stat:nth-child(2){border-right:0}
+  .equity-stat:nth-child(-n+2){border-bottom:1px solid var(--line)}
+  .equity-stat>strong{font-size:16px}
+  .equity-chart{height:248px}
+  .equity-body{padding:4px 6px 8px}
+  .equity-tooltip{min-width:128px;padding:8px 10px}
+}

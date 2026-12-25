@@ -3,6 +3,11 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
+import EquityChart from '../components/EquityChart.vue'
+import {
+  buildEquityPoints, computeDrawdownStats, computeLosingStreak, filterTradesInRange,
+  type EquityGranularity, type EquityRange, type EquityTrade
+} from '../lib/equity'
 
 interface Overview { total: number; total_return: number; wins: number; losses: number; breakevens: number; avg_rr: number; expectancy:number; gross_profit:number; gross_loss:number; best_trade:number; worst_trade:number; snapshot_trades:number; total_lots:number; avg_win:number; avg_loss:number; rr_count:number; system_linked:number }
 interface SeriesItem { period: string; trades: number; wins: number; losses: number; total_return: number }
@@ -28,6 +33,18 @@ const daySummary = ref<DaySummary | null>(null)
 const dayTrades = ref<DayTrade[]>([])
 let dayRequest = 0
 
+// 收益曲线：接口一次性取回全部已出结果的交易，切换时间范围 / 粒度都在前端即时重算。
+const equityTrades = ref<EquityTrade[]>([])
+const equityFailed = ref(false)
+const equityRange = ref<EquityRange>('all')
+const equityGranularity = ref<EquityGranularity>('day')
+const equityRanges: Array<{ value: EquityRange; label: string }> = [
+  { value: 'all', label: '全部' }, { value: 'ytd', label: '今年' }, { value: '90d', label: '近 90 天' }, { value: '30d', label: '近 30 天' }
+]
+const equityGranularities: Array<{ value: EquityGranularity; label: string }> = [
+  { value: 'day', label: '按日' }, { value: 'trade', label: '按笔' }
+]
+
 const winRate = computed(() => overview.value.total ? overview.value.wins / overview.value.total * 100 : 0)
 const profitFactor = computed(() => overview.value.gross_loss ? overview.value.gross_profit / overview.value.gross_loss : overview.value.gross_profit ? Infinity : 0)
 const totalLots = computed(() => Number(overview.value.total_lots || 0))
@@ -35,6 +52,27 @@ const dayWinRate = computed(() => daySummary.value?.total ? daySummary.value.win
 const bestSymbol = computed(() => [...symbols.value].sort((a,b)=>Number(b.total_return)-Number(a.total_return))[0])
 const monthReturn = computed(() => series.value.reduce((sum,item)=>sum+Number(item.total_return||0),0))
 const monthTrades = computed(() => series.value.reduce((sum,item)=>sum+Number(item.trades||0),0))
+const equityScoped = computed(() => filterTradesInRange(equityTrades.value, equityRange.value))
+const equityPoints = computed(() => buildEquityPoints(equityScoped.value, equityGranularity.value))
+const equityNet = computed(() => equityPoints.value.length ? equityPoints.value[equityPoints.value.length - 1].value : 0)
+const equityDrawdown = computed(() => computeDrawdownStats(equityPoints.value))
+const equityStreak = computed(() => computeLosingStreak(equityPoints.value))
+const equityOutcome = computed(() => {
+  let wins = 0
+  let losses = 0
+  for (const trade of equityScoped.value) {
+    const amount = Number(trade.return_amount) || 0
+    if (amount > 0) wins += 1
+    else if (amount < 0) losses += 1
+  }
+  return { wins, losses }
+})
+// 回撤期的长短按粒度换算单位：按日看持续了多少天，按笔看连续多少笔没有创新高。
+const equityUnderwater = computed(() => {
+  const stats = equityDrawdown.value
+  if (equityGranularity.value === 'trade') return stats.longestPoints ? `${stats.longestPoints} 笔` : '—'
+  return stats.longestDays ? `${stats.longestDays} 天` : stats.longestPoints ? '不到 1 天' : '—'
+})
 const maxDailyReturn = computed(() => Math.max(1, ...series.value.map(v => Math.abs(Number(v.total_return)))))
 const calendarTitle = computed(() => {
   const [year, month] = calendarMonth.value.split('-').map(Number)
@@ -82,6 +120,8 @@ function weekdayLabel(key: string) {
   return `周${weekdays[(new Date(year, month - 1, day).getDay() + 6) % 7]}`
 }
 function money(value: number | null | undefined) { const n = Number(value || 0); return `${n >= 0 ? '+' : ''}${n.toFixed(2)}` }
+// 收益曲线指标里的小字空间有限，日期省去年份。
+function shortDate(key: string | null) { return key ? key.slice(5) : '—' }
 // 单笔交易可能还没有结果，null 要显示为「—」而不是 +0.00。
 function tradeMoney(value: number | null | undefined) { return value === null || value === undefined || !Number.isFinite(Number(value)) ? '—' : money(value) }
 function ratio(value: number | null | undefined) { return value === null || value === undefined || !Number.isFinite(Number(value)) ? '—' : Number(value).toFixed(2) }
@@ -139,13 +179,24 @@ async function loadCalendar() {
     if (request === calendarRequest) calendarLoading.value = false
   }
 }
+async function loadEquity() {
+  equityFailed.value = false
+  try {
+    const data = await api.get<{ trades: EquityTrade[] }>('/stats/equity')
+    equityTrades.value = data.trades || []
+  } catch {
+    // 曲线加载失败只影响这一块，不能拖垮同页的指标卡、日历和品种统计。
+    equityFailed.value = true
+  }
+}
 async function load() {
   loading.value = true
   try {
     const [o, sy] = await Promise.all([
       api.get<Overview>('/stats/overview'),
       api.get<SymbolStat[]>('/stats/symbols'),
-      loadCalendar()
+      loadCalendar(),
+      loadEquity()
     ])
     overview.value = o
     symbols.value = sy
@@ -157,7 +208,7 @@ onMounted(load)
 
 <template>
   <section class="page">
-    <header class="page-head"><div><h1>数据看板</h1><p>交易绩效、盈亏日历与品种表现</p></div></header>
+    <header class="page-head"><div><h1>数据看板</h1><p>交易绩效、收益曲线、盈亏日历与品种表现</p></div></header>
     <div v-if="loading" class="loading-center"><n-spin size="large" /></div>
     <template v-else>
       <div class="metric-grid">
@@ -171,6 +222,28 @@ onMounted(load)
         <div class="panel metric-card"><div class="metric-label">系统版本锁定</div><div class="metric-value">{{overview.snapshot_trades||0}}</div><div class="metric-note">{{ overview.system_linked ? `已关联系统 ${overview.system_linked} / ${overview.total} 笔` : '暂无交易关联交易系统' }}</div></div>
       </div>
       <div class="dashboard-insights panel"><div><span>最佳单笔</span><strong class="positive">{{money(overview.best_trade)}}</strong></div><div><span>最差单笔</span><strong class="negative">{{money(overview.worst_trade)}}</strong></div><div><span>{{calendarTitle}}盈亏</span><strong :class="signClass(monthReturn)">{{money(monthReturn)}}</strong><small>{{monthTrades}} 笔交易</small></div><div><span>表现最佳品种</span><strong>{{bestSymbol?.symbol||'—'}}</strong><small v-if="bestSymbol">{{money(bestSymbol.total_return)}}</small></div></div>
+      <div class="panel equity-panel">
+        <div class="panel-head equity-head">
+          <div><h3>收益曲线</h3><span class="subtle">累计盈亏 · 按开仓时间顺序</span></div>
+          <div class="equity-switch">
+            <div class="equity-segments" role="group" aria-label="时间范围"><button v-for="item in equityRanges" :key="item.value" type="button" :class="{active:equityRange===item.value}" :aria-pressed="equityRange===item.value" @click="equityRange=item.value">{{item.label}}</button></div>
+            <div class="equity-segments" role="group" aria-label="曲线粒度"><button v-for="item in equityGranularities" :key="item.value" type="button" :class="{active:equityGranularity===item.value}" :aria-pressed="equityGranularity===item.value" @click="equityGranularity=item.value">{{item.label}}</button></div>
+          </div>
+        </div>
+        <template v-if="equityPoints.length">
+          <div class="equity-stats">
+            <div class="equity-stat"><span>区间净盈亏</span><strong :class="signClass(equityNet)">{{money(equityNet)}}</strong><small>{{equityScoped.length}} 笔 · 胜 {{equityOutcome.wins}} / 败 {{equityOutcome.losses}}</small></div>
+            <div class="equity-stat"><span>最大回撤</span><strong :class="equityDrawdown.maxAmount>0?'negative':''">{{equityDrawdown.maxAmount>0?money(-equityDrawdown.maxAmount):'0.00'}}</strong><small v-if="equityDrawdown.maxAmount>0">{{shortDate(equityDrawdown.peakDate)}} → {{shortDate(equityDrawdown.troughDate)}} · 高点 {{money(equityDrawdown.maxPeak)}}</small><small v-else>区间内没有出现回撤</small></div>
+            <div class="equity-stat"><span>最长回撤期</span><strong>{{equityUnderwater}}</strong><small v-if="equityDrawdown.longestPoints">{{shortDate(equityDrawdown.longestStartDate)}} 起 · {{equityDrawdown.longestRecovered?'已收复':'尚未收复'}}</small><small v-else>区间内没有出现回撤</small></div>
+            <div class="equity-stat"><span>最长连亏</span><strong :class="equityStreak.count?'negative':''">{{equityStreak.count?`${equityStreak.count} ${equityGranularity==='day'?'个交易日':'笔'}`:'—'}}</strong><small v-if="equityStreak.count">合计 {{money(equityStreak.amount)}} · 至 {{shortDate(equityStreak.endDate)}}</small><small v-else>没有连续亏损</small></div>
+          </div>
+          <div class="equity-body"><EquityChart :points="equityPoints" :granularity="equityGranularity" :positive="equityNet>=0" /></div>
+        </template>
+        <div v-else class="empty-box equity-empty">
+          <strong>{{ equityFailed ? '收益曲线加载失败' : equityTrades.length ? '该范围内没有已出结果的交易' : '还没有可统计的交易' }}</strong>
+          <p>{{ equityFailed ? '请刷新页面重试' : equityTrades.length ? '换一个时间范围试试' : '给交易填上盈亏后，这里会显示累计收益' }}</p>
+        </div>
+      </div>
       <div class="content-grid">
         <div class="panel calendar-panel">
           <div class="panel-head calendar-head"><div><h3>盈亏日历</h3><span class="subtle">点击有交易的日期查看当天详情</span></div><div class="calendar-nav"><n-button quaternary size="tiny" aria-label="上个月" @click="changeMonth(-1)">‹</n-button><button type="button" @click="calendarMonth=toMonthKey(today)">{{calendarTitle}}</button><n-button quaternary size="tiny" aria-label="下个月" @click="changeMonth(1)">›</n-button></div></div>
