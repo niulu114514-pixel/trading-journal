@@ -190,7 +190,8 @@ class Api(private val context: Context) {
     }
 
     /** 从相册 Uri 读取图片并上传到 /api/upload。 */
-    fun uploadImage(uri: Uri, caption: String, category: String): JSONObject {
+    fun uploadImage(uri: Uri, captionRaw: String, category: String): JSONObject {
+        val caption = captionRaw.trim().take(200)
         val resolver = context.contentResolver
         val mime = resolver.getType(uri) ?: "image/jpeg"
         var name = "image.jpg"
