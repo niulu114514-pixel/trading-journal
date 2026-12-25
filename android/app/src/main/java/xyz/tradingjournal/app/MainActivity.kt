@@ -117,7 +117,7 @@ fun AppRoot(api: Api) {
 
 @Composable
 fun LoginScreen(api: Api, notice: String? = null, onDone: () -> Unit) {
-    var server by remember { mutableStateOf(api.serverUrl) }
+    var server by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(api.serverUrl) }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
