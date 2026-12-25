@@ -237,7 +237,7 @@ class Api(private val context: Context) {
     }
 
     /** 下载图片并按最大边长采样解码，避免大图撑爆内存。失败返回 null。 */
-    fun bitmap(url: String, maxSize: Int = 1600): Bitmap? {
+    fun bitmap(url: String, maxSize: Int = 1280): Bitmap? {
         if (url.isBlank() || serverUrl.isBlank()) return null
         return try {
             val c = URL(resolveUrl(url)).openConnection() as HttpURLConnection
