@@ -1,6 +1,8 @@
 package xyz.tradingjournal.app
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +46,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -52,6 +58,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -149,7 +156,7 @@ fun DashboardScreen(api: Api, tablet: Boolean) {
             when {
                 current == null && error != null -> ErrorState(error!!) { reload() }
                 current == null -> LoadingState("正在加载看板…")
-                else -> DashboardContent(current, tablet)
+                else -> DashboardContent(api, current, tablet)
             }
             if (refreshing && current != null) {
                 LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter).semantics { contentDescription = "正在刷新看板" })
@@ -159,7 +166,7 @@ fun DashboardScreen(api: Api, tablet: Boolean) {
 }
 
 @Composable
-private fun DashboardContent(data: DashboardData, tablet: Boolean) {
+private fun DashboardContent(api: Api, data: DashboardData, tablet: Boolean) {
     val overview = data.overview
     val total = overview.int("total")
     val wins = overview.int("wins")
@@ -194,6 +201,7 @@ private fun DashboardContent(data: DashboardData, tablet: Boolean) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        item { SectionTitle("核心指标") }
         item {
             val columns = if (tablet) 4 else 2
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -213,12 +221,36 @@ private fun DashboardContent(data: DashboardData, tablet: Boolean) {
         item { SectionTitle("收益曲线") }
         item { EquityChartCard(data.equity) }
 
+        item { SectionTitle("AI 分析") }
+        item {
+            AppCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(
+                        "用你在设置里配置的模型，分析当前统计数据",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    AiAnalysisContent(api)
+                }
+            }
+        }
+
         if (data.monthly.isNotEmpty()) {
-            item { SectionTitle("月度统计") }
+            item { SectionTitle("月度与品种") }
             item { MonthlyCard(data.monthly) }
         }
 
-        item { SectionTitle("品种表现") }
+        if (data.monthly.isEmpty()) {
+            item { SectionTitle("月度与品种") }
+        }
+        item {
+            Text(
+                "品种表现",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
         if (data.symbols.isEmpty()) {
             item {
                 AppCard(Modifier.fillMaxWidth()) {
@@ -260,17 +292,19 @@ private fun StatCard(card: StatCardData, modifier: Modifier = Modifier) {
                     card.label,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1
+                    softWrap = true,
+                    maxLines = 2
                 )
             }
             Spacer(Modifier.height(10.dp))
-            Text(
-                card.value,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
+            // 字号自适应 + 允许换行：胜/败/平、长金额都完整显示，不再省略截断。
+            AutoSizeText(
+                text = card.value,
+                modifier = Modifier.fillMaxWidth(),
                 color = card.color,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                fontWeight = FontWeight.Bold,
+                maxFontSize = 24.sp,
+                minFontSize = 12.sp
             )
         }
     }
@@ -278,10 +312,10 @@ private fun StatCard(card: StatCardData, modifier: Modifier = Modifier) {
 
 @Composable
 private fun EquityChartCard(equity: List<JSONObject>) {
-    // 优先用服务端给出的累计字段，否则按 return_amount 逐笔累计。
+    // 优先用服务端给出的累计字段，否则按 return_amount 逐笔累计；同时保留日期标签。
     val points = remember(equity) {
         var cumulative = 0.0
-        equity.map { item ->
+        equity.mapIndexed { index, item ->
             val direct = item.numOrNull("cumulative") ?: item.numOrNull("equity")
                 ?: item.numOrNull("cumulative_return") ?: item.numOrNull("balance")
             if (direct != null) {
@@ -289,29 +323,101 @@ private fun EquityChartCard(equity: List<JSONObject>) {
             } else {
                 cumulative += item.num("return_amount")
             }
-            cumulative
+            val label = item.text("trade_date").ifBlank { item.text("date") }
+                .ifBlank { item.text("created_at").take(10) }
+                .ifBlank { "第 ${index + 1} 笔" }
+            label to cumulative
         }
     }
+    var selected by remember(points) { mutableIntStateOf(points.lastIndex.coerceAtLeast(0)) }
     AppCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             if (points.size < 2) {
                 EmptyState("暂无收益曲线", "至少需要两笔已出结果的交易", Icons.Default.ShowChart)
             } else {
-                val lineColor = if (points.last() >= 0) TradeColors.Profit else TradeColors.Loss
+                val values = points.map { it.second }
+                val lineColor = if (values.last() >= 0) TradeColors.Profit else TradeColors.Loss
                 val gridColor = MaterialTheme.colorScheme.outlineVariant
-                Canvas(Modifier.fillMaxWidth().height(240.dp)) {
-                    val minValue = minOf(0.0, points.min())
-                    val maxValue = maxOf(0.0, points.max())
+                val tooltipBg = MaterialTheme.colorScheme.surfaceContainerHighest
+                val tooltipFg = MaterialTheme.colorScheme.onSurface
+                val sel = selected.coerceIn(0, points.lastIndex)
+                val selDelta = if (sel > 0) values[sel] - values[sel - 1] else values[sel]
+
+                // 选中点信息条（tooltip 的文字版，滑动时实时更新）
+                Row(
+                    Modifier.fillMaxWidth(),
+                    Arrangement.SpaceBetween,
+                    Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            points[sel].first,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                            softWrap = true,
+                            maxLines = 2
+                        )
+                        AutoSizeText(
+                            text = fmtMoney(values[sel]),
+                            color = profitColor(values[sel]),
+                            fontWeight = FontWeight.Bold,
+                            maxFontSize = 22.sp,
+                            minFontSize = 13.sp
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            "本笔变化",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            fmtMoney(selDelta),
+                            color = profitColor(selDelta),
+                            fontWeight = FontWeight.SemiBold,
+                            softWrap = true,
+                            maxLines = 2
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+
+                Canvas(
+                    Modifier.fillMaxWidth().height(240.dp)
+                        // 点按定位
+                        .pointerInput(points) {
+                            detectTapGestures { offset ->
+                                val idx = (offset.x / size.width * points.lastIndex)
+                                    .toInt().coerceIn(0, points.lastIndex)
+                                selected = idx
+                            }
+                        }
+                        // 左右滑动 scrub 查看任意一点金额
+                        .pointerInput(points) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { offset ->
+                                    selected = (offset.x / size.width * points.lastIndex)
+                                        .toInt().coerceIn(0, points.lastIndex)
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    change.consume()
+                                    selected = (change.position.x / size.width * points.lastIndex)
+                                        .toInt().coerceIn(0, points.lastIndex)
+                                }
+                            )
+                        }
+                ) {
+                    val minValue = minOf(0.0, values.min())
+                    val maxValue = maxOf(0.0, values.max())
                     val range = (maxValue - minValue).takeIf { it > 0 } ?: 1.0
-                    val topPad = 12f
+                    val topPad = 34f
                     val bottomPad = 12f
                     val chartHeight = size.height - topPad - bottomPad
                     fun x(index: Int): Float =
-                        size.width * index / (points.size - 1).coerceAtLeast(1)
+                        size.width * index / points.lastIndex.coerceAtLeast(1)
                     fun y(value: Double): Float =
                         (topPad + (maxValue - value) / range * chartHeight).toFloat()
 
-                    // 横向网格线
                     for (i in 0..4) {
                         val gy = topPad + chartHeight * i / 4f
                         drawLine(
@@ -319,7 +425,6 @@ private fun EquityChartCard(equity: List<JSONObject>) {
                             Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1f
                         )
                     }
-                    // 零轴
                     val zeroY = y(0.0)
                     drawLine(
                         gridColor, Offset(0f, zeroY), Offset(size.width, zeroY),
@@ -327,13 +432,12 @@ private fun EquityChartCard(equity: List<JSONObject>) {
                     )
 
                     val linePath = Path().apply {
-                        moveTo(x(0), y(points[0]))
-                        for (i in 1 until points.size) lineTo(x(i), y(points[i]))
+                        moveTo(x(0), y(values[0]))
+                        for (i in 1 until values.size) lineTo(x(i), y(values[i]))
                     }
-                    // 曲线下方渐变填充（半透明纯色渐变）
                     val fillPath = Path().apply {
                         addPath(linePath)
-                        lineTo(x(points.lastIndex), zeroY)
+                        lineTo(x(values.lastIndex), zeroY)
                         lineTo(x(0), zeroY)
                         close()
                     }
@@ -350,14 +454,52 @@ private fun EquityChartCard(equity: List<JSONObject>) {
                     )
                     drawCircle(
                         lineColor, radius = 6f,
-                        center = Offset(x(points.lastIndex), y(points.last()))
+                        center = Offset(x(values.lastIndex), y(values.last()))
                     )
+
+                    // 选中点：竖线 + 高亮点 + tooltip 气泡（日期 + 累计金额）
+                    val sx = x(sel)
+                    val sy = y(values[sel])
+                    drawLine(
+                        lineColor.copy(alpha = 0.65f),
+                        Offset(sx, topPad - 6f), Offset(sx, size.height - bottomPad),
+                        strokeWidth = 2f
+                    )
+                    drawCircle(Color.White, radius = 9f, center = Offset(sx, sy))
+                    drawCircle(lineColor, radius = 6.5f, center = Offset(sx, sy))
+
+                    val tipText = "${points[sel].first}  ${fmtMoney(values[sel])}"
+                    val paint = android.graphics.Paint().apply {
+                        isAntiAlias = true
+                        textSize = 34f
+                        color = tooltipFg.toArgb()
+                        typeface = android.graphics.Typeface.DEFAULT_BOLD
+                    }
+                    val textWidth = paint.measureText(tipText)
+                    val boxW = textWidth + 36f
+                    val boxH = 56f
+                    val boxX = (sx - boxW / 2f).coerceIn(0f, (size.width - boxW).coerceAtLeast(0f))
+                    val boxY = 0f
+                    drawContext.canvas.nativeCanvas.apply {
+                        val bgPaint = android.graphics.Paint().apply {
+                            isAntiAlias = true
+                            color = tooltipBg.toArgb()
+                        }
+                        drawRoundRect(boxX, boxY, boxX + boxW, boxY + boxH, 16f, 16f, bgPaint)
+                        drawText(tipText, boxX + 18f, boxY + 38f, paint)
+                    }
                 }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "点按或左右滑动曲线，查看任意一笔的累计金额",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Spacer(Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                    ChartLegend("最高", fmtMoney(points.max()), TradeColors.Profit)
-                    ChartLegend("最低", fmtMoney(points.min()), TradeColors.Loss)
-                    ChartLegend("当前累计", fmtMoney(points.last()), profitColor(points.last()))
+                    ChartLegend("最高", fmtMoney(values.max()), TradeColors.Profit)
+                    ChartLegend("最低", fmtMoney(values.min()), TradeColors.Loss)
+                    ChartLegend("当前累计", fmtMoney(values.last()), profitColor(values.last()))
                 }
             }
         }
@@ -372,7 +514,10 @@ private fun ChartLegend(label: String, value: String, color: Color) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall
         )
-        Text(value, color = color, fontWeight = FontWeight.SemiBold)
+        Text(
+            value, color = color, fontWeight = FontWeight.SemiBold,
+            softWrap = true, maxLines = 2
+        )
     }
 }
 

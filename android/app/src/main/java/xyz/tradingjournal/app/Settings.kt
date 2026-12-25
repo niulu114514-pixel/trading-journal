@@ -94,11 +94,18 @@ fun SettingsScreen(api: Api, onLoggedOut: () -> Unit) {
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // 布局分类：外观与偏好 / AI / 账号与服务器 / 数据与选项 / 开发者
+            item { SectionTitle("外观与偏好") }
             item { PrefsSection(api) }
+            item { SectionTitle("AI") }
+            item { AiSettingsSection(api) }
+            item { SectionTitle("账号与服务器") }
             item { ServerSection(api, onLoggedOut) }
             item { ChangePasswordSection(api) }
+            item { SectionTitle("数据与选项") }
             item { CustomSettingsSection(api) }
             item { BackupsSection(api) }
+            item { SectionTitle("开发者") }
             item { McpTokensSection(api) }
             item {
                 AppCard(Modifier.fillMaxWidth()) {
@@ -118,7 +125,7 @@ fun SettingsScreen(api: Api, onLoggedOut: () -> Unit) {
                         }
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            "交易日志安卓版 1.1.0 · 服务器地址与登录会话保存在本机",
+                            "交易日志安卓版 v1.4.0 · 服务器地址、登录会话与 AI 配置保存在本机",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
                         )

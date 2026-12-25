@@ -53,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,7 +71,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -80,8 +83,22 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val api = Api(this)
+        val prefs = Prefs(this)
         setContent {
-            TradingJournalTheme {
+            // 监听偏好变化：设置里切浅/深、玻璃/莫奈后整棵 UI 立即重组生效。
+            var snapshot by remember { mutableStateOf(prefs.snapshot()) }
+            DisposableEffect(prefs) {
+                val unregister = prefs.addChangeListener { snapshot = prefs.snapshot() }
+                onDispose { unregister() }
+            }
+            TradingJournalTheme(mode = snapshot.themeMode, style = snapshot.uiStyle) {
+                val dark = LocalDarkTheme.current
+                val view = LocalView.current
+                SideEffect {
+                    val controller = WindowCompat.getInsetsController(window, view)
+                    controller.isAppearanceLightStatusBars = !dark
+                    controller.isAppearanceLightNavigationBars = !dark
+                }
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     AppRoot(api)
                 }
@@ -158,9 +175,9 @@ fun LoginScreen(api: Api, notice: String? = null, onDone: () -> Unit) {
         Modifier.fillMaxSize().background(
             Brush.verticalGradient(
                 listOf(
-                    Color(0xFF0B2B26),
+                    MaterialTheme.colorScheme.primaryContainer,
                     MaterialTheme.colorScheme.background,
-                    Color(0xFF0A1626)
+                    MaterialTheme.colorScheme.secondaryContainer
                 )
             )
         ),

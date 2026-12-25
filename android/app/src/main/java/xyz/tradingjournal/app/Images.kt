@@ -4,6 +4,11 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,6 +60,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -218,18 +226,63 @@ fun ImagesScreen(api: Api, tablet: Boolean) {
                         actionText = "上传图片",
                         onAction = { picker.launch("image/*") }
                     )
-                    else -> LazyVerticalGrid(
-                        columns = GridCells.Fixed(if (tablet) 4 else 2),
-                        contentPadding = PaddingValues(
-                            start = 16.dp, end = 16.dp, bottom = 96.dp
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(images, key = { it.int("id") }) { image ->
-                            ImageCard(api, image) { preview = image }
-                        }
+                    else -> {
+                        // 按分类分组：组头整行展示分类名与张数，组内网格排列。
+                        val categoryOrder = categories.map {
+                            it.text("value").ifBlank { it.text("label") }
+                        }.filter { it.isNotBlank() }
+                        val grouped = images.groupBy {
+                            it.text("category").ifBlank { "未分类" }
+                        }.entries.sortedWith(
+                            compareBy(
+                                { (name, _) ->
+                                    when {
+                                        name == "未分类" -> Int.MAX_VALUE
+                                        categoryOrder.indexOf(name) >= 0 ->
+                                            categoryOrder.indexOf(name)
+                                        else -> categoryOrder.size
+                                    }
+                                },
+                                { (name, _) -> name }
+                            )
+                        )
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(if (tablet) 4 else 2),
+                            contentPadding = PaddingValues(
+                                start = 16.dp, end = 16.dp, bottom = 96.dp
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            grouped.forEach { (groupName, groupImages) ->
+                                item(
+                                    key = "group-$groupName",
+                                    span = { GridItemSpan(maxLineSpan) }
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(top = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            groupName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            softWrap = true,
+                                            maxLines = 2,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            "${groupImages.size} 张",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                                items(groupImages, key = { it.int("id") }) { image ->
+                                    ImageCard(api, image) { preview = image }
+                                }
+                            }
                         if (images.size < total) {
                             item(span = { GridItemSpan(maxLineSpan) }) {
                                 OutlinedButton(
@@ -246,6 +299,7 @@ fun ImagesScreen(api: Api, tablet: Boolean) {
                                     Text("加载更多（${images.size} / $total）")
                                 }
                             }
+                        }
                         }
                     }
                 }
@@ -358,13 +412,22 @@ private fun ImagePreviewDialog(
     onClose: () -> Unit,
     onDelete: () -> Unit
 ) {
+    var scale by remember(image.int("id")) { mutableStateOf(1f) }
+    var offset by remember(image.int("id")) { mutableStateOf(Offset.Zero) }
+    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+        scale = (scale * zoomChange).coerceIn(1f, 5f)
+        offset = if (scale <= 1f) Offset.Zero else offset + panChange
+    }
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         AppCard(Modifier.fillMaxSize().padding(16.dp)) {
-            Column(Modifier.fillMaxSize().padding(16.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
                         image.text("display_name")
                             .ifBlank { image.text("caption") }
@@ -372,8 +435,8 @@ private fun ImagePreviewDialog(
                             .ifBlank { "图片预览" },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        softWrap = true,
+                        maxLines = 2,
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onDelete) {
@@ -384,31 +447,67 @@ private fun ImagePreviewDialog(
                     }
                     IconButton(onClick = onClose) { Icon(Icons.Default.Close, "关闭") }
                 }
-                Spacer(Modifier.height(12.dp))
-                RemoteImage(
-                    api = api,
-                    url = image.text("url").ifBlank { image.text("public_url") },
-                    modifier = Modifier.fillMaxWidth().weight(1f)
-                        .clip(RoundedCornerShape(16.dp)),
-                    contentScale = ContentScale.Fit
-                )
-                Spacer(Modifier.height(12.dp))
-                val details = listOf(
-                    "分类" to image.text("category"),
-                    "标签" to image.text("tags"),
-                    "说明" to image.text("caption"),
-                    "大小" to fmtBytes(image.numOrNull("size") ?: image.numOrNull("size_bytes")),
-                    "上传时间" to image.text("created_at")
-                ).filter { it.second.isNotBlank() && it.second != "-" }
-                details.forEach { (label, value) ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                        Text(
-                            label,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.width(76.dp)
+                // 详情整页可上下滑动：大图在上，分类/标签/说明等信息在下，滑到底看全。
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth().height(460.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            // 双击在 1x / 2.5x 间切换；放大后可拖动平移（transformable 仅放大时启用，
+                            // 不与外层上下滑动抢手势）。
+                            .pointerInput(image.int("id")) {
+                                detectTapGestures(onDoubleTap = {
+                                    if (scale > 1f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = 2.5f
+                                    }
+                                })
+                            }
+                            .transformable(transformState, enabled = scale > 1f)
+                    ) {
+                        RemoteImage(
+                            api = api,
+                            url = image.text("url").ifBlank { image.text("public_url") },
+                            modifier = Modifier.fillMaxSize().graphicsLayer(
+                                scaleX = scale,
+                                scaleY = scale,
+                                translationX = offset.x,
+                                translationY = offset.y
+                            ),
+                            contentScale = ContentScale.Fit
                         )
-                        Text(value, Modifier.weight(1f))
                     }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (scale > 1f) "已放大，可拖动查看 · 双击还原"
+                        else "上下滑动查看详情 · 双击放大图片",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    val details = listOf(
+                        "分类" to image.text("category").ifBlank { "未分类" },
+                        "标签" to image.text("tags"),
+                        "说明" to image.text("caption"),
+                        "文件名" to image.text("filename"),
+                        "大小" to fmtBytes(image.numOrNull("size") ?: image.numOrNull("size_bytes")),
+                        "上传时间" to image.text("created_at")
+                    ).filter { it.second.isNotBlank() && it.second != "-" }
+                    details.forEach { (label, value) ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                            Text(
+                                label,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.width(76.dp)
+                            )
+                            Text(value, Modifier.weight(1f), softWrap = true)
+                        }
+                    }
+                    Spacer(Modifier.height(24.dp))
                 }
             }
         }

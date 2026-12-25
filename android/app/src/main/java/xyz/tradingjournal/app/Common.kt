@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -65,7 +66,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -263,13 +266,64 @@ fun SectionTitle(title: String, modifier: Modifier = Modifier, trailing: @Compos
 
 @Composable
 fun AppCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val glass = LocalUiStyle.current == UiStyle.GLASS
+    val dark = LocalDarkTheme.current
     Card(
         modifier = modifier,
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+        // 玻璃风格：更大圆角 + 半透明表面（透出底色）+ 高光描边，营造毛玻璃感；
+        // 莫奈风格：标准 Material 3 圆角与动态取色表面。
+        shape = RoundedCornerShape(if (glass) 26.dp else 20.dp),
+        border = BorderStroke(
+            1.dp,
+            if (glass) {
+                if (dark) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.75f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            }
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (glass) 2.dp else 0.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
+        )
     ) {
         content()
+    }
+}
+
+/**
+ * 自适应字号文本：按可用宽度与文本长度自动缩小字号，允许换行，绝不截断。
+ * 用于胜/败/平、金额等统计卡数值——数字再多也要完整显示。
+ */
+@Composable
+fun AutoSizeText(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified,
+    fontWeight: FontWeight? = null,
+    maxFontSize: TextUnit = 24.sp,
+    minFontSize: TextUnit = 12.sp,
+    textAlign: TextAlign? = null
+) {
+    BoxWithConstraints(modifier) {
+        val widthDp = maxWidth.value
+        // 粗略估算：每字符约占 0.62 倍字号宽度（数字/符号），留 4% 余量。
+        val fitted = if (text.isEmpty() || widthDp <= 0f) {
+            maxFontSize
+        } else {
+            val byWidth = (widthDp * 0.96f / (text.length * 0.62f)).sp
+            byWidth.coerceIn(minFontSize, maxFontSize)
+        }
+        Text(
+            text = text,
+            color = color,
+            fontWeight = fontWeight,
+            fontSize = fitted,
+            lineHeight = fitted * 1.15f,
+            textAlign = textAlign,
+            softWrap = true,
+            maxLines = 2,
+            overflow = TextOverflow.Visible
+        )
     }
 }
 

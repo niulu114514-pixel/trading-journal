@@ -44,13 +44,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > notes.md <<'EOF'
-          ## 交易日志安卓版 v1.3.0
+          ## 交易日志安卓版 v1.4.0
 
-          - 200轮实质完善：深度分析50项、交易工具50项、图表组件50项、偏好与稳定性50项
+          - 浅色主题真正生效：浅色 / 深色 / 跟随系统，设置里切换即时生效
+          - 双风格可选：iOS 玻璃（毛玻璃感、半透明、大圆角）与莫奈取色（Material You 动态配色），各含浅/深
+          - 统计卡文字自适应字号并可换行，胜 / 败 / 平与长金额不再截断
+          - 图片按分类分组显示；图片详情可上下滑动，双击放大、放大后拖动查看
+          - AI 分析：设置里自填 OpenAI 兼容 baseURL / API Key / 模型（仅本地保存），看板与设置页可一键「分析交易」
+          - 收益曲线可点按 / 左右滑动，tooltip 显示日期与累计金额
+          - 看板与设置页按分类分区布局
           - 原生 Kotlin / Jetpack Compose，手机与平板布局，仅 arm64-v8a，固定签名可覆盖升级
           - 登录页可填服务器地址，不固定域名
           EOF
-          gh release create android-v1.3.0 trading-journal-android-arm64.apk \
+          gh release create android-v1.4.0 trading-journal-android-arm64.apk \
             -R "$GITHUB_REPOSITORY" --target android-app \
-            --title "交易日志安卓版 v1.3.0" --notes-file notes.md \
-          || gh release upload android-v1.3.0 trading-journal-android-arm64.apk -R "$GITHUB_REPOSITORY" --clobber
+            --title "交易日志安卓版 v1.4.0" --notes-file notes.md \
+          || gh release upload android-v1.4.0 trading-journal-android-arm64.apk -R "$GITHUB_REPOSITORY" --clobber

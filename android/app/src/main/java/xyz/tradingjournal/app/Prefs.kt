@@ -65,13 +65,23 @@ import kotlin.random.Random
 // 一、偏好定义（1-17）
 // =====================================================================
 
-/** 1. 主题模式。当前 Theme.kt 只有深色方案，此偏好先落盘，待浅色方案接入后生效。 */
+/** 1. 主题模式：浅色 / 深色 / 跟随系统，已接入 Theme.kt 即时生效。 */
 enum class ThemeMode(val label: String) {
     SYSTEM("跟随系统"), DARK("深色"), LIGHT("浅色");
 
     companion object {
         fun fromStored(name: String?): ThemeMode =
             entries.firstOrNull { it.name == name } ?: DARK
+    }
+}
+
+/** 1b. 界面风格：iOS 玻璃（毛玻璃感）/ 莫奈取色（Material You 动态色），各含浅/深。 */
+enum class UiStyle(val label: String) {
+    GLASS("iOS 玻璃"), MONET("莫奈取色");
+
+    companion object {
+        fun fromStored(name: String?): UiStyle =
+            entries.firstOrNull { it.name == name } ?: GLASS
     }
 }
 
@@ -172,6 +182,7 @@ enum class StartTab(val label: String) {
 /** 全部偏好的一次性快照：UI 以快照为状态源，写回时整包 [Prefs.applySnapshot]。 */
 data class AppPrefs(
     val themeMode: ThemeMode = ThemeMode.DARK,
+    val uiStyle: UiStyle = UiStyle.GLASS,
     val density: UiDensity = UiDensity.COMFORTABLE,
     val currency: DisplayCurrency = DisplayCurrency.USD,
     val decimalPlaces: Int = DEFAULT_DECIMAL_PLACES,
@@ -221,6 +232,10 @@ class Prefs(context: Context) {
     var themeMode: ThemeMode
         get() = ThemeMode.fromStored(sp.getString(KEY_THEME, null))
         set(value) = putString(KEY_THEME, value.name)
+
+    var uiStyle: UiStyle
+        get() = UiStyle.fromStored(sp.getString(KEY_UI_STYLE, null))
+        set(value) = putString(KEY_UI_STYLE, value.name)
 
     var density: UiDensity
         get() = UiDensity.fromStored(sp.getString(KEY_DENSITY, null))
@@ -325,6 +340,7 @@ class Prefs(context: Context) {
     /** 一次性读出全部偏好（已钳制）。 */
     fun snapshot(): AppPrefs = AppPrefs(
         themeMode = themeMode,
+        uiStyle = uiStyle,
         density = density,
         currency = currency,
         decimalPlaces = decimalPlaces,
@@ -349,6 +365,7 @@ class Prefs(context: Context) {
         val p = prefs.sanitized()
         sp.edit()
             .putString(KEY_THEME, p.themeMode.name)
+            .putString(KEY_UI_STYLE, p.uiStyle.name)
             .putString(KEY_DENSITY, p.density.name)
             .putString(KEY_CURRENCY, p.currency.name)
             .putInt(KEY_DECIMALS, p.decimalPlaces)
@@ -404,6 +421,7 @@ class Prefs(context: Context) {
         val p = snapshot()
         return JSONObject()
             .put("themeMode", p.themeMode.name)
+            .put("uiStyle", p.uiStyle.name)
             .put("density", p.density.name)
             .put("currency", p.currency.name)
             .put("decimalPlaces", p.decimalPlaces)
@@ -432,6 +450,7 @@ class Prefs(context: Context) {
         val d = AppPrefs()
         val imported = AppPrefs(
             themeMode = ThemeMode.fromStored(json.optString("themeMode", d.themeMode.name)),
+            uiStyle = UiStyle.fromStored(json.optString("uiStyle", d.uiStyle.name)),
             density = UiDensity.fromStored(json.optString("density", d.density.name)),
             currency = DisplayCurrency.fromStored(json.optString("currency", d.currency.name)),
             decimalPlaces = json.optInt("decimalPlaces", d.decimalPlaces),
@@ -462,6 +481,7 @@ class Prefs(context: Context) {
     companion object {
         private const val PREFS_NAME = "ui_prefs"
         private const val KEY_THEME = "theme_mode"
+        private const val KEY_UI_STYLE = "ui_style"
         private const val KEY_DENSITY = "ui_density"
         private const val KEY_CURRENCY = "display_currency"
         private const val KEY_DECIMALS = "decimal_places"
@@ -1318,7 +1338,7 @@ fun currentMonthRangeMillis(nowMillis: Long = System.currentTimeMillis()): Pair<
  * - 数字输入（风险% / 盈亏比）先校验再落盘，非法值只提示不写入；
  * - 底部有实时预览、网络状态、版本号、导出复制与恢复默认。
  *
- * 注意：主题 / 密度目前只落盘，Theme.kt 接入浅色方案、列表接入密度间距后自动生效；
+ * 主题模式与界面风格（玻璃 / 莫奈）由 MainActivity 监听偏好变化即时生效；
  * 其余偏好（货币、小数位、日期格式、默认值、隐私遮罩等）供各页面读取快照后立即生效。
  */
 @Composable
@@ -1366,7 +1386,23 @@ fun PrefsSection(api: Api) {
                 }
             }
 
-            PrefsFieldLabel("主题")
+            PrefsFieldLabel("外观风格")
+            ChipsRow(
+                options = UiStyle.entries.map { it.name to it.label },
+                selected = snapshot.uiStyle.name,
+                onSelect = { save(snapshot.copy(uiStyle = UiStyle.fromStored(it))) }
+            )
+            Text(
+                if (snapshot.uiStyle == UiStyle.GLASS) {
+                    "毛玻璃感：半透明卡片、大圆角、高光描边"
+                } else {
+                    "莫奈取色：跟随系统壁纸的 Material You 动态配色（Android 12+）"
+                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            PrefsFieldLabel("主题（浅 / 深）")
             ChipsRow(
                 options = ThemeMode.entries.map { it.name to it.label },
                 selected = snapshot.themeMode.name,
