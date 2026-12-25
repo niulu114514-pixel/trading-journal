@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { exportPixelRatio } from '../frontend/src/lib/download-image'
 import {
   ExportTimeoutError,
   buildMonthList,
@@ -76,6 +77,16 @@ describe('dashboard image export helpers', () => {
     await expect(runWithTimeout(Promise.reject(new Error('生成失败')), 5_000, onTimeout)).rejects.toThrow('生成失败')
     await vi.advanceTimersByTimeAsync(5_001)
     expect(onTimeout).not.toHaveBeenCalled()
+  })
+
+  it('computes HD export ratio with canvas-safe caps', () => {
+    expect(exportPixelRatio(1440, 500)).toBe(3)
+    expect(exportPixelRatio(390, 1200)).toBe(3)
+    // 超长图按 24MP 上限降档
+    expect(exportPixelRatio(1440, 5000)).toBe(1.75)
+    // 单边过长同样降档
+    expect(exportPixelRatio(600, 8000)).toBe(1.75)
+    expect(exportPixelRatio(0, 100)).toBe(3)
   })
 
   it('detects stale chunk loading failures', () => {

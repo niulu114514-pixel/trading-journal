@@ -13,6 +13,20 @@ function timestamp(): string {
   return `${now.getFullYear()}${part(now.getMonth() + 1)}${part(now.getDate())}-${part(now.getHours())}${part(now.getMinutes())}`
 }
 
+// 导出按 3 倍分辨率渲染，同时用像素总量/单边上限兜底，避免长图超出浏览器 canvas 限制。
+const HD_PIXEL_RATIO = 3
+const MAX_EXPORT_PIXELS = 24_000_000
+const MAX_EXPORT_SIDE = 14_000
+
+/** 计算导出倍率：优先 3x 高清，长图按 24MP / 单边 14000px 的上限自动降档。 */
+export function exportPixelRatio(width: number, height: number): number {
+  if (!width || !height) return HD_PIXEL_RATIO
+  const byPixels = Math.sqrt(MAX_EXPORT_PIXELS / (width * height))
+  const bySide = Math.min(MAX_EXPORT_SIDE / width, MAX_EXPORT_SIDE / height)
+  const ratio = Math.min(HD_PIXEL_RATIO, byPixels, bySide)
+  return Math.max(1, Math.floor(ratio * 4) / 4)
+}
+
 /**
  * 把看板中的指定区域导出为 PNG：收益曲线、盈亏日历，或整块看板（不含交易日志）。
  * 节点按当前 DOM 尺寸克隆渲染，容器滚动位置不会影响导出范围。
@@ -31,7 +45,7 @@ export async function downloadDashboardImage(kind: DashboardImageKind, signal?: 
     width,
     height,
     backgroundColor: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#f3f5f2',
-    pixelRatio: Math.min(2, window.devicePixelRatio || 1),
+    pixelRatio: exportPixelRatio(width, height),
     cacheBust: false,
     skipFonts: true,
     exclude: ['[data-export-ignore]'],

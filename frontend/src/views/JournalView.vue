@@ -707,7 +707,7 @@ onMounted(async () => {
         </div></n-form
       ></n-modal
     >
-    <n-modal v-model:show="showDetail" preset="card" title="交易详情" class="form-modal"
+    <n-modal v-model:show="showDetail" preset="card" title="交易详情" class="form-modal trade-detail-modal"
       ><div v-if="detail" class="trade-detail">
         <div>
           <span>品种</span><strong>{{ detail.symbol }} · {{ detail.direction }}</strong>

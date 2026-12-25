@@ -275,6 +275,17 @@ test('手机端日志页按钮与导出弹窗可用且无横向溢出', async ({
     }))
     expect(overflow.scroll).toBeLessThanOrEqual(overflow.width + 1)
 
+    // 交易详情使用贴底浮层，不再占满整屏。
+    await page.locator('.trade-card').first().click()
+    const detailModal = page.locator('.n-modal.trade-detail-modal')
+    await expect(detailModal).toBeVisible()
+    const detailBox = await detailModal.boundingBox()
+    expect(detailBox).not.toBeNull()
+    expect(detailBox!.y).toBeGreaterThan(60)
+    expect(detailBox!.height).toBeLessThan(844 - 60)
+    await page.keyboard.press('Escape')
+    await expect(detailModal).toBeHidden()
+
     await page.getByRole('button', { name: '下载图片' }).click()
     await page.locator('.n-dropdown-option').filter({ hasText: '盈亏日历（PNG）' }).click()
     const dialog = page.locator('.dashboard-image-dialog')
@@ -368,6 +379,17 @@ test('看板展示复盘洞察并在手机端正常展开更多指标', async ({
     await expect(page.locator('.metric-card.extra').first()).toBeHidden()
     await page.locator('.metric-toggle').click()
     await expect(page.locator('.metric-card.extra').first()).toBeVisible()
+
+    // 盈亏日历的当天详情使用贴底浮层，不再全屏。
+    await page.locator('.calendar-day:not([disabled])').first().click()
+    const dayModal = page.locator('.n-modal.day-modal')
+    await expect(dayModal.locator('.day-stats')).toBeVisible()
+    const dayBox = await dayModal.boundingBox()
+    expect(dayBox).not.toBeNull()
+    expect(dayBox!.y).toBeGreaterThan(60)
+    expect(dayBox!.height).toBeLessThan(844 - 60)
+    await page.keyboard.press('Escape')
+    await expect(dayModal).toBeHidden()
 
     const overflow = await page.evaluate(() => ({
       scroll: document.documentElement.scrollWidth,

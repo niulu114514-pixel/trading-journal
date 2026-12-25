@@ -131,7 +131,7 @@ function streakText() {
         <header class="panel-head">
           <div>
             <h3>盈亏分布</h3>
-            <span class="subtle">单笔盈亏落在哪个区间</span>
+            <span class="subtle">每笔盈亏各区间有多少笔</span>
           </div>
         </header>
         <div class="panel-body">
@@ -150,6 +150,7 @@ function streakText() {
               <small>{{ bin.label }}</small>
             </div>
           </div>
+          <p class="analysis-note">横轴为单笔盈亏从亏到盈的区间，柱高表示落在该区间的交易笔数。</p>
           <div class="dist-stats">
             <div>
               <span>平均盈利</span><b class="positive">{{ money(distStats.avgWin) }}</b>

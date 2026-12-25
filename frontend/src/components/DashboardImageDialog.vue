@@ -78,10 +78,10 @@ function submit() {
       <p class="dashboard-image-hint">
         {{
           kind === 'equity'
-            ? '按所选时间范围与粒度重新生成曲线并导出 PNG。'
+            ? '按所选时间范围与粒度重新生成曲线并导出高清 PNG。'
             : kind === 'calendar'
-              ? '导出所选月份的盈亏日历 PNG；图片不会高亮今天。'
-              : '导出指标卡、收益曲线、盈亏日历与品种统计 PNG，不含交易日志。'
+              ? '导出所选月份的盈亏日历高清 PNG；图片不会高亮今天。'
+              : '导出指标卡、收益曲线、盈亏日历与复盘洞察的高清 PNG，不含交易日志。'
         }}
       </p>
       <div class="modal-actions">

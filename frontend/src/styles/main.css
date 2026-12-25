@@ -3048,8 +3048,7 @@ textarea {
   .n-modal.trade-modal,
   .n-modal.category-modal,
   .n-modal.folder-delete-modal,
-  .n-modal.share-dialog,
-  .n-modal.day-modal {
+  .n-modal.share-dialog {
     width: 100vw;
     max-width: 100vw;
     height: 100vh;
@@ -5099,4 +5098,44 @@ textarea {
 }
 .content-grid {
   align-items: start;
+}
+
+/* ===== 手机端：日历日期与交易详情改为底部浮层，不再全屏 ===== */
+@media (max-width: 720px) {
+  .n-modal.day-modal,
+  .n-modal.form-modal.trade-detail-modal {
+    align-self: flex-end;
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    max-height: 86vh;
+    max-height: 86dvh;
+    margin: 0;
+    border-radius: 20px 20px 0 0;
+    overflow: auto;
+    box-shadow: 0 -14px 44px var(--shadow-color-strong);
+  }
+  .n-modal-body-wrapper:has(.n-modal.day-modal) .n-modal-scroll-content,
+  .n-modal-body-wrapper:has(.n-modal.trade-detail-modal) .n-modal-scroll-content {
+    align-items: flex-end;
+    justify-content: center;
+    box-sizing: border-box;
+    padding: 14px 0 0;
+  }
+  .n-modal.day-modal .n-card__content,
+  .n-modal.form-modal.trade-detail-modal .n-card__content {
+    padding-bottom: calc(18px + var(--safe-bottom));
+  }
+  .n-modal.day-modal .n-card-header,
+  .n-modal.form-modal.trade-detail-modal .n-card-header {
+    padding-top: 14px;
+    padding-bottom: 8px;
+  }
+}
+
+.analysis-note {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
 }
