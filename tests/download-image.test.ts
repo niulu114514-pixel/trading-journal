@@ -1,7 +1,14 @@
-import { describe, expect, it } from 'vitest';
-import { buildMonthList, currentMonthKey, isDashboardImageKind, monthLabel } from '../frontend/src/lib/download-image';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  ExportTimeoutError, buildMonthList, currentMonthKey, isDashboardImageKind, isStaleChunkError,
+  monthLabel, runWithTimeout
+} from '../frontend/src/lib/dashboard-export';
 
 describe('dashboard image export helpers', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('recognizes export kinds', () => {
     for (const kind of ['equity', 'calendar', 'all']) expect(isDashboardImageKind(kind)).toBe(true);
     for (const value of ['', 'rules', null, undefined, 1]) expect(isDashboardImageKind(value)).toBe(false);
@@ -32,5 +39,35 @@ describe('dashboard image export helpers', () => {
     expect(buildMonthList('bad', now)).toHaveLength(12);
     // 跨年回溯正确。
     expect(buildMonthList('', new Date(2026, 1, 10)).slice(-2)).toEqual(['2025-04', '2025-03']);
+  });
+
+  it('rejects an export that exceeds the timeout and signals cancellation', async () => {
+    vi.useFakeTimers();
+    const onTimeout = vi.fn();
+    const task = new Promise<never>(() => {});
+    const result = runWithTimeout(task, 20_000, onTimeout);
+    const assertion = expect(result).rejects.toBeInstanceOf(ExportTimeoutError);
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(onTimeout).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+    await assertion;
+  });
+
+  it('resolves or rejects normally when the export finishes before the timeout', async () => {
+    vi.useFakeTimers();
+    const onTimeout = vi.fn();
+    await expect(runWithTimeout(Promise.resolve('ok'), 5_000, onTimeout)).resolves.toBe('ok');
+    await expect(runWithTimeout(Promise.reject(new Error('生成失败')), 5_000, onTimeout)).rejects.toThrow('生成失败');
+    await vi.advanceTimersByTimeAsync(5_001);
+    expect(onTimeout).not.toHaveBeenCalled();
+  });
+
+  it('detects stale chunk loading failures', () => {
+    expect(isStaleChunkError(new Error('Failed to fetch dynamically imported module: https://x/assets/a.js'))).toBe(true);
+    expect(isStaleChunkError(new Error('error loading dynamically imported module: https://x/a.js'))).toBe(true);
+    expect(isStaleChunkError(new Error('Importing a module script failed.'))).toBe(true);
+    expect(isStaleChunkError(new Error('生成图片超时，请重试'))).toBe(false);
+    expect(isStaleChunkError(null)).toBe(false);
   });
 });

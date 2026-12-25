@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
 import EquityChart from '../components/EquityChart.vue'
-import { downloadDashboardImage, isDashboardImageKind, waitForPaint, type DashboardImageKind } from '../lib/download-image'
+import { exportDashboardImage, isDashboardImageKind, waitForPaint, type DashboardImageKind } from '../lib/dashboard-export'
 import {
   buildEquityPoints, computeDrawdownStats, computeLosingStreak, filterTradesInRange,
   type EquityGranularity, type EquityRange, type EquityTrade
@@ -213,12 +213,8 @@ async function runPendingExport() {
     exporting.value = true
     await nextTick()
     await waitForPaint()
-    // 安卓端下载完成后导出 Promise 偶发不返回，加超时兜底，
-    // 确保遮罩一定退出并自动返回交易日志。
-    await Promise.race([
-      downloadDashboardImage(kind),
-      new Promise<void>(resolve => setTimeout(resolve, 20_000))
-    ])
+    // 超时会在 exportDashboardImage 内明确抛错（并中止迟到的下载），不再把超时当成功。
+    await exportDashboardImage(kind)
     message.success('图片已开始下载')
   } catch (error) {
     message.error(error instanceof Error ? error.message : '导出图片失败')

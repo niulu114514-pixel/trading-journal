@@ -8,7 +8,7 @@ import {
   buildEquityPoints, computeDrawdownStats, computeLosingStreak, filterTradesInRange,
   type EquityGranularity, type EquityRange, type EquityTrade
 } from '../lib/equity'
-import { DASHBOARD_IMAGE_OPTIONS, buildMonthList, downloadDashboardImage, waitForPaint, type DashboardImageKind, type DashboardImageOptions } from '../lib/download-image'
+import { DASHBOARD_IMAGE_OPTIONS, buildMonthList, exportDashboardImage, waitForPaint, type DashboardImageKind, type DashboardImageOptions } from '../lib/dashboard-export'
 
 interface Overview { total:number; total_return:number; wins:number; losses:number; breakevens:number; avg_rr:number; expectancy:number; gross_profit:number; gross_loss:number; best_trade:number; worst_trade:number; total_lots:number; avg_win:number; avg_loss:number; rr_count:number }
 interface SeriesItem { period:string; trades:number; wins:number; losses:number; total_return:number }
@@ -221,7 +221,7 @@ async function download(kind: DashboardImageKind, options: DashboardImageOptions
   try {
     await nextTick()
     await waitForPaint()
-    await downloadDashboardImage(kind)
+    await exportDashboardImage(kind)
     message.success('图片已开始下载')
   } catch (reason) {
     message.error(reason instanceof Error ? reason.message : '导出图片失败')

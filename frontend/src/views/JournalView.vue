@@ -7,7 +7,7 @@ import { useRoute, useRouter } from 'vue-router'
 import type { Trade } from '../types'
 import DashboardShareDialog from '../components/DashboardShareDialog.vue'
 import DashboardImageDialog from '../components/DashboardImageDialog.vue'
-import { DASHBOARD_IMAGE_OPTIONS, buildMonthList, type DashboardImageKind, type DashboardImageOptions } from '../lib/download-image'
+import { DASHBOARD_IMAGE_OPTIONS, buildMonthList, type DashboardImageKind, type DashboardImageOptions } from '../lib/dashboard-export'
 
 interface DailyChart {id:number;trade_date:string;image_id:number;image_url:string;created_at:string;updated_at:string}
 function localDateKey(date:Date){const year=date.getFullYear(),month=String(date.getMonth()+1).padStart(2,'0'),day=String(date.getDate()).padStart(2,'0');return `${year}-${month}-${day}`}

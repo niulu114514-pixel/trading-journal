@@ -3,7 +3,7 @@ import { computed, reactive, watch } from 'vue'
 import {
   currentMonthKey, monthLabel,
   type DashboardImageKind, type DashboardImageOptions
-} from '../lib/download-image'
+} from '../lib/dashboard-export'
 import type { EquityGranularity, EquityRange } from '../lib/equity'
 
 const props = defineProps<{
