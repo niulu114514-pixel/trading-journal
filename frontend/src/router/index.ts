@@ -31,6 +31,9 @@ const router = createRouter({
 })
 
 router.beforeEach(async (to) => {
+  if (to.path === '/journal' && to.query.tab === 'review') {
+    return { path: '/discipline' }
+  }
   const auth = useAuthStore(pinia)
   if (!auth.checked) await auth.check()
   if (to.meta.public) return to.name === 'login' && auth.authenticated ? '/dashboard' : true

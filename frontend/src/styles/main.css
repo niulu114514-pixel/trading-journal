@@ -6571,3 +6571,99 @@ textarea {
     font-size: 14px !important;
   }
 }
+
+/* ===== 模块区内的固定五格定位（替代原顶部滚动跳转栏） ===== */
+.module-index {
+  padding: 12px 13px 13px;
+}
+.module-index-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.module-index-head > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.module-index-head strong {
+  color: var(--text-strong);
+  font-size: 13.5px;
+}
+.module-index-head small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.module-index-actions {
+  display: flex;
+  gap: 6px;
+}
+.module-index-actions button {
+  min-height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--accent-strong);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.module-index-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 10px;
+}
+.module-index-item {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 66px;
+  padding: 8px 2px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+.module-index-item:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: var(--hover);
+}
+.module-index-item i {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 700;
+}
+.module-index-item span {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.module-index-item.open {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  background: var(--accent-soft);
+}
+.module-index-item.open span {
+  color: var(--accent-strong);
+  font-weight: 650;
+}
+.discipline-block {
+  scroll-margin-top: 12px;
+}

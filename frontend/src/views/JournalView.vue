@@ -7,7 +7,6 @@ import { useRoute, useRouter } from 'vue-router'
 import type { Trade } from '../types'
 import DashboardShareDialog from '../components/DashboardShareDialog.vue'
 import DashboardImageDialog from '../components/DashboardImageDialog.vue'
-import DisciplineReviewPanel from '../components/DisciplineReviewPanel.vue'
 import {
   DASHBOARD_IMAGE_OPTIONS,
   buildMonthList,
@@ -60,17 +59,8 @@ const message = useMessage(),
   settings = useSettingsStore(),
   route = useRoute(),
   router = useRouter()
-const view = ref<'records' | 'review'>(route.query.tab === 'review' ? 'review' : 'records')
-function switchView(next: 'records' | 'review') {
-  view.value = next
-  void router.replace({
-    path: route.path,
-    query: next === 'review' ? { tab: 'review' } : route.query.trade ? { trade: String(route.query.trade) } : {}
-  })
-}
 const loading = ref(false),
   saving = ref(false),
-  deletingReview = ref(false),
   trades = ref<Trade[]>([]),
   total = ref(0),
   page = ref(1),
@@ -302,31 +292,6 @@ async function save() {
     saving.value = false
   }
 }
-function removeReview() {
-  const current = detail.value
-  if (!current?.id || !current.review) return
-  dialog.warning({
-    title: '删除这条复盘？',
-    content: '只会清空这笔交易的复盘反馈文字，不会删除交易记录与价格、盈亏数据。',
-    positiveText: '删除复盘',
-    negativeText: '取消',
-    async onPositiveClick() {
-      deletingReview.value = true
-      try {
-        await api.put(`/trades/${current.id}`, { review: null })
-        if (detail.value?.id === current.id) detail.value = { ...detail.value, review: null }
-        const index = trades.value.findIndex((item) => item.id === current.id)
-        if (index >= 0) trades.value[index] = { ...trades.value[index], review: null }
-        message.success('复盘已删除')
-      } catch (error) {
-        message.error(error instanceof Error ? error.message : '删除复盘失败')
-        return false
-      } finally {
-        deletingReview.value = false
-      }
-    }
-  })
-}
 async function viewTrade(row: Trade) {
   try {
     detail.value = await api.get<Trade>(`/trades/${row.id}`)
@@ -548,173 +513,150 @@ onMounted(async () => {
     <header class="page-head">
       <div>
         <h1>交易日志</h1>
-        <p>{{ view === 'review' ? 'AI 分析当天交易与 K 线，结果自动上传到笔记' : '记录交易与复盘反馈' }}</p>
+        <p>记录交易与复盘反馈</p>
       </div>
-      <div v-if="view === 'records'" class="page-actions">
+      <div class="page-actions">
         <n-button @click="showShare = true">分享看板</n-button
         ><n-dropdown trigger="click" :options="DASHBOARD_IMAGE_OPTIONS" @select="openImageDialog"
           ><n-button>下载图片</n-button></n-dropdown
         ><n-button type="primary" @click="open()">新增交易</n-button>
       </div>
     </header>
-    <div class="journal-tabs" role="tablist" aria-label="交易日志功能">
-      <button
-        type="button"
-        role="tab"
-        :aria-selected="view === 'records'"
-        :class="{ active: view === 'records' }"
-        @click="switchView('records')"
-      >
-        交易记录
-      </button>
-      <button
-        type="button"
-        role="tab"
-        :aria-selected="view === 'review'"
-        :class="{ active: view === 'review' }"
-        @click="switchView('review')"
-      >
-        纪律复盘
-      </button>
+    <div class="journal-page-summary">
+      <span>当前页 {{ loading ? '…' : trades.length }} 笔</span
+      ><b :class="pageReturn >= 0 ? 'positive' : 'negative'">{{ loading ? '…' : money(pageReturn) }}</b
+      ><span>胜率 {{ loading ? '…' : pageWinRate.toFixed(1) }}%</span
+      ><small class="desktop-only">双击交易可直接编辑</small>
     </div>
-    <template v-if="view === 'records'">
-      <div class="journal-page-summary">
-        <span>当前页 {{ loading ? '…' : trades.length }} 笔</span
-        ><b :class="pageReturn >= 0 ? 'positive' : 'negative'">{{ loading ? '…' : money(pageReturn) }}</b
-        ><span>胜率 {{ loading ? '…' : pageWinRate.toFixed(1) }}%</span
-        ><small class="desktop-only">双击交易可直接编辑</small>
+    <div class="panel daily-chart-manager">
+      <div class="daily-chart-copy">
+        <strong>每日K线复盘</strong
+        ><span
+          >每天只上传一张全天走势，自动关联该日期的全部交易；可以在次日补传。{{
+            missingChartDates.length ? `当前有 ${missingChartDates.length} 个交易日待补K线，日期输入框已列出。` : ''
+          }}</span
+        >
       </div>
-      <div class="panel daily-chart-manager">
-        <div class="daily-chart-copy">
-          <strong>每日K线复盘</strong
-          ><span
-            >每天只上传一张全天走势，自动关联该日期的全部交易；可以在次日补传。{{
-              missingChartDates.length ? `当前有 ${missingChartDates.length} 个交易日待补K线，日期输入框已列出。` : ''
-            }}</span
-          >
-        </div>
-        <div class="daily-chart-controls">
-          <input
-            v-model="dailyChartDate"
-            class="native-input"
-            type="date"
-            :max="todayKey"
-            list="daily-chart-dates"
-            aria-label="选择每日K线日期"
-          /><datalist id="daily-chart-dates">
-            <option v-for="date in missingChartDates" :key="date" :value="date" /></datalist
-          ><n-tag :type="dailyChart ? 'success' : 'default'" :bordered="false">{{
-            loadingDailyChart ? '读取中' : dailyChart ? '已上传' : '待上传'
-          }}</n-tag
-          ><label class="daily-chart-upload"
-            ><input
-              type="file"
-              accept="image/png,image/jpeg,image/gif,image/webp"
-              @change="uploadDailyChart"
-            /><n-button tag="span" type="primary" secondary :loading="uploadingDailyChart">{{
-              dailyChart ? '替换当日K线' : '上传当日K线'
-            }}</n-button></label
-          ><n-button v-if="dailyChart" text type="error" @click="removeDailyChart">移除关联</n-button>
-        </div>
-        <div v-if="dailyChart" class="daily-chart-preview">
-          <n-image
-            :src="dailyChart.image_url"
-            :preview-src="dailyChart.image_url"
-            object-fit="cover"
-            :img-props="{ alt: `${dailyChartDate} 全天K线走势` }"
-          />
-          <div>
-            <strong>{{ dailyChartDate }} 全天走势</strong><span>同一天的每笔交易都会显示这张图</span>
-          </div>
-        </div>
+      <div class="daily-chart-controls">
+        <input
+          v-model="dailyChartDate"
+          class="native-input"
+          type="date"
+          :max="todayKey"
+          list="daily-chart-dates"
+          aria-label="选择每日K线日期"
+        /><datalist id="daily-chart-dates">
+          <option v-for="date in missingChartDates" :key="date" :value="date" /></datalist
+        ><n-tag :type="dailyChart ? 'success' : 'default'" :bordered="false">{{
+          loadingDailyChart ? '读取中' : dailyChart ? '已上传' : '待上传'
+        }}</n-tag
+        ><label class="daily-chart-upload"
+          ><input type="file" accept="image/png,image/jpeg,image/gif,image/webp" @change="uploadDailyChart" /><n-button
+            tag="span"
+            type="primary"
+            secondary
+            :loading="uploadingDailyChart"
+            >{{ dailyChart ? '替换当日K线' : '上传当日K线' }}</n-button
+          ></label
+        ><n-button v-if="dailyChart" text type="error" @click="removeDailyChart">移除关联</n-button>
       </div>
-      <div class="panel table-panel">
-        <div class="table-tools">
-          <div>
-            <strong>交易记录</strong><span>{{ total }} 笔</span>
-          </div>
-          <n-space
-            ><n-select
-              v-model:value="filters.symbol"
-              clearable
-              filterable
-              :options="symbols"
-              placeholder="全部品种"
-              style="width: 140px" /><n-select
-              v-model:value="filters.result"
-              :options="[
-                { label: '全部结果', value: '' },
-                { label: '胜', value: '胜' },
-                { label: '败', value: '败' },
-                { label: '平', value: '平' }
-              ]"
-              style="width: 105px" /><n-select
-              v-model:value="filters.direction"
-              :options="[
-                { label: '全部方向', value: '' },
-                { label: '多', value: '多' },
-                { label: '空', value: '空' }
-              ]"
-              style="width: 105px" /><n-select
-              v-model:value="filters.timeframe"
-              clearable
-              :options="timeframes"
-              placeholder="全部周期"
-              style="width: 110px"
-          /></n-space>
-        </div>
-        <n-data-table
-          class="journal-table"
-          :columns="columns"
-          :data="trades"
-          :loading="loading"
-          :bordered="false"
-          :scroll-x="1260"
-          :row-props="tradeRowProps"
+      <div v-if="dailyChart" class="daily-chart-preview">
+        <n-image
+          :src="dailyChart.image_url"
+          :preview-src="dailyChart.image_url"
+          object-fit="cover"
+          :img-props="{ alt: `${dailyChartDate} 全天K线走势` }"
         />
-        <!-- 手机端：表格改为卡片列表，点卡片看详情，按钮直接操作 -->
-        <div class="trade-cards">
-          <div v-if="loading" class="loading-center" style="min-height: 160px"><n-spin size="small" /></div>
-          <template v-else>
-            <article v-for="t in trades" :key="t.id" class="trade-card" @click="viewTrade(t)">
-              <div class="trade-card-top">
-                <time>{{ formatTradeTime(t.entry_time) }}</time><strong>{{ t.symbol }}</strong
-                ><n-tag size="small" :type="t.direction === '多' ? 'success' : 'error'" :bordered="false">{{
-                  t.direction
-                }}</n-tag
-                ><span>{{ t.lots }} 手</span
-                ><b
-                  class="trade-card-return"
-                  :class="t.return_amount !== null && Number(t.return_amount) >= 0 ? 'positive' : 'negative'"
-                  >{{ money(t.return_amount) }}</b
-                >
-              </div>
-              <div class="trade-card-meta">
-                <n-tag
-                  size="small"
-                  :type="t.result === '胜' ? 'success' : t.result === '败' ? 'error' : 'default'"
-                  :bordered="false"
-                  >{{ t.result || '待定' }}</n-tag><span>{{ displayTimeframes(t.timeframe) }}</span
-                ><span v-if="t.exit_time">平 {{ formatTradeTime(t.exit_time) }}</span
-                ><span>RR {{ formatRatio(t.effective_rr ?? t.risk_reward_ratio) }}</span
-                ><span>{{ t.daily_chart_image ? '日K线已传' : '日K线待传' }}</span>
-              </div>
-              <p v-if="t.review">{{ t.review }}</p>
-              <div class="trade-card-actions">
-                <n-button size="small" @click.stop="viewTrade(t)">查看</n-button
-                ><n-button size="small" @click.stop="open(t)">编辑</n-button
-                ><n-button size="small" type="error" ghost @click.stop="remove(t)">删除</n-button>
-              </div>
-            </article>
-            <div v-if="!trades.length" class="empty-box compact"><strong>暂无交易</strong></div>
-          </template>
-        </div>
-        <div class="table-pagination">
-          <n-pagination v-model:page="page" :page-slot="5" :page-count="Math.max(1, Math.ceil(total / 30))" />
+        <div>
+          <strong>{{ dailyChartDate }} 全天走势</strong><span>同一天的每笔交易都会显示这张图</span>
         </div>
       </div>
-    </template>
-    <DisciplineReviewPanel v-else />
+    </div>
+    <div class="panel table-panel">
+      <div class="table-tools">
+        <div>
+          <strong>交易记录</strong><span>{{ total }} 笔</span>
+        </div>
+        <n-space
+          ><n-select
+            v-model:value="filters.symbol"
+            clearable
+            filterable
+            :options="symbols"
+            placeholder="全部品种"
+            style="width: 140px" /><n-select
+            v-model:value="filters.result"
+            :options="[
+              { label: '全部结果', value: '' },
+              { label: '胜', value: '胜' },
+              { label: '败', value: '败' },
+              { label: '平', value: '平' }
+            ]"
+            style="width: 105px" /><n-select
+            v-model:value="filters.direction"
+            :options="[
+              { label: '全部方向', value: '' },
+              { label: '多', value: '多' },
+              { label: '空', value: '空' }
+            ]"
+            style="width: 105px" /><n-select
+            v-model:value="filters.timeframe"
+            clearable
+            :options="timeframes"
+            placeholder="全部周期"
+            style="width: 110px"
+        /></n-space>
+      </div>
+      <n-data-table
+        class="journal-table"
+        :columns="columns"
+        :data="trades"
+        :loading="loading"
+        :bordered="false"
+        :scroll-x="1260"
+        :row-props="tradeRowProps"
+      />
+      <!-- 手机端：表格改为卡片列表，点卡片看详情，按钮直接操作 -->
+      <div class="trade-cards">
+        <div v-if="loading" class="loading-center" style="min-height: 160px"><n-spin size="small" /></div>
+        <template v-else>
+          <article v-for="t in trades" :key="t.id" class="trade-card" @click="viewTrade(t)">
+            <div class="trade-card-top">
+              <time>{{ formatTradeTime(t.entry_time) }}</time><strong>{{ t.symbol }}</strong
+              ><n-tag size="small" :type="t.direction === '多' ? 'success' : 'error'" :bordered="false">{{
+                t.direction
+              }}</n-tag
+              ><span>{{ t.lots }} 手</span
+              ><b
+                class="trade-card-return"
+                :class="t.return_amount !== null && Number(t.return_amount) >= 0 ? 'positive' : 'negative'"
+                >{{ money(t.return_amount) }}</b
+              >
+            </div>
+            <div class="trade-card-meta">
+              <n-tag
+                size="small"
+                :type="t.result === '胜' ? 'success' : t.result === '败' ? 'error' : 'default'"
+                :bordered="false"
+                >{{ t.result || '待定' }}</n-tag><span>{{ displayTimeframes(t.timeframe) }}</span
+              ><span v-if="t.exit_time">平 {{ formatTradeTime(t.exit_time) }}</span
+              ><span>RR {{ formatRatio(t.effective_rr ?? t.risk_reward_ratio) }}</span
+              ><span>{{ t.daily_chart_image ? '日K线已传' : '日K线待传' }}</span>
+            </div>
+            <p v-if="t.review">{{ t.review }}</p>
+            <div class="trade-card-actions">
+              <n-button size="small" @click.stop="viewTrade(t)">查看</n-button
+              ><n-button size="small" @click.stop="open(t)">编辑</n-button
+              ><n-button size="small" type="error" ghost @click.stop="remove(t)">删除</n-button>
+            </div>
+          </article>
+          <div v-if="!trades.length" class="empty-box compact"><strong>暂无交易</strong></div>
+        </template>
+      </div>
+      <div class="table-pagination">
+        <n-pagination v-model:page="page" :page-slot="5" :page-count="Math.max(1, Math.ceil(total / 30))" />
+      </div>
+    </div>
     <n-modal v-model:show="showForm" preset="card" :title="editingId ? '编辑交易' : '新增交易'" class="trade-modal"
       ><n-form label-placement="top"
         ><n-grid responsive="screen" cols="1 s:2" :x-gap="12">
@@ -855,20 +797,8 @@ onMounted(async () => {
           <span>交易逻辑</span>
           <p>{{ detail.trade_logic || '—' }}</p>
         </div>
-        <div class="wide review-detail-block">
-          <div class="review-detail-head">
-            <span>复盘反馈</span>
-            <n-button
-              v-if="detail.review"
-              size="tiny"
-              text
-              type="error"
-              :loading="deletingReview"
-              class="delete-review-btn"
-              @click="removeReview"
-              >删除复盘</n-button
-            >
-          </div>
+        <div class="wide">
+          <span>复盘反馈</span>
           <p>{{ detail.review || '—' }}</p>
         </div>
         <div v-if="chartForTrade(detail)" class="detail-image">

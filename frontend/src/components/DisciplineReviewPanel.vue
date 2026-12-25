@@ -99,19 +99,11 @@ const uploadingNote = ref(false)
 const context = ref<ContextPayload | null>(null)
 const failure = ref('')
 const overviewRefresh = ref(0)
-type OverviewExpose = {
-  openSection: (key: 'cooling' | 'errors' | 'recent' | 'memory' | 'label') => void
-  setAllSections: (open: boolean) => void
-}
-const overviewRef = ref<OverviewExpose | null>(null)
 const showAllReviewTrades = ref(false)
 const reviewTradeItems = computed(() => review.value?.review?.trades || [])
 const visibleReviewTrades = computed(() =>
   showAllReviewTrades.value ? reviewTradeItems.value : reviewTradeItems.value.slice(0, 5)
 )
-function scrollToDaily() {
-  document.getElementById('disc-daily-review')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-}
 let initialDateResolved = false
 
 const summary = computed(() => context.value?.summary)
@@ -252,14 +244,6 @@ watch(date, () => {
 
 <template>
   <div class="discipline-panel">
-    <nav class="panel discipline-jump-bar" aria-label="纪律复盘快捷跳转">
-      <button type="button" class="jump-primary" @click="scrollToDaily">当日复盘</button>
-      <button type="button" @click="overviewRef?.openSection('cooling')">降温卡</button>
-      <button type="button" @click="overviewRef?.openSection('errors')">错误档案</button>
-      <button type="button" @click="overviewRef?.openSection('recent')">近期错误</button>
-      <button type="button" @click="overviewRef?.openSection('memory')">AI 记忆</button>
-      <button type="button" @click="overviewRef?.openSection('label')">历史补标</button>
-    </nav>
     <div id="disc-daily-review" class="discipline-daily-wrap">
       <div class="panel discipline-toolbar">
         <div class="discipline-intro">
@@ -465,13 +449,7 @@ watch(date, () => {
     </div>
 
     <div class="discipline-secondary">
-      <DisciplineOverview
-        ref="overviewRef"
-        :date="date"
-        :reviewing="analyzing"
-        :refresh-key="overviewRefresh"
-        @reanalyze="analyze()"
-      />
+      <DisciplineOverview :date="date" :reviewing="analyzing" :refresh-key="overviewRefresh" @reanalyze="analyze()" />
     </div>
   </div>
 </template>

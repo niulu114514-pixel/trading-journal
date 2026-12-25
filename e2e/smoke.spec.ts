@@ -427,18 +427,18 @@ test('看板展示复盘洞察并在手机端正常展开更多指标', async ({
   }
 })
 
-test('交易日志可切换到纪律复盘页签并展示当日统计', async ({ page }) => {
+test('交易日志去掉多余的纪律复盘页签，旧链接重定向到独立纪律页', async ({ page }) => {
   await login(page)
+  await page.goto('/journal')
+  await expect(page.locator('.journal-tabs')).toHaveCount(0)
+  await expect(page.locator('.table-panel')).toBeVisible()
+  await expect(page.locator('.discipline-panel')).toHaveCount(0)
+
   await page.goto('/journal?tab=review')
+  await expect(page).toHaveURL(/\/discipline$/)
   await expect(page.locator('.discipline-panel')).toBeVisible()
   await expect(page.locator('.discipline-stats')).toBeVisible()
-  await expect(page.locator('.discipline-stats')).toContainText('当日交易')
-  await expect(page.locator('.discipline-prompt')).toBeVisible()
   await expect(page.locator('.discipline-controls input[type="date"]')).toHaveValue(beijingDateKey())
-  await page.getByRole('tab', { name: '交易记录' }).click()
-  await expect(page.locator('.table-panel')).toBeVisible()
-  await page.getByRole('tab', { name: '纪律复盘' }).click()
-  await expect(page.locator('.discipline-panel')).toBeVisible()
 })
 
 test('手机底部导航为看板/日志/纪律/图床/设置/MCP，退出登录在设置页底部', async ({ browser }) => {
@@ -463,12 +463,13 @@ test('手机底部导航为看板/日志/纪律/图床/设置/MCP，退出登录
     for (const title of ['历史错误档案', '近期最严重错误', 'AI 记忆库', '历史补标']) {
       await expect(page.locator('.block-head').filter({ hasText: title })).toBeVisible()
     }
-    // 当日纪律复盘在扩展模块上方；历史补标默认折叠，可通过快捷按钮直接展开并跳转。
+    // 顶部无滚动跳转栏；当日复盘在前，模块定位在折叠模块区内，历史补标默认折叠。
+    await expect(page.locator('.discipline-jump-bar')).toHaveCount(0)
     const dailyBox = await page.locator('#disc-daily-review').boundingBox()
-    const labelHeaderBox = await page.locator('.block-head').filter({ hasText: '历史补标' }).boundingBox()
-    expect(dailyBox!.y).toBeLessThan(labelHeaderBox!.y)
+    const moduleIndexBox = await page.locator('.module-index').boundingBox()
+    expect(dailyBox!.y).toBeLessThan(moduleIndexBox!.y)
     await expect(page.locator('.label-trade-card').first()).toBeHidden()
-    await page.locator('.discipline-jump-bar').getByRole('button', { name: '历史补标' }).click()
+    await page.locator('.module-index-grid .module-index-item').filter({ hasText: '历史补标' }).click()
     await expect(page.locator('.label-trade-card').first()).toBeVisible()
     await page.locator('.block-head').filter({ hasText: '历史补标' }).click()
     await expect(page.locator('.label-trade-card').first()).toBeHidden()
@@ -510,7 +511,7 @@ test('新增交易可保存精确到秒的开平仓时间', async ({ page, conte
   }
 })
 
-test('交易详情开平仓时间价格合并卡片且可单独删除复盘', async ({ page, context }) => {
+test('交易详情开平仓时间价格合并卡片且不显示复盘删除按钮', async ({ page, context }) => {
   await login(page)
   const today = beijingDateKey()
   const created = await context.request.post('/api/trades', {
@@ -540,13 +541,8 @@ test('交易详情开平仓时间价格合并卡片且可单独删除复盘', as
     await expect(execCards.nth(1)).toContainText(`${today} 11:35:40`)
     await expect(execCards.nth(1)).toContainText('2,628.5')
 
-    await detail.getByRole('button', { name: '删除复盘' }).click()
-    await page.locator('.n-dialog').getByRole('button', { name: '删除复盘' }).click()
+    await expect(detail).toContainText('E2E 待删除复盘')
     await expect(detail.getByRole('button', { name: '删除复盘' })).toHaveCount(0)
-    await expect(detail).toContainText('—')
-
-    const stored = await (await context.request.get(`/api/trades/${id}`)).json()
-    expect(stored.review).toBeNull()
   } finally {
     await context.request.delete(`/api/trades/${id}`)
   }

@@ -313,13 +313,34 @@ watch(
 
 <template>
   <div class="discipline-overview">
-    <div class="overview-collapse-bar">
-      <span>扩展模块（点击标题折叠 / 展开）</span>
-      <div>
-        <button type="button" @click="setAllSections(true)">全部展开</button>
-        <button type="button" @click="setAllSections(false)">全部收起</button>
+    <section class="panel module-index" aria-label="纪律模块快速定位">
+      <header class="module-index-head">
+        <div><strong>模块定位</strong><small>点击展开并跳到对应模块</small></div>
+        <div class="module-index-actions">
+          <button type="button" @click="setAllSections(true)">全展开</button>
+          <button type="button" @click="setAllSections(false)">全收起</button>
+        </div>
+      </header>
+      <div class="module-index-grid">
+        <button
+          v-for="item in [
+            { key: 'cooling', badge: '降', label: '降温卡' },
+            { key: 'errors', badge: '错', label: '错误档案' },
+            { key: 'recent', badge: '严', label: '近期错误' },
+            { key: 'memory', badge: '忆', label: 'AI 记忆' },
+            { key: 'label', badge: '标', label: '历史补标' }
+          ]"
+          :key="item.key"
+          type="button"
+          class="module-index-item"
+          :class="{ open: openSections[item.key as SectionKey] }"
+          @click="openSection(item.key as SectionKey)"
+        >
+          <i>{{ item.badge }}</i>
+          <span>{{ item.label }}</span>
+        </button>
       </div>
-    </div>
+    </section>
 
     <div v-if="overviewError" class="panel discipline-error">{{ overviewError }}</div>
     <div v-if="overviewLoading && !overview" class="loading-center panel" style="min-height: 120px">
