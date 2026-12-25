@@ -149,4 +149,84 @@ describe('dashboard share links', () => {
     expect(deleted.status).toBe(200);
     expect((await SELF.fetch(`https://example.com/api/public/dashboard-shares/${created.token}`)).status).toBe(404);
   });
+
+  it('splits the public dashboard into a summary and paginated trade logs', async () => {
+    const cookie = await setupOwner();
+    const created = await (await SELF.fetch('https://example.com/api/dashboard-shares', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ expires_in_days: 7 })
+    })).json<{ token: string }>();
+
+    const summaryResponse = await SELF.fetch(`https://example.com/api/public/dashboard-shares/${created.token}/summary`);
+    expect(summaryResponse.status).toBe(200);
+    expect(summaryResponse.headers.get('cache-control')).toBe('no-store');
+    const summary = await summaryResponse.json<{
+      title: string;
+      data: {
+        overview: { total: number; total_return: number };
+        symbols: { symbol: string }[];
+        days: { period: string; trades: number }[];
+        equity_trades: { entry_time: string; return_amount: number }[];
+        total_trades: number;
+      };
+    }>();
+    // 汇总里不再携带完整交易日志，只带画收益曲线所需的精简已平仓记录。
+    expect(JSON.stringify(summary)).not.toContain('突破后回踩入场');
+    expect(summary.data.overview).toMatchObject({ total: 4, total_return: 20 });
+    expect(summary.data.total_trades).toBe(4);
+    expect(summary.data.equity_trades.map(trade => trade.entry_time)).toEqual([
+      '2026-12-08 16:00:00', '2026-12-09 10:00:00', '2026-12-09 14:00:00'
+    ]);
+    expect(summary.data.symbols.map(item => item.symbol).sort()).toEqual(['EURUSD', 'XAUUSD']);
+    expect(summary.data.days).toHaveLength(2);
+
+    const page1 = await (await SELF.fetch(`https://example.com/api/public/dashboard-shares/${created.token}/trades?page=1&limit=2`)).json<{
+      trades: { entry_time: string; review: string | null }[]; total: number; page: number; limit: number;
+    }>();
+    expect(page1.total).toBe(4);
+    expect(page1.page).toBe(1);
+    expect(page1.limit).toBe(2);
+    expect(page1.trades.map(trade => trade.entry_time)).toEqual(['2026-12-09 14:00:00', '2026-12-09 10:00:00']);
+    expect(page1.trades[1].review).toBe('突破后回踩入场');
+
+    const page2 = await (await SELF.fetch(`https://example.com/api/public/dashboard-shares/${created.token}/trades?page=2&limit=2`)).json<{
+      trades: { entry_time: string }[]; total: number;
+    }>();
+    expect(page2.total).toBe(4);
+    expect(page2.trades.map(trade => trade.entry_time)).toEqual(['2026-12-08 16:00:00', '2026-12-08 09:00:00']);
+
+    const clamped = await (await SELF.fetch(`https://example.com/api/public/dashboard-shares/${created.token}/trades?page=1&limit=999`)).json<{ limit: number }>();
+    expect(clamped.limit).toBe(100);
+
+    // 汇总请求计入访问次数，翻页加载日志不重复计数。
+    const row = await env.DB.prepare('SELECT access_count FROM dashboard_shares WHERE token=?').bind(created.token).first<{ access_count: number }>();
+    expect(row?.access_count).toBe(1);
+  });
+
+  it('returns a single day summary and its trades behind a share token', async () => {
+    const cookie = await setupOwner();
+    const created = await (await SELF.fetch('https://example.com/api/dashboard-shares', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ expires_in_days: 7 })
+    })).json<{ id: number; token: string }>();
+
+    const day = await (await SELF.fetch(`https://example.com/api/public/dashboard-shares/${created.token}/day?date=2026-12-09`)).json<{
+      date: string;
+      summary: { total: number; wins: number; losses: number; total_return: number; total_lots: number };
+      trades: { entry_time: string; review: string | null }[];
+    }>();
+    expect(day.date).toBe('2026-12-09');
+    expect(day.summary).toMatchObject({ total: 2, wins: 1, losses: 1, total_return: 20, total_lots: 1 });
+    expect(day.trades.map(trade => trade.entry_time)).toEqual(['2026-12-09 14:00:00', '2026-12-09 10:00:00']);
+    expect(day.trades[1].review).toBe('突破后回踩入场');
+
+    expect((await SELF.fetch(`https://example.com/api/public/dashboard-shares/${created.token}/day?date=2026-13-40`)).status).toBe(400);
+    expect((await SELF.fetch('https://example.com/api/public/dashboard-shares/not-a-token/trades')).status).toBe(404);
+    expect((await SELF.fetch('https://example.com/api/public/dashboard-shares/not-a-token/day?date=2026-12-09')).status).toBe(404);
+
+    await SELF.fetch(`https://example.com/api/dashboard-shares/${created.id}/revoke`, { method: 'POST', headers: { Cookie: cookie } });
+    expect((await SELF.fetch(`https://example.com/api/public/dashboard-shares/${created.token}/summary`)).status).toBe(410);
+    expect((await SELF.fetch(`https://example.com/api/public/dashboard-shares/${created.token}/trades`)).status).toBe(410);
+    expect((await SELF.fetch(`https://example.com/api/public/dashboard-shares/${created.token}/day?date=2026-12-09`)).status).toBe(410);
+  });
 });

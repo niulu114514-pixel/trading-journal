@@ -373,7 +373,7 @@ button, input, textarea{ font: inherit; }
 .dashboard-share-head{margin-top:20px}
 .dashboard-share-head>div{min-width:0}
 .public-log-panel{margin-top:18px;overflow:hidden}
-.public-log-list{display:flex;flex-direction:column;gap:10px;padding:14px}
+.public-log-list{display:flex;flex-direction:column;gap:10px;padding:14px;transition:opacity .15s}.public-log-list.loading{opacity:.55;pointer-events:none}
 .public-log-card{display:flex;flex-direction:column;gap:8px;padding:12px 13px;border:1px solid var(--line);border-radius:10px;background:#0d131c}
 .public-log-top{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 .public-log-top time{color:var(--muted);font:600 11px ui-monospace,monospace}

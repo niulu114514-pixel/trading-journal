@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import EquityChart from '../components/EquityChart.vue'
@@ -20,14 +20,19 @@ interface PublicTrade {
   effective_rr:number|null; result:string|null; review:string|null; created_at:string; updated_at:string
 }
 interface DaySummary { total:number; wins:number; losses:number; breakevens:number; total_return:number; total_lots:number; expectancy:number; avg_win:number; avg_loss:number; best_trade:number; worst_trade:number; avg_rr:number|null }
-interface PublicPayload { title:string; expires_at:string|null; created_at:string; data:{ overview:Partial<Overview>; symbols:SymbolStat[]; trades:PublicTrade[]; days:SeriesItem[] } }
+interface PublicEquityTrade { id:number; symbol:string; direction:string; lots:number; entry_time:string; return_amount:number|null; result:string|null }
+interface PublicSummaryPayload { title:string; expires_at:string|null; created_at:string; data:{ overview:Partial<Overview>; symbols:SymbolStat[]; days:SeriesItem[]; equity_trades?:PublicEquityTrade[] } }
+interface PublicTradesPayload { trades:PublicTrade[]; total:number; page:number; limit:number }
+interface PublicDayPayload { date:string; summary:DaySummary; trades:PublicTrade[] }
 
 const route = useRoute()
 const message = useMessage()
 const token = String(route.params.token || '')
 const loading = ref(true)
 const error = ref('')
-const payload = ref<PublicPayload | null>(null)
+const payload = ref<PublicSummaryPayload | null>(null)
+const trades = ref<PublicTrade[]>([])
+const tradesTotal = ref(0)
 const downloading = ref<DashboardImageKind | ''>('')
 const exporting = ref(false)
 const showImageDialog = ref(false)
@@ -37,7 +42,6 @@ const weekdays = ['一', '二', '三', '四', '五', '六', '日']
 const emptyOverview: Overview = { total: 0, total_return: 0, wins: 0, losses: 0, breakevens: 0, avg_rr: 0, expectancy: 0, gross_profit: 0, gross_loss: 0, best_trade: 0, worst_trade: 0, total_lots: 0, avg_win: 0, avg_loss: 0, rr_count: 0 }
 const overview = computed<Overview>(() => ({ ...emptyOverview, ...(payload.value?.data?.overview || {}) }))
 const symbols = computed<SymbolStat[]>(() => payload.value?.data?.symbols || [])
-const trades = computed<PublicTrade[]>(() => payload.value?.data?.trades || [])
 const series = computed<SeriesItem[]>(() => payload.value?.data?.days || [])
 
 // ---------- 收益曲线（与登录看板同一套纯函数计算） ----------
@@ -49,9 +53,9 @@ const equityRanges: Array<{ value: EquityRange; label: string }> = [
 const equityGranularities: Array<{ value: EquityGranularity; label: string }> = [
   { value: 'day', label: '按日' }, { value: 'trade', label: '按笔' }
 ]
-const equityTrades = computed<EquityTrade[]>(() => trades.value
+const equityTrades = computed<EquityTrade[]>(() => (payload.value?.data?.equity_trades || [])
   .filter(trade => trade.return_amount !== null && trade.return_amount !== undefined)
-  .map(trade => ({ id: trade.id, symbol: trade.symbol, direction: trade.direction, lots: trade.lots, entry_time: trade.entry_time, return_amount: trade.return_amount, result: trade.result })))
+  .map(trade => ({ id: trade.id, symbol: trade.symbol, direction: trade.direction, lots: trade.lots, entry_time: trade.entry_time, return_amount: trade.return_amount as number, result: trade.result })))
 const equityScoped = computed(() => filterTradesInRange(equityTrades.value, equityRange.value))
 const equityPoints = computed(() => buildEquityPoints(equityScoped.value, equityGranularity.value))
 const equityNet = computed(() => equityPoints.value.length ? equityPoints.value[equityPoints.value.length - 1].value : 0)
@@ -117,20 +121,22 @@ const calendarDays = computed(() => {
   })
 })
 
-// ---------- 当天详情（全部基于公开交易数据本地计算） ----------
+// ---------- 当天详情（按日从分享接口单独获取） ----------
 const showDay = ref(false)
 const dayDate = ref('')
+const dayLoading = ref(false)
+let dayRequest = 0
 const daySummary = ref<DaySummary | null>(null)
 const dayTrades = ref<PublicTrade[]>([])
 const dayWinRate = computed(() => daySummary.value?.total ? daySummary.value.wins / daySummary.value.total * 100 : 0)
 const dayTitle = computed(() => dayDate.value ? `${dayDate.value} ${weekdayLabel(dayDate.value)}` : '当日详情')
 
-// ---------- 交易记录与日志分页 ----------
+// ---------- 交易记录与日志分页（服务端分页，每次只取当前页） ----------
 const logPageSize = 20
 const logPage = ref(1)
-const logPages = computed(() => Math.max(1, Math.ceil(trades.value.length / logPageSize)))
-const pagedTrades = computed(() => trades.value.slice((logPage.value - 1) * logPageSize, logPage.value * logPageSize))
-watch(() => trades.value.length, () => { logPage.value = 1 })
+const logLoading = ref(false)
+let logRequest = 0
+const logPages = computed(() => Math.max(1, Math.ceil(tradesTotal.value / logPageSize)))
 
 function toMonthKey(date: Date) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}` }
 function toDateKey(date: Date) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}` }
@@ -162,48 +168,48 @@ function dayStyle(day: { item?: SeriesItem; intensity: number }) {
 function expiryLabel(value?: string | null) {
   return value ? `有效至 ${new Date(`${value.replace(' ', 'T')}Z`).toLocaleString()}` : '永久有效'
 }
-function priceMove(trade: PublicTrade): number | null {
-  const entry = Number(trade.entry_price)
-  if (!(entry > 0) || trade.exit_price === null || trade.exit_price === undefined) return null
-  const raw = (Number(trade.exit_price) - entry) * (trade.direction === '空' ? -1 : 1) / entry * 100
-  return Math.round(raw * 10000) / 10000
-}
-function summarizeDay(rows: PublicTrade[]): DaySummary {
-  const amounts = rows.map(row => row.return_amount).filter((value): value is number => value !== null && value !== undefined && Number.isFinite(Number(value))).map(Number)
-  const positive = amounts.filter(value => value > 0)
-  const negative = amounts.filter(value => value < 0)
-  const totalReturn = amounts.reduce((sum, value) => sum + value, 0)
-  const sum = (values: number[]) => values.reduce((total, value) => total + value, 0)
-  const moves = rows.map(priceMove).filter((value): value is number => value !== null && Number.isFinite(value))
-  const winMoves = moves.filter(value => value > 0)
-  const lossMoves = moves.filter(value => value < 0)
-  let avgRr: number | null = null
-  if (winMoves.length && lossMoves.length) {
-    const winAvg = sum(winMoves) / winMoves.length
-    const lossAvg = sum(lossMoves) / lossMoves.length
-    if (lossAvg < 0) avgRr = Math.round(winAvg / -lossAvg * 100) / 100
-  }
-  return {
-    total: rows.length,
-    wins: rows.filter(row => row.result === '胜').length,
-    losses: rows.filter(row => row.result === '败').length,
-    breakevens: rows.filter(row => row.result === '平').length,
-    total_return: Math.round(totalReturn * 100) / 100,
-    total_lots: Math.round(rows.reduce((total, row) => total + Number(row.lots || 0), 0) * 100) / 100,
-    expectancy: amounts.length ? Math.round(totalReturn / amounts.length * 100) / 100 : 0,
-    avg_win: positive.length ? Math.round(sum(positive) / positive.length * 100) / 100 : 0,
-    avg_loss: negative.length ? Math.round(sum(negative) / negative.length * 100) / 100 : 0,
-    best_trade: amounts.length ? Math.max(...amounts) : 0,
-    worst_trade: amounts.length ? Math.min(...amounts) : 0,
-    avg_rr: avgRr
-  }
-}
-function openDay(key: string) {
+async function openDay(key: string) {
   dayDate.value = key
   showDay.value = true
-  const rows = trades.value.filter(trade => String(trade.entry_time || '').slice(0, 10) === key)
-  dayTrades.value = rows
-  daySummary.value = summarizeDay(rows)
+  dayLoading.value = true
+  daySummary.value = null
+  dayTrades.value = []
+  const request = ++dayRequest
+  try {
+    const response = await fetch(`/api/public/dashboard-shares/${token}/day?date=${encodeURIComponent(key)}`, { credentials: 'same-origin' })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(data?.error || '当日详情加载失败')
+    if (request !== dayRequest) return
+    const result = data as PublicDayPayload
+    daySummary.value = result.summary
+    dayTrades.value = result.trades || []
+  } catch (reason) {
+    if (request === dayRequest) message.error(reason instanceof Error ? reason.message : '当日详情加载失败')
+  } finally {
+    if (request === dayRequest) dayLoading.value = false
+  }
+}
+async function loadTrades(page: number) {
+  const request = ++logRequest
+  logLoading.value = true
+  try {
+    const response = await fetch(`/api/public/dashboard-shares/${token}/trades?page=${page}&limit=${logPageSize}`, { credentials: 'same-origin' })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(data?.error || '交易日志加载失败')
+    if (request !== logRequest) return
+    const result = data as PublicTradesPayload
+    trades.value = result.trades || []
+    tradesTotal.value = Number(result.total || 0)
+    logPage.value = page
+  } catch (reason) {
+    if (request === logRequest) message.error(reason instanceof Error ? reason.message : '交易日志加载失败')
+  } finally {
+    if (request === logRequest) logLoading.value = false
+  }
+}
+function changeLogPage(page: number) {
+  if (page < 1 || page > logPages.value || page === logPage.value || logLoading.value) return
+  void loadTrades(page)
 }
 function selectDownload(kind: DashboardImageKind) {
   imageKind.value = kind
@@ -242,11 +248,12 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const response = await fetch(`/api/public/dashboard-shares/${token}`, { credentials: 'same-origin' })
+    const response = await fetch(`/api/public/dashboard-shares/${token}/summary`, { credentials: 'same-origin' })
     const data = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(data?.error || '看板分享加载失败')
-    payload.value = data as PublicPayload
+    payload.value = data as PublicSummaryPayload
     document.title = `${data.title} · 数据看板分享`
+    await loadTrades(1)
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '看板分享加载失败'
   } finally {
@@ -330,9 +337,9 @@ onMounted(load)
       </div>
 
       <section class="panel public-log-panel">
-        <div class="panel-head"><div><h3>交易记录与日志</h3><span class="subtle">共 {{ trades.length }} 笔</span></div><span class="subtle">只读展示</span></div>
-        <div class="public-log-list">
-          <article v-for="trade in pagedTrades" :key="trade.id" class="public-log-card">
+        <div class="panel-head"><div><h3>交易记录与日志</h3><span class="subtle">共 {{ tradesTotal }} 笔</span></div><span class="subtle">只读展示</span></div>
+        <div class="public-log-list" :class="{ loading: logLoading }">
+          <article v-for="trade in trades" :key="trade.id" class="public-log-card">
             <div class="public-log-top">
               <time>{{ trade.entry_time }}</time>
               <strong>{{ trade.symbol }}</strong>
@@ -360,15 +367,16 @@ onMounted(load)
           <div v-if="!trades.length" class="empty-box compact"><strong>暂无交易记录</strong></div>
         </div>
         <div v-if="logPages > 1" class="public-log-pager">
-          <n-button size="small" :disabled="logPage <= 1" @click="logPage--">上一页</n-button>
+          <n-button size="small" :disabled="logLoading || logPage <= 1" @click="changeLogPage(logPage - 1)">上一页</n-button>
           <span>第 {{ logPage }} / {{ logPages }} 页</span>
-          <n-button size="small" :disabled="logPage >= logPages" @click="logPage++">下一页</n-button>
+          <n-button size="small" :disabled="logLoading || logPage >= logPages" @click="changeLogPage(logPage + 1)">下一页</n-button>
         </div>
       </section>
     </template>
 
     <n-modal v-model:show="showDay" preset="card" :title="dayTitle" class="day-modal">
-      <template v-if="daySummary">
+      <div v-if="dayLoading" class="loading-center" style="min-height:180px"><n-spin size="small" /></div>
+      <template v-else-if="daySummary">
         <div class="day-stats">
           <div><span>交易笔数</span><strong>{{ daySummary.total || 0 }}</strong></div>
           <div><span>胜率</span><strong class="positive">{{ dayWinRate.toFixed(1) }}%</strong></div>

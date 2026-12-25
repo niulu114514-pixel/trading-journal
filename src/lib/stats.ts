@@ -29,7 +29,8 @@ export function journalDateTimeKey(date: Date, timeZone = JOURNAL_TIME_ZONE): st
 
 export function isValidDateKey(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  return new Date(`${value}T00:00:00Z`).toISOString().slice(0, 10) === value;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
 export function shiftDateKey(dateKey: string, days: number): string {

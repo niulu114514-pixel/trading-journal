@@ -2,7 +2,8 @@ import type { Hono } from 'hono';
 import { z } from 'zod';
 import type { AppEnv } from '../app-types';
 import { generateToken } from '../lib/crypto';
-import { avgRiskRewardSql, effectiveRiskRewardSql } from '../lib/stats';
+import { avgRiskRewardSql, effectiveRiskRewardSql, isValidDateKey } from '../lib/stats';
+import { queryDailySeries, querySymbolStats, queryTradeOverview } from '../services/stats';
 
 type DashboardShareRecord = {
   id: number;
@@ -31,6 +32,11 @@ function parseExpiresAt(raw: string | null | undefined): string | null {
     throw new Error('到期时间必须晚于当前时间');
   }
   return utcTimestamp(date);
+}
+
+function boundedInteger(value: string | undefined, fallback: number, minimum: number, maximum: number): number {
+  const parsed = Number.parseInt(value || '', 10);
+  return Number.isFinite(parsed) ? Math.min(Math.max(parsed, minimum), maximum) : fallback;
 }
 
 const createSchema = z.object({
@@ -104,14 +110,114 @@ export function registerDashboardShareRoutes(app: Hono<AppEnv>): void {
 
   // ===================== 公开只读看板（无需登录） =====================
 
-  app.get('/api/public/dashboard-shares/:token', async context => {
-    const token = context.req.param('token');
-    if (!/^[a-f0-9]{48}$/i.test(token)) return context.json({ error: '分享不存在' }, 404);
-    const share = await context.env.DB.prepare('SELECT * FROM dashboard_shares WHERE token=?')
+  type PublicShareResolution = { share: DashboardShareRecord } | { error: string; status: 400 | 404 | 410 };
+
+  async function resolvePublicShare(db: D1Database, token: string): Promise<PublicShareResolution> {
+    if (!/^[a-f0-9]{48}$/i.test(token)) return { error: '分享不存在', status: 404 };
+    const share = await db.prepare('SELECT * FROM dashboard_shares WHERE token=?')
       .bind(token).first<DashboardShareRecord>();
-    if (!share) return context.json({ error: '分享不存在' }, 404);
-    if (share.revoked_at) return context.json({ error: '分享已停用' }, 410);
-    if (isShareExpired(share.expires_at)) return context.json({ error: '分享已过期' }, 410);
+    if (!share) return { error: '分享不存在', status: 404 };
+    if (share.revoked_at) return { error: '分享已停用', status: 410 };
+    if (isShareExpired(share.expires_at)) return { error: '分享已过期', status: 410 };
+    return { share };
+  }
+
+  const PUBLIC_TRADE_COLUMNS = `id,symbol,code,entry_time,lots,entry_price,exit_price,direction,timeframe,
+    trade_type,market_cycle,patterns,trade_logic,exit_type,return_amount,risk_reward_ratio,
+    ${effectiveRiskRewardSql()} as effective_rr,result,review,created_at,updated_at`;
+  const NO_STORE = { 'Cache-Control': 'no-store' };
+
+  // 新的公开页先取汇总（不含大段复盘日志），交易日志按页单独拉取。
+  app.get('/api/public/dashboard-shares/:token/summary', async context => {
+    const resolved = await resolvePublicShare(context.env.DB, context.req.param('token'));
+    if ('error' in resolved) return context.json({ error: resolved.error }, resolved.status);
+    const { share } = resolved;
+    const db = context.env.DB;
+    await db.prepare(
+      "UPDATE dashboard_shares SET access_count=access_count+1,last_accessed_at=datetime('now') WHERE id=?"
+    ).bind(share.id).run();
+
+    const [overview, symbols, days, equityTrades] = await Promise.all([
+      queryTradeOverview(db),
+      querySymbolStats(db),
+      queryDailySeries(db),
+      db.prepare(
+        `SELECT id,symbol,direction,lots,entry_time,return_amount,result
+         FROM trades WHERE return_amount IS NOT NULL
+         ORDER BY entry_time ASC, id ASC LIMIT 50000`
+      ).all()
+    ]);
+
+    return context.json({
+      title: share.title,
+      expires_at: share.expires_at,
+      created_at: share.created_at,
+      data: {
+        overview: overview || {},
+        symbols: symbols.results,
+        days: days.results,
+        equity_trades: equityTrades.results,
+        total_trades: Number((overview as { total?: number } | null)?.total || 0)
+      }
+    }, 200, NO_STORE);
+  });
+
+  app.get('/api/public/dashboard-shares/:token/trades', async context => {
+    const resolved = await resolvePublicShare(context.env.DB, context.req.param('token'));
+    if ('error' in resolved) return context.json({ error: resolved.error }, resolved.status);
+    const page = boundedInteger(context.req.query('page'), 1, 1, 1_000_000);
+    const limit = boundedInteger(context.req.query('limit'), 20, 1, 100);
+    const db = context.env.DB;
+    const [count, trades] = await Promise.all([
+      db.prepare('SELECT COUNT(*) as total FROM trades').first<{ total: number }>(),
+      db.prepare(
+        `SELECT ${PUBLIC_TRADE_COLUMNS} FROM trades ORDER BY entry_time DESC, id DESC LIMIT ? OFFSET ?`
+      ).bind(limit, (page - 1) * limit).all()
+    ]);
+    return context.json({
+      trades: trades.results,
+      total: Number(count?.total || 0),
+      page,
+      limit
+    }, 200, NO_STORE);
+  });
+
+  app.get('/api/public/dashboard-shares/:token/day', async context => {
+    const resolved = await resolvePublicShare(context.env.DB, context.req.param('token'));
+    if ('error' in resolved) return context.json({ error: resolved.error }, resolved.status);
+    const date = context.req.query('date');
+    if (!isValidDateKey(date)) return context.json({ error: 'date 必须是有效的 YYYY-MM-DD 日期' }, 400);
+    const db = context.env.DB;
+    const [summary, trades] = await Promise.all([
+      db.prepare(
+        `SELECT COUNT(*) as total,
+         SUM(CASE WHEN result = '胜' THEN 1 ELSE 0 END) as wins,
+         SUM(CASE WHEN result = '败' THEN 1 ELSE 0 END) as losses,
+         SUM(CASE WHEN result = '平' THEN 1 ELSE 0 END) as breakevens,
+         COALESCE(SUM(return_amount), 0) as total_return,
+         COALESCE(SUM(lots), 0) as total_lots,
+         COALESCE(AVG(return_amount), 0) as expectancy,
+         COALESCE(AVG(CASE WHEN return_amount > 0 THEN return_amount END), 0) as avg_win,
+         COALESCE(AVG(CASE WHEN return_amount < 0 THEN return_amount END), 0) as avg_loss,
+         COALESCE(MAX(return_amount), 0) as best_trade,
+         COALESCE(MIN(return_amount), 0) as worst_trade,
+         (${avgRiskRewardSql()}) as avg_rr
+         FROM trades WHERE strftime('%Y-%m-%d', entry_time) = ?`
+      ).bind(date).first(),
+      db.prepare(
+        `SELECT ${PUBLIC_TRADE_COLUMNS} FROM trades
+         WHERE strftime('%Y-%m-%d', entry_time) = ?
+         ORDER BY entry_time DESC, id DESC`
+      ).bind(date).all()
+    ]);
+    return context.json({ date, summary, trades: trades.results }, 200, NO_STORE);
+  });
+
+  // 旧版公开页依赖一次性返回全部交易与日志；保留给部署瞬间的旧页面缓存，新页面已改用 summary + trades 分页。
+  app.get('/api/public/dashboard-shares/:token', async context => {
+    const resolved = await resolvePublicShare(context.env.DB, context.req.param('token'));
+    if ('error' in resolved) return context.json({ error: resolved.error }, resolved.status);
+    const { share } = resolved;
 
     const db = context.env.DB;
     await db.prepare(
@@ -119,47 +225,12 @@ export function registerDashboardShareRoutes(app: Hono<AppEnv>): void {
     ).bind(share.id).run();
 
     const [overview, symbols, trades, days] = await Promise.all([
+      queryTradeOverview(db),
+      querySymbolStats(db),
       db.prepare(
-        `SELECT COUNT(*) as total,
-          SUM(CASE WHEN result = '胜' THEN 1 ELSE 0 END) as wins,
-          SUM(CASE WHEN result = '败' THEN 1 ELSE 0 END) as losses,
-          SUM(CASE WHEN result = '平' THEN 1 ELSE 0 END) as breakevens,
-          COALESCE(SUM(return_amount), 0) as total_return,
-          (${avgRiskRewardSql()}) as avg_rr,
-          COALESCE(AVG(return_amount), 0) as expectancy,
-          COALESCE(SUM(CASE WHEN return_amount > 0 THEN return_amount ELSE 0 END), 0) as gross_profit,
-          COALESCE(ABS(SUM(CASE WHEN return_amount < 0 THEN return_amount ELSE 0 END)), 0) as gross_loss,
-          COALESCE(MAX(return_amount), 0) as best_trade,
-          COALESCE(MIN(return_amount), 0) as worst_trade,
-          COALESCE(SUM(lots), 0) as total_lots,
-          COALESCE(AVG(CASE WHEN return_amount > 0 THEN return_amount END), 0) as avg_win,
-          COALESCE(AVG(CASE WHEN return_amount < 0 THEN return_amount END), 0) as avg_loss,
-          SUM(CASE WHEN ${effectiveRiskRewardSql()} IS NOT NULL THEN 1 ELSE 0 END) as rr_count
-         FROM trades`
-      ).first(),
-      db.prepare(
-        `SELECT symbol, COUNT(*) as trades,
-          SUM(CASE WHEN result = '胜' THEN 1 ELSE 0 END) as wins,
-          COALESCE(SUM(return_amount), 0) as total_return,
-          (${avgRiskRewardSql()}) as avg_rr
-         FROM trades GROUP BY symbol ORDER BY trades DESC`
+        `SELECT ${PUBLIC_TRADE_COLUMNS} FROM trades ORDER BY entry_time DESC, id DESC LIMIT 50000`
       ).all(),
-      db.prepare(
-        `SELECT id,symbol,code,entry_time,lots,entry_price,exit_price,direction,timeframe,
-          trade_type,market_cycle,patterns,trade_logic,exit_type,return_amount,risk_reward_ratio,
-          ${effectiveRiskRewardSql()} as effective_rr,result,review,created_at,updated_at
-         FROM trades ORDER BY entry_time DESC, id DESC LIMIT 50000`
-      ).all(),
-      db.prepare(
-        `SELECT strftime('%Y-%m-%d', entry_time) as period,
-          COUNT(*) as trades,
-          SUM(CASE WHEN result = '胜' THEN 1 ELSE 0 END) as wins,
-          SUM(CASE WHEN result = '败' THEN 1 ELSE 0 END) as losses,
-          COALESCE(SUM(return_amount), 0) as total_return
-         FROM trades
-         WHERE entry_time IS NOT NULL AND entry_time != ''
-         GROUP BY period ORDER BY period DESC`
-      ).all()
+      queryDailySeries(db)
     ]);
 
     return context.json({
@@ -172,6 +243,6 @@ export function registerDashboardShareRoutes(app: Hono<AppEnv>): void {
         trades: trades.results,
         days: days.results
       }
-    }, 200, { 'Cache-Control': 'no-store' });
+    }, 200, NO_STORE);
   });
 }
