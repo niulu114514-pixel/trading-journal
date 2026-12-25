@@ -439,6 +439,7 @@ private fun UploadDialog(
                     value = caption,
                     onValueChange = { caption = it },
                     label = { Text("说明（可选）") },
+                    supportingText = { Text("${caption.length}/200") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
