@@ -128,6 +128,16 @@ class Api(private val context: Context) {
 
     /** 通用 JSON 请求，支持 GET / POST / PUT / DELETE。顶层数组响应会包进 items 键。 */
     fun request(path: String, method: String = "GET", body: JSONObject? = null): JSONObject {
+        return try {
+            requestOnce(path, method, body)
+        } catch (e: java.io.IOException) {
+            if (method != "GET") throw e
+            Thread.sleep(600)
+            requestOnce(path, method, body)
+        }
+    }
+
+    private fun requestOnce(path: String, method: String, body: JSONObject?): JSONObject {
         val c = conn(path, method)
         try {
             if (body != null) {
