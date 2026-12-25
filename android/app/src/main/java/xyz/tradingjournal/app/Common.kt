@@ -294,6 +294,7 @@ fun MessageText(message: String?, isError: Boolean = false) {
     if (!message.isNullOrBlank()) {
         Text(
             message,
+            modifier = Modifier.semantics { contentDescription = message },
             color = if (isError) MaterialTheme.colorScheme.error else TradeColors.Profit,
             style = MaterialTheme.typography.bodyMedium
         )
