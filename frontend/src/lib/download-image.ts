@@ -1,4 +1,12 @@
+import type { EquityGranularity, EquityRange } from './equity'
+
 export type DashboardImageKind = 'equity' | 'calendar' | 'all'
+
+export interface DashboardImageOptions {
+  range: EquityRange
+  granularity: EquityGranularity
+  month: string
+}
 
 export const DASHBOARD_IMAGE_OPTIONS: Array<{ label: string; key: DashboardImageKind }> = [
   { label: '收益曲线（PNG）', key: 'equity' },
@@ -12,6 +20,47 @@ const TARGETS: Record<DashboardImageKind, { selector: string; name: string }> = 
   all: { selector: '.dashboard-export', name: '数据看板' }
 }
 
+export function isDashboardImageKind(value: unknown): value is DashboardImageKind {
+  return value === 'equity' || value === 'calendar' || value === 'all'
+}
+
+/** 当前月份键（YYYY-MM）。 */
+export function currentMonthKey(now = new Date()): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+}
+
+export function monthLabel(key: string): string {
+  const [year, month] = key.split('-')
+  return `${year}年${Number(month)}月`
+}
+
+/**
+ * 可导出日历的月份列表（新 → 旧）：从本月往前至少 12 个月；如果已有更早的数据，一直列到最早月份。
+ */
+export function buildMonthList(earliest: string | null | undefined, now = new Date()): string[] {
+  const current = currentMonthKey(now)
+  const earliestValid = earliest && /^\d{4}-(0[1-9]|1[0-2])$/.test(earliest) && earliest < current ? earliest : ''
+  const list: string[] = []
+  let [year, month] = current.split('-').map(Number)
+  for (let index = 0; index < 240; index += 1) {
+    const key = `${year}-${String(month).padStart(2, '0')}`
+    list.push(key)
+    const reachedEarliest = !earliestValid || key <= earliestValid
+    if (reachedEarliest && list.length >= 12) break
+    month -= 1
+    if (month === 0) { month = 12; year -= 1 }
+  }
+  return list
+}
+
+/** 等浏览器完成两帧绘制，确保导出前文案、图表和样式已更新。 */
+export function waitForPaint(): Promise<void> {
+  return new Promise(resolve => {
+    if (typeof requestAnimationFrame === 'undefined') { setTimeout(resolve, 30); return }
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  })
+}
+
 function timestamp(): string {
   const now = new Date()
   const part = (value: number) => String(value).padStart(2, '0')
@@ -21,6 +70,7 @@ function timestamp(): string {
 /**
  * 把看板中的指定区域导出为 PNG：收益曲线、盈亏日历，或整块看板（不含交易日志）。
  * 节点按当前 DOM 尺寸克隆渲染，容器滚动位置不会影响导出范围。
+ * 调用前请先把范围、粒度、月份切到想要导出的状态，并关闭「今天」的高亮。
  */
 export async function downloadDashboardImage(kind: DashboardImageKind): Promise<void> {
   const target = document.querySelector<HTMLElement>(TARGETS[kind].selector)

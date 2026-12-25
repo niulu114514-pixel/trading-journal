@@ -27,7 +27,7 @@ const durationOptions = [
   { label: '7 天', value: '7d' },
   { label: '30 天', value: '30d' },
   { label: '自定义天数', value: 'custom' },
-  { label: '0（永不过期）', value: 'permanent' }
+  { label: '永不过期', value: 'permanent' }
 ]
 const visible = computed({ get: () => props.show, set: value => emit('update:show', value) })
 
@@ -66,7 +66,7 @@ async function copy(url: string) {
 }
 async function create() {
   const days = expiresInDays()
-  if (form.duration === 'custom' && (days < 1 || days > 3650)) return message.error('自定义有效期需为 1–3650 天；0 请选择永不过期')
+  if (form.duration === 'custom' && (days < 1 || days > 3650)) return message.error('自定义有效期需为 1–3650 天；长期有效请选择「永不过期」')
   creating.value = true
   try {
     const result = await api.post<{ url: string }>('/dashboard-shares', {
@@ -120,7 +120,7 @@ watch(() => props.show, show => {
 
 <template>
   <n-modal v-model:show="visible" preset="card" title="分享数据看板" class="share-dialog dashboard-share-dialog">
-    <n-alert type="info" :bordered="false">任何拿到链接的人无需登录即可查看看板、交易记录与复盘日志；可设有效天数，0 表示永不过期。停用会让链接立即失效。</n-alert>
+    <n-alert type="info" :bordered="false">任何拿到链接的人无需登录即可查看看板、交易记录与复盘日志；可设有效天数或选择永不过期。停用会让链接立即失效。</n-alert>
     <n-form label-placement="top" class="share-create-form">
       <n-form-item label="分享标题">
         <n-input v-model:value="form.title" maxlength="80" placeholder="交易数据看板" />

@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import EquityChart from '../components/EquityChart.vue'
+import DashboardImageDialog from '../components/DashboardImageDialog.vue'
 import {
   buildEquityPoints, computeDrawdownStats, computeLosingStreak, filterTradesInRange,
   type EquityGranularity, type EquityRange, type EquityTrade
 } from '../lib/equity'
-import { DASHBOARD_IMAGE_OPTIONS, downloadDashboardImage, type DashboardImageKind } from '../lib/download-image'
+import { DASHBOARD_IMAGE_OPTIONS, buildMonthList, downloadDashboardImage, waitForPaint, type DashboardImageKind, type DashboardImageOptions } from '../lib/download-image'
 
 interface Overview { total:number; total_return:number; wins:number; losses:number; breakevens:number; avg_rr:number; expectancy:number; gross_profit:number; gross_loss:number; best_trade:number; worst_trade:number; total_lots:number; avg_win:number; avg_loss:number; rr_count:number }
 interface SeriesItem { period:string; trades:number; wins:number; losses:number; total_return:number }
@@ -28,6 +29,9 @@ const loading = ref(true)
 const error = ref('')
 const payload = ref<PublicPayload | null>(null)
 const downloading = ref<DashboardImageKind | ''>('')
+const exporting = ref(false)
+const showImageDialog = ref(false)
+const imageKind = ref<DashboardImageKind | null>(null)
 const weekdays = ['一', '二', '三', '四', '五', '六', '日']
 
 const emptyOverview: Overview = { total: 0, total_return: 0, wins: 0, losses: 0, breakevens: 0, avg_rr: 0, expectancy: 0, gross_profit: 0, gross_loss: 0, best_trade: 0, worst_trade: 0, total_lots: 0, avg_win: 0, avg_loss: 0, rr_count: 0 }
@@ -75,6 +79,14 @@ const profitFactor = computed(() => overview.value.gross_loss ? overview.value.g
 const totalLots = computed(() => Number(overview.value.total_lots || 0))
 const bestSymbol = computed(() => [...symbols.value].sort((a, b) => Number(b.total_return) - Number(a.total_return))[0])
 const calendarMonth = ref(toMonthKey(new Date()))
+const calendarMonths = computed(() => {
+  let earliest = ''
+  for (const item of series.value) {
+    const key = String(item.period || '').slice(0, 7)
+    if (key && (!earliest || key < earliest)) earliest = key
+  }
+  return buildMonthList(earliest)
+})
 const monthSeries = computed(() => series.value.filter(item => String(item.period).startsWith(`${calendarMonth.value}-`)))
 const maxDailyReturn = computed(() => Math.max(1, ...monthSeries.value.map(item => Math.abs(Number(item.total_return)))))
 const calendarTitle = computed(() => {
@@ -193,17 +205,38 @@ function openDay(key: string) {
   dayTrades.value = rows
   daySummary.value = summarizeDay(rows)
 }
-async function download(kind: DashboardImageKind) {
+function selectDownload(kind: DashboardImageKind) {
+  imageKind.value = kind
+  showImageDialog.value = true
+}
+async function download(kind: DashboardImageKind, options: DashboardImageOptions) {
   if (downloading.value) return
   downloading.value = kind
+  const previous = { range: equityRange.value, granularity: equityGranularity.value, month: calendarMonth.value }
+  // 按导出选项临时切换页面状态，截图后恢复，避免改变访客正在看的内容。
+  equityRange.value = options.range
+  equityGranularity.value = options.granularity
+  calendarMonth.value = options.month
+  exporting.value = true
   try {
+    await nextTick()
+    await waitForPaint()
     await downloadDashboardImage(kind)
     message.success('图片已开始下载')
   } catch (reason) {
     message.error(reason instanceof Error ? reason.message : '导出图片失败')
   } finally {
+    exporting.value = false
+    equityRange.value = previous.range
+    equityGranularity.value = previous.granularity
+    calendarMonth.value = previous.month
     downloading.value = ''
   }
+}
+async function confirmDownload(options: DashboardImageOptions) {
+  const kind = imageKind.value
+  showImageDialog.value = false
+  if (kind) await download(kind, options)
 }
 async function load() {
   loading.value = true
@@ -227,7 +260,7 @@ onMounted(load)
   <main class="public-share-page dashboard-share-page">
     <header class="public-share-brand dashboard-share-top">
       <div class="dashboard-share-brand"><span>◫</span><strong>交易日志分享</strong></div>
-      <n-dropdown v-if="payload" trigger="click" :options="DASHBOARD_IMAGE_OPTIONS" @select="download">
+      <n-dropdown v-if="payload" trigger="click" :options="DASHBOARD_IMAGE_OPTIONS" @select="selectDownload">
         <n-button size="small" :loading="Boolean(downloading)">下载图片</n-button>
       </n-dropdown>
     </header>
@@ -243,7 +276,7 @@ onMounted(load)
         </div>
       </header>
 
-      <div class="dashboard-export">
+      <div class="dashboard-export" :class="{ 'is-exporting': exporting }">
         <div class="metric-grid">
           <div class="panel metric-card"><div class="metric-label">总交易</div><div class="metric-value">{{ overview.total || 0 }}</div><div class="metric-note">胜 {{ overview.wins }} / 败 {{ overview.losses }} / 平 {{ overview.breakevens }}</div></div>
           <div class="panel metric-card"><div class="metric-label">总手数</div><div class="metric-value">{{ totalLots.toFixed(2) }}</div><div class="metric-note">全部交易手数合计</div></div>
@@ -282,7 +315,7 @@ onMounted(load)
             <div class="panel-body calendar-body">
               <div class="calendar-weekdays"><span v-for="weekday in weekdays" :key="weekday">{{ weekday }}</span></div>
               <div class="calendar-grid">
-                <button v-for="day in calendarDays" :key="day.key" type="button" class="calendar-day" :class="{ muted: !day.inMonth, today: day.isToday, profit: Number(day.item?.total_return) > 0, loss: Number(day.item?.total_return) < 0, flat: day.item && Number(day.item.total_return) === 0 }" :style="dayStyle(day)" :disabled="!day.inMonth || !day.item" :aria-label="dayHint(day)" :title="dayHint(day)" @click="openDay(day.key)">
+                <button v-for="day in calendarDays" :key="day.key" type="button" class="calendar-day" :class="{ muted: !day.inMonth, today: day.isToday && !exporting, profit: Number(day.item?.total_return) > 0, loss: Number(day.item?.total_return) < 0, flat: day.item && Number(day.item.total_return) === 0 }" :style="dayStyle(day)" :disabled="!day.inMonth || !day.item" :aria-label="dayHint(day)" :title="dayHint(day)" @click="openDay(day.key)">
                   <span>{{ day.day }}</span><strong v-if="day.item">{{ money(day.item.total_return) }}</strong><small v-if="day.item">{{ day.item.trades }} 笔</small>
                 </button>
               </div>
@@ -367,5 +400,15 @@ onMounted(load)
         </div>
       </template>
     </n-modal>
+
+    <DashboardImageDialog
+      v-model:show="showImageDialog"
+      :kind="imageKind"
+      :months="calendarMonths"
+      :month="calendarMonth"
+      :range="equityRange"
+      :granularity="equityGranularity"
+      @confirm="confirmDownload"
+    />
   </main>
 </template>

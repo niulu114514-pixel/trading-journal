@@ -3,13 +3,32 @@ import { computed, h, onMounted, reactive, ref, watch } from 'vue'
 import { NButton, NPopover, NSpace, NTag, useDialog, useMessage, type DataTableColumns } from 'naive-ui'
 import { api, ApiError } from '../services/api'
 import { useSettingsStore } from '../stores/settings'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import type { Trade } from '../types'
+import DashboardShareDialog from '../components/DashboardShareDialog.vue'
+import DashboardImageDialog from '../components/DashboardImageDialog.vue'
+import { DASHBOARD_IMAGE_OPTIONS, buildMonthList, type DashboardImageKind, type DashboardImageOptions } from '../lib/download-image'
 
 interface DailyChart {id:number;trade_date:string;image_id:number;image_url:string;created_at:string;updated_at:string}
 function localDateKey(date:Date){const year=date.getFullYear(),month=String(date.getMonth()+1).padStart(2,'0'),day=String(date.getDate()).padStart(2,'0');return `${year}-${month}-${day}`}
 const todayKey=localDateKey(new Date()),yesterday=new Date();yesterday.setDate(yesterday.getDate()-1)
-const message=useMessage(),dialog=useDialog(),settings=useSettingsStore(),route=useRoute();const loading=ref(false),saving=ref(false),trades=ref<Trade[]>([]),total=ref(0),page=ref(1),showForm=ref(false),showDetail=ref(false),editingId=ref<number|null>(null),detail=ref<Trade|null>(null)
+const message=useMessage(),dialog=useDialog(),settings=useSettingsStore(),route=useRoute(),router=useRouter();const loading=ref(false),saving=ref(false),trades=ref<Trade[]>([]),total=ref(0),page=ref(1),showForm=ref(false),showDetail=ref(false),editingId=ref<number|null>(null),detail=ref<Trade|null>(null)
+const showShare=ref(false),showImageDialog=ref(false),imageKind=ref<DashboardImageKind|null>(null),calendarMonths=ref(buildMonthList(''))
+async function openImageDialog(kind:DashboardImageKind){
+  imageKind.value=kind;showImageDialog.value=true
+  if(kind==='calendar'||kind==='all'){
+    try{
+      const data=await api.get<{series:Array<{period:string}>}>('/stats/series?granularity=month&limit=120')
+      const earliest=data.series?.length?String(data.series[data.series.length-1].period).slice(0,7):''
+      calendarMonths.value=buildMonthList(earliest)
+    }catch{/* 保留默认的近 12 个月 */} 
+  }
+}
+function exportImage(options:DashboardImageOptions){
+  const kind=imageKind.value;if(!kind)return
+  showImageDialog.value=false
+  router.push({path:'/dashboard',query:{export:kind,range:options.range,granularity:options.granularity,month:options.month}})
+}
 const dailyChartDate=ref(localDateKey(yesterday)),dailyChart=ref<DailyChart|null>(null),loadingDailyChart=ref(false),uploadingDailyChart=ref(false),missingChartDates=ref<string[]>([])
 const filters=reactive({symbol:null as string|null,result:'',direction:'',timeframe:null as string|null})
 const form=reactive<any>({symbol:null,lots:1,entry_price:null,exit_price:null,direction:'多',entry_time:todayKey,timeframe:[] as string[],trade_type:null,market_cycle:null,patterns:[],trade_logic:'',exit_type:null,return_amount:null,risk_reward_ratio:null,review:''})
@@ -81,7 +100,7 @@ const columns:DataTableColumns<Trade>=[
 ]
 watch(()=>[filters.symbol,filters.result,filters.direction,filters.timeframe],()=>{page.value=1;load()});watch(page,load);watch(dailyChartDate,loadDailyChart);onMounted(async()=>{await Promise.all([settings.load(true),load(),loadDailyChart(),loadMissingChartDates()]);await openTradeFromQuery()})
 </script>
-<template><section class="page"><header class="page-head"><div><h1>交易日志</h1><p>记录交易与复盘反馈</p></div><n-button type="primary" @click="open()">新增交易</n-button></header>
+<template><section class="page"><header class="page-head"><div><h1>交易日志</h1><p>记录交易与复盘反馈</p></div><div class="page-actions"><n-button @click="showShare=true">分享看板</n-button><n-dropdown trigger="click" :options="DASHBOARD_IMAGE_OPTIONS" @select="openImageDialog"><n-button>下载图片</n-button></n-dropdown><n-button type="primary" @click="open()">新增交易</n-button></div></header>
  <div class="journal-page-summary"><span>当前页 {{loading?'…':trades.length}} 笔</span><b :class="pageReturn>=0?'positive':'negative'">{{loading?'…':money(pageReturn)}}</b><span>胜率 {{loading?'…':pageWinRate.toFixed(1)}}%</span><small class="desktop-only">双击交易可直接编辑</small></div>
  <div class="panel daily-chart-manager"><div class="daily-chart-copy"><strong>每日K线复盘</strong><span>每天只上传一张全天走势，自动关联该日期的全部交易；可以在次日补传。{{ missingChartDates.length ? `当前有 ${missingChartDates.length} 个交易日待补K线，日期输入框已列出。` : '' }}</span></div><div class="daily-chart-controls"><input v-model="dailyChartDate" class="native-input" type="date" :max="todayKey" list="daily-chart-dates" aria-label="选择每日K线日期"/><datalist id="daily-chart-dates"><option v-for="date in missingChartDates" :key="date" :value="date"/></datalist><n-tag :type="dailyChart?'success':'default'" :bordered="false">{{loadingDailyChart?'读取中':dailyChart?'已上传':'待上传'}}</n-tag><label class="daily-chart-upload"><input type="file" accept="image/png,image/jpeg,image/gif,image/webp" @change="uploadDailyChart"/><n-button tag="span" type="primary" secondary :loading="uploadingDailyChart">{{dailyChart?'替换当日K线':'上传当日K线'}}</n-button></label><n-button v-if="dailyChart" text type="error" @click="removeDailyChart">移除关联</n-button></div><div v-if="dailyChart" class="daily-chart-preview"><n-image :src="dailyChart.image_url" :preview-src="dailyChart.image_url" object-fit="cover" :img-props="{alt:`${dailyChartDate} 全天K线走势`}"/><div><strong>{{dailyChartDate}} 全天走势</strong><span>同一天的每笔交易都会显示这张图</span></div></div></div>
  <div class="panel table-panel"><div class="table-tools"><div><strong>交易记录</strong><span>{{total}} 笔</span></div><n-space><n-select v-model:value="filters.symbol" clearable filterable :options="symbols" placeholder="全部品种" style="width:140px"/><n-select v-model:value="filters.result" :options="[{label:'全部结果',value:''},{label:'胜',value:'胜'},{label:'败',value:'败'},{label:'平',value:'平'}]" style="width:105px"/><n-select v-model:value="filters.direction" :options="[{label:'全部方向',value:''},{label:'多',value:'多'},{label:'空',value:'空'}]" style="width:105px"/><n-select v-model:value="filters.timeframe" clearable :options="timeframes" placeholder="全部周期" style="width:110px"/></n-space></div><n-data-table class="journal-table" :columns="columns" :data="trades" :loading="loading" :bordered="false" :scroll-x="1260" :row-props="tradeRowProps"/>
@@ -109,4 +128,6 @@ watch(()=>[filters.symbol,filters.result,filters.direction,filters.timeframe],()
   <n-form-item-gi label="回报"><n-input-number v-model:value="form.return_amount" clearable style="width:100%"/></n-form-item-gi><n-form-item-gi label="风险/回报比"><n-input-number v-model:value="form.risk_reward_ratio" clearable :min="0" :step="0.01" placeholder="留空按开平仓价自动计算" style="width:100%"/></n-form-item-gi>
  </n-grid><n-alert class="trade-result-preview" :type="form.return_amount===null||form.return_amount===''?'default':Number(form.return_amount)>=0?'success':'error'" :bordered="false">{{form.return_amount===null||form.return_amount===''?'待定':Number(form.return_amount)>0?'胜':Number(form.return_amount)<0?'败':'平'}} · 回报 {{money(form.return_amount)}}</n-alert><n-form-item label="交易逻辑"><n-input v-model:value="form.trade_logic" type="textarea" :rows="3"/></n-form-item><n-alert type="info" :bordered="false" class="daily-chart-form-tip">K线图改为按日期统一管理。保存交易后，可在日志顶部为该日期上传一张全天走势。</n-alert><n-form-item label="复盘反馈"><n-input v-model:value="form.review" type="textarea" :rows="3"/></n-form-item><div class="modal-actions"><n-button @click="showForm=false">取消</n-button><n-button type="primary" :loading="saving" @click="save">保存</n-button></div></n-form></n-modal>
  <n-modal v-model:show="showDetail" preset="card" title="交易详情" class="form-modal"><div v-if="detail" class="trade-detail"><div><span>品种</span><strong>{{detail.symbol}} · {{detail.direction}}</strong></div><div><span>日期</span><strong>{{detail.entry_time?.slice(0,10)}}</strong></div><div><span>开仓价格</span><strong>{{formatPrice(detail.entry_price)}}</strong></div><div><span>平仓价格</span><strong>{{formatPrice(detail.exit_price)}}</strong></div><div><span>时间级别</span><strong>{{displayTimeframes(detail.timeframe)}}</strong></div><div><span>风险/回报比</span><strong>{{formatRatio(detail.effective_rr??detail.risk_reward_ratio)}}</strong></div><div><span>结果</span><strong :class="Number(detail.return_amount)>=0?'positive':'negative'">{{money(detail.return_amount)}}</strong></div><div class="wide"><span>交易逻辑</span><p>{{detail.trade_logic||'—'}}</p></div><div class="wide"><span>复盘反馈</span><p>{{detail.review||'—'}}</p></div><div v-if="chartForTrade(detail)" class="detail-image"><n-image :src="chartForTrade(detail)!" :preview-src="chartForTrade(detail)!" width="100%" object-fit="contain" show-toolbar-tooltip :img-props="{alt:`${detail.entry_time?.slice(0,10)} 全天K线走势`}"/><span class="detail-image-hint">{{detail.daily_chart_image?'当日全部交易共用 · ':''}}点击图片放大查看</span></div></div></n-modal>
+ <DashboardShareDialog v-model:show="showShare"/>
+ <DashboardImageDialog v-model:show="showImageDialog" :kind="imageKind" :months="calendarMonths" :month="calendarMonths[0]" @confirm="exportImage"/>
 </section></template>

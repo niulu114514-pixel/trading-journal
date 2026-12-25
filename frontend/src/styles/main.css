@@ -398,3 +398,12 @@ button, input, textarea{ font: inherit; }
   .public-log-return{font-size:14px}
   .public-log-pager{padding:0 10px 12px}
 }
+
+/* ===== 图片导出选项与导出遮罩 ===== */
+.export-overlay{position:fixed;inset:0;z-index:2000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:rgba(9,13,20,.84);color:#dce4ef}
+.export-overlay strong{font-size:14px}
+.export-overlay span{color:var(--muted);font-size:11px}
+.is-exporting .calendar-day{transition:none!important}
+.n-modal.dashboard-image-dialog{width:min(440px,calc(100vw - 28px))}
+.dashboard-image-form .n-form-item{margin-bottom:12px}
+.dashboard-image-hint{margin:0 0 4px;color:var(--muted);font-size:11px;line-height:1.6}
