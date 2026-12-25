@@ -310,8 +310,8 @@ fun AutoSizeText(
         val fitted = if (text.isEmpty() || widthDp <= 0f) {
             maxFontSize
         } else {
-            val byWidth = (widthDp * 0.96f / (text.length * 0.62f)).sp
-            byWidth.coerceIn(minFontSize, maxFontSize)
+            val byWidth = widthDp * 0.96f / (text.length * 0.62f)
+            byWidth.coerceIn(minFontSize.value, maxFontSize.value).sp
         }
         Text(
             text = text,
