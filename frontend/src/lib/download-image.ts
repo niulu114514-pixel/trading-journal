@@ -85,20 +85,20 @@ export async function downloadDashboardImage(kind: DashboardImageKind): Promise<
   if (!width || !height) throw new Error('看板内容尚未渲染完成')
 
   // 导出时才加载截图库，避免让看板首屏承担约 300 KB 的额外脚本。
-  const { toPng } = await import('html-to-image')
-  const dataUrl = await toPng(target, {
+  const { toBlob } = await import('html-to-image')
+  const blob = await toBlob(target, {
     width,
     height,
     backgroundColor: '#090d14',
     pixelRatio: Math.min(2, window.devicePixelRatio || 1),
-    cacheBust: true,
+    cacheBust: false,
     skipFonts: true,
     exclude: ['[data-export-ignore]']
   })
 
-  // 用 Blob URL 而不是超长 data URL：安卓 Chrome 对 data URL 下载
-  // 容易卡住页面后续 JS，导致已下载完成但 loading 遮罩不退出。
-  const blob = await (await fetch(dataUrl)).blob()
+  // 直接生成 Blob，避免 fetch 超长 data URL 在部分浏览器报 Failed to fetch；
+  // cacheBust 关闭，避免截图库给资源加时间戳后跨域/鉴权 fetch 失败。
+  if (!blob) throw new Error('图片生成失败，请重试')
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.download = `${TARGETS[kind].name}-${timestamp()}.png`
