@@ -23,12 +23,22 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  async function refreshUser() {
+    try {
+      const me = await api.get<{ username?: string | null }>('/auth/me')
+      username.value = me.username || null
+    } catch {
+      // 拿到登录状态但读取用户名失败时保留空值，侧栏会显示「已登录」。
+      username.value = null
+    }
+  }
+
   async function login(password: string) {
     const result = await api.post<{ success: boolean; error?: string }>('/auth/login', { password })
     if (!result.success) throw new Error(result.error || '登录失败')
     authenticated.value = true
     initialized.value = true
-    username.value = 'admin'
+    await refreshUser()
   }
 
   async function setup(password: string, setupToken: string) {
@@ -36,7 +46,7 @@ export const useAuthStore = defineStore('auth', () => {
     if (!result.success) throw new Error(result.error || '初始化失败')
     initialized.value = true
     authenticated.value = true
-    username.value = 'admin'
+    await refreshUser()
   }
 
   async function logout() {

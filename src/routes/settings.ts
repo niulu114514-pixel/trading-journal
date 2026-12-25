@@ -1,6 +1,23 @@
 import type { Hono } from 'hono';
+import { z } from 'zod';
 import type { AppEnv } from '../app-types';
 import { ensureSensitiveConfigEncrypted, encryptConfigValue, MASKED_CONFIG_VALUE, SENSITIVE_CONFIG_KEYS } from '../services/config';
+
+const categorySchema = z.string().trim().regex(/^[a-z0-9_-]{1,40}$/i, 'category 只能包含字母、数字、下划线或连字符');
+const settingFieldsSchema = z.object({
+  category: categorySchema.optional(),
+  label: z.string().trim().min(1, 'label 不能为空').max(80, 'label 最多 80 个字符').optional(),
+  value: z.string().trim().min(1, 'value 不能为空').max(120, 'value 最多 120 个字符').optional(),
+  color: z.string().trim().max(40, 'color 最多 40 个字符').nullable().optional(),
+  sort_order: z.number().int('sort_order 必须是整数').min(-1_000_000).max(1_000_000).optional(),
+  is_active: z.boolean().optional()
+});
+const settingCreateSchema = settingFieldsSchema.extend({
+  category: categorySchema,
+  label: z.string().trim().min(1, 'label 不能为空').max(80, 'label 最多 80 个字符'),
+  value: z.string().trim().min(1, 'value 不能为空').max(120, 'value 最多 120 个字符')
+});
+const settingUpdateSchema = settingFieldsSchema;
 
 export function registerSettingsRoutes(app: Hono<AppEnv>): void {
   // ===================== Settings CRUD API =====================
@@ -67,75 +84,71 @@ export function registerSettingsRoutes(app: Hono<AppEnv>): void {
 
   // 创建 Setting
   app.post('/api/settings', async (c) => {
-    const db = c.env.DB;
-    const body = await c.req.json();
-    const { category, label, value, color, sort_order, is_active } = body;
-
-    if (!/^[a-z0-9_-]{1,40}$/i.test(String(category || '')) || !String(label || '').trim() || !String(value || '').trim()) {
-      return c.json({ error: 'category、label 和 value 必填，category 只能包含字母、数字、下划线或连字符' }, 400);
+    const parsed = settingCreateSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      return c.json({ error: issue?.message || '设置项参数无效' }, 400);
     }
-
-    const sql = `INSERT INTO settings (category, label, value, color, sort_order, is_active)
-      VALUES (?, ?, ?, ?, ?, ?)`;
-
-    const res = await db.prepare(sql).bind(
-      category, String(label).trim(), String(value).trim(),
-      color || null, sort_order !== undefined ? sort_order : 0, is_active === false ? 0 : 1
+    const { category, label, value, color, sort_order, is_active } = parsed.data;
+    const db = c.env.DB;
+    const res = await db.prepare(
+      `INSERT INTO settings (category, label, value, color, sort_order, is_active)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).bind(
+      category, label, value,
+      color || null, sort_order ?? 0, is_active === false ? 0 : 1
     ).run();
-
     return c.json({ id: res.meta.last_row_id, success: true }, 201);
   });
 
   // 更新 Setting
   app.put('/api/settings/:id', async (c) => {
-    const id = c.req.param('id');
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id) || id <= 0) return c.json({ error: '设置项 ID 无效' }, 400);
+    const parsed = settingUpdateSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      const issue = parsed.error.issues[0];
+      return c.json({ error: issue?.message || '设置项参数无效' }, 400);
+    }
+    const body = parsed.data;
     const db = c.env.DB;
-    const body = await c.req.json();
     const current = await db.prepare('SELECT category, value FROM settings WHERE id = ?').bind(id)
       .first<{ category: string; value: string }>();
     if (!current) return c.json({ error: '设置项不存在' }, 404);
 
-    const nextCategory = String(body.category ?? current.category);
-    const nextValue = String(body.value ?? current.value).trim();
-    if (current.category === 'image_category' && nextCategory !== 'image_category') {
-      const used = await db.prepare('SELECT id FROM images WHERE category = ? LIMIT 1').bind(current.value).first();
-      if (used) return c.json({ error: '该图片分类正在使用，不能移动到其他设置分类' }, 409);
+    const nextCategory = body.category ?? current.category;
+    if (nextCategory !== current.category) {
+      return c.json({ error: '不允许修改设置项的分类' }, 400);
+    }
+    const nextValue = body.value ?? current.value;
+    if (current.category === 'image_category' && nextValue !== current.value) {
+      await db.batch([
+        db.prepare("UPDATE settings SET value = ?, updated_at = datetime('now') WHERE id = ?").bind(nextValue, id),
+        db.prepare('UPDATE images SET category = ? WHERE category = ?').bind(nextValue, current.value)
+      ]);
+      return c.json({ success: true });
     }
 
     const fields: string[] = [];
     const values: any[] = [];
-
-    const updatable = ['category', 'label', 'value', 'color', 'sort_order', 'is_active'];
-
+    const updatable = ['category', 'label', 'value', 'color', 'sort_order', 'is_active'] as const;
     for (const field of updatable) {
       if (body[field] !== undefined) {
         fields.push(`${field} = ?`);
         values.push(field === 'is_active' ? (body[field] ? 1 : 0) : body[field]);
       }
     }
-
     if (fields.length === 0) return c.json({ error: 'No fields to update' }, 400);
-
     fields.push("updated_at = datetime('now')");
     values.push(id);
-
-    const sql = `UPDATE settings SET ${fields.join(', ')} WHERE id = ?`;
-    const updateSetting = db.prepare(sql).bind(...values);
-    if (current.category === 'image_category' && nextCategory === 'image_category' && nextValue !== current.value) {
-      await db.batch([
-        updateSetting,
-        db.prepare('UPDATE images SET category = ? WHERE category = ?').bind(nextValue, current.value)
-      ]);
-    } else {
-      await updateSetting.run();
-    }
-
+    await db.prepare(`UPDATE settings SET ${fields.join(', ')} WHERE id = ?`).bind(...values).run();
     return c.json({ success: true });
   });
 
   // 删除 Setting
   app.delete('/api/settings/:id', async (c) => {
-    const id = c.req.param('id');
+    const id = Number(c.req.param('id'));
+    if (!Number.isInteger(id) || id <= 0) return c.json({ error: '设置项 ID 无效' }, 400);
     const db = c.env.DB;
     const current = await db.prepare('SELECT category, value FROM settings WHERE id = ?').bind(id)
       .first<{ category: string; value: string }>();
