@@ -44,15 +44,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat > notes.md <<'EOF'
-          ## 交易日志安卓版 v1.0.0
+          ## 交易日志安卓版 v1.1.0
 
           - 原生 Kotlin / Jetpack Compose App，非网页套壳
           - 支持手机与平板布局（平板侧边导航、看板四列、交易双栏）
           - 仅 arm64-v8a，固定签名，可覆盖升级
-          - 对接 https://trading.312522.xyz/，登录时输入密码
-          - 功能：数据看板与收益曲线、交易列表/详情/新增/编辑、图片库
+          - 登录页可填服务器地址并保存，不固定域名
+          - Material3 新 UI（深色主题、圆角卡片、平板侧边导航）
+          - 功能：看板统计/收益曲线/月度/品种、交易筛选与完整表单增删改、图片分类/上传/预览/删除、设置（改密码/自定义设置/备份/MCP Token）
           EOF
-          gh release create android-v1.0.0 trading-journal-android-arm64.apk \
+          gh release create android-v1.1.0 trading-journal-android-arm64.apk \
             -R "$GITHUB_REPOSITORY" --target android-app \
-            --title "交易日志安卓版 v1.0.0" --notes-file notes.md \
-          || gh release upload android-v1.0.0 trading-journal-android-arm64.apk -R "$GITHUB_REPOSITORY" --clobber
+            --title "交易日志安卓版 v1.1.0" --notes-file notes.md \
+          || gh release upload android-v1.1.0 trading-journal-android-arm64.apk -R "$GITHUB_REPOSITORY" --clobber
