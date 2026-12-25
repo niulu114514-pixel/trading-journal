@@ -278,7 +278,7 @@ private data class HomeTab(val label: String, val icon: ImageVector)
 
 @Composable
 fun HomeScreen(api: Api, onLoggedOut: () -> Unit) {
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val tabs = listOf(
         HomeTab("看板", Icons.Default.Dashboard),
