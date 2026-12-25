@@ -139,7 +139,7 @@ fun fmtNum(value: Double?, digits: Int = 2): String {
 fun fmtMoney(value: Double?): String {
     if (value == null || value.isNaN() || value.isInfinite()) return "-"
     val sign = if (value > 0) "+" else ""
-    return sign + String.format(Locale.US, "%.2f", value)
+    return sign + String.format(Locale.US, "%,.2f", value)
 }
 
 fun fmtBytes(bytes: Double?): String {
