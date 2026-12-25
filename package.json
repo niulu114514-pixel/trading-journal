@@ -24,7 +24,8 @@
     "test:mcp:e2e": "node scripts/mcp-e2e.mjs",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "hono": "^4.13.5",
@@ -39,6 +40,7 @@
     "@cloudflare/vitest-plugin": "1.1.2",
     "@cloudflare/workers-types": "^5.20260831.1",
     "@eslint/js": "^9.39.5",
+    "@playwright/test": "^1.66.1",
     "@types/node": "^26.4.0",
     "@vitejs/plugin-vue": "^6.0.8",
     "concurrently": "^10.0.5",

@@ -1,0 +1,265 @@
+import { test, expect, request as playwrightRequest, type APIRequestContext } from '@playwright/test'
+
+const PASSWORD = 'e2e-strong-password'
+const SETUP_TOKEN = 'e2e-setup-token'
+
+let ownerCookie = ''
+let baseUrl = ''
+
+function cookieFrom(response: { headers: () => Record<string, string> }): string {
+  const raw = response.headers()['set-cookie'] || ''
+  return raw.split(';')[0]
+}
+
+function beijingDateKey(offsetDays = 0): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
+  }).format(new Date())
+  const date = new Date(`${parts}T00:00:00Z`)
+  date.setUTCDate(date.getUTCDate() + offsetDays)
+  return date.toISOString().slice(0, 10)
+}
+
+function previousMonthLabel(): { key: string; label: string } {
+  const [year, month] = beijingDateKey().split('-').map(Number)
+  const prevYear = month === 1 ? year - 1 : year
+  const prevMonth = month === 1 ? 12 : month - 1
+  const key = `${prevYear}-${String(prevMonth).padStart(2, '0')}`
+  return { key, label: `${prevYear}年${prevMonth}月` }
+}
+
+async function login(page: import('@playwright/test').Page) {
+  await page.goto('/login')
+  await page.locator('input[type="password"]').first().fill(PASSWORD)
+  await page.locator('button[type="submit"]').click()
+  await page.waitForURL('**/dashboard')
+  await page.waitForSelector('.equity-panel', { timeout: 30_000 })
+  await page.waitForFunction(() => document.querySelectorAll('.equity-line').length === 1, null, { timeout: 30_000 })
+}
+
+async function selectInDialog(dialog: import('@playwright/test').Locator, fieldLabel: string, optionText: string) {
+  const item = dialog.locator('.n-form-item').filter({ hasText: fieldLabel }).first()
+  await item.locator('.n-base-selection').click()
+  await item.page().locator('.n-base-select-option').filter({ hasText: optionText }).last().click()
+}
+
+test.beforeAll(async ({ request, baseURL }) => {
+  baseUrl = baseURL || 'http://127.0.0.1:8793'
+  const status = await (await request.get(`${baseUrl}/api/auth/status`)).json<{ initialized: boolean }>()
+  let cookie = ''
+  if (!status.initialized) {
+    const setup = await request.post(`${baseUrl}/api/auth/setup`, {
+      data: { password: PASSWORD, setup_token: SETUP_TOKEN }
+    })
+    expect(setup.status()).toBe(201)
+    cookie = cookieFrom(setup)
+  } else {
+    const loginResponse = await request.post(`${baseUrl}/api/auth/login`, { data: { password: PASSWORD } })
+    expect(loginResponse.status()).toBe(200)
+    cookie = cookieFrom(loginResponse)
+  }
+  ownerCookie = cookie
+
+  // 准备 25 笔交易：今日 3 笔 + 前几日若干，覆盖分页、日历与收益曲线。
+  for (let index = 0; index < 25; index += 1) {
+    const amount = (index % 3 === 0 ? -1 : 1) * (5 + index)
+    const created = await request.post(`${baseUrl}/api/trades`, {
+      headers: { Cookie: ownerCookie },
+      data: {
+        symbol: index % 2 === 0 ? 'XAUUSD' : 'EURUSD',
+        entry_time: `${beijingDateKey(-(index % 4))} ${String(9 + (index % 8)).padStart(2, '0')}:${String((index * 7) % 60).padStart(2, '0')}`,
+        direction: index % 2 === 0 ? '多' : '空',
+        lots: 0.1,
+        timeframe: ['5M'],
+        return_amount: amount,
+        review: `E2E 复盘日志 ${index}`
+      }
+    })
+    expect(created.status()).toBe(201)
+  }
+})
+
+test('交易日志包含分享与下载入口，导出图片应用选项并隐藏今天高亮', async ({ page }) => {
+  await page.addInitScript(() => {
+    ;(window as any).__exports = []
+    const original = HTMLAnchorElement.prototype.click
+    HTMLAnchorElement.prototype.click = function (...args: any[]) {
+      if (this.download) {
+        const pressed = (label: string) =>
+          Array.from(document.querySelectorAll(`[aria-label="${label}"] button`))
+            .find(button => button.getAttribute('aria-pressed') === 'true')?.textContent?.trim()
+        ;(window as any).__exports.push({
+          file: this.download,
+          exporting: Boolean(document.querySelector('.dashboard-export.is-exporting')),
+          todayHighlighted: document.querySelectorAll('.calendar-day.today').length,
+          range: pressed('时间范围'),
+          granularity: pressed('曲线粒度'),
+          calendarTitle: document.querySelector('.calendar-head .calendar-nav button:not(.n-button)')?.textContent?.trim()
+        })
+      }
+      return original.apply(this, args)
+    }
+  })
+  await login(page)
+  // 看板页不再有分享/下载按钮。
+  await expect(page.getByRole('button', { name: '分享看板' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '下载图片' })).toHaveCount(0)
+
+  await page.goto('/journal')
+  await page.waitForSelector('.page-head .page-actions')
+  const actions = await page.locator('.page-head .page-actions > *').allInnerTexts()
+  expect(actions.map(text => text.trim())).toEqual(['分享看板', '下载图片', '新增交易'])
+
+  // 分享对话框选项包含“永不过期”。
+  await page.getByRole('button', { name: '分享看板' }).click()
+  const shareDialog = page.locator('.dashboard-share-dialog')
+  await expect(shareDialog).toBeVisible()
+  await shareDialog.locator('.n-base-selection').first().click()
+  const durationOptions = (await page.locator('.n-base-select-option').allTextContents()).map(text => text.trim())
+  expect(durationOptions).toEqual(['7 天', '30 天', '自定义天数', '永不过期'])
+  await page.locator('.n-base-select-option').filter({ hasText: /^永不过期$/ }).click()
+  await shareDialog.locator('.n-base-close').first().click()
+  await expect(shareDialog).toBeHidden()
+
+  // 导出收益曲线：选择近 90 天 + 按笔，下载后自动回到日志页。
+  await page.getByRole('button', { name: '下载图片' }).click()
+  await page.locator('.n-dropdown-option').filter({ hasText: '收益曲线（PNG）' }).click()
+  let dialog = page.locator('.dashboard-image-dialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog.locator('.n-form-item')).toHaveCount(2)
+  await selectInDialog(dialog, '收益曲线时间范围', '近 90 天')
+  await selectInDialog(dialog, '收益曲线粒度', '按笔')
+  const equityDownload = page.waitForEvent('download')
+  await dialog.getByRole('button', { name: '下载 PNG' }).click()
+  expect((await equityDownload).suggestedFilename()).toMatch(/^收益曲线-.*\.png$/)
+  await page.waitForURL('**/journal')
+  await page.waitForSelector('.page-head .page-actions')
+  const exports = await page.evaluate(() => (window as any).__exports)
+  expect(exports.at(-1)).toMatchObject({
+    exporting: true, todayHighlighted: 0, range: '近 90 天', granularity: '按笔'
+  })
+
+  // 导出盈亏日历：选择上个月。
+  const prev = previousMonthLabel()
+  await page.getByRole('button', { name: '下载图片' }).click()
+  await page.locator('.n-dropdown-option').filter({ hasText: '盈亏日历（PNG）' }).click()
+  dialog = page.locator('.dashboard-image-dialog')
+  await expect(dialog).toBeVisible()
+  await selectInDialog(dialog, '盈亏日历月份', prev.label)
+  const calendarDownload = page.waitForEvent('download')
+  await dialog.getByRole('button', { name: '下载 PNG' }).click()
+  expect((await calendarDownload).suggestedFilename()).toMatch(/^盈亏日历-.*\.png$/)
+  await page.waitForURL('**/journal')
+  await page.waitForSelector('.page-head .page-actions')
+  expect((await page.evaluate(() => (window as any).__exports)).at(-1)).toMatchObject({
+    exporting: true, todayHighlighted: 0, calendarTitle: prev.label
+  })
+})
+
+test('公开分享页免登录可查看、分页加载日志、查看当天详情并导出', async ({ browser }) => {
+  const api = await playwrightRequest.newContext({ baseURL: baseUrl })
+  const createdResponse = await api.post('/api/dashboard-shares', {
+    headers: { Cookie: ownerCookie },
+    data: { title: 'E2E 分享看板', expires_in_days: 7 }
+  })
+  expect(createdResponse.status()).toBe(201)
+  const created = await createdResponse.json<{ id: number; url: string; token: string }>()
+
+  const context = await browser.newContext({ viewport: { width: 1366, height: 900 }, acceptDownloads: true, timezoneId: 'Asia/Shanghai' })
+  await context.addInitScript(() => {
+    ;(window as any).__exports = []
+    const original = HTMLAnchorElement.prototype.click
+    HTMLAnchorElement.prototype.click = function (...args: any[]) {
+      if (this.download) {
+        ;(window as any).__exports.push({
+          exporting: Boolean(document.querySelector('.dashboard-export.is-exporting')),
+          todayHighlighted: document.querySelectorAll('.calendar-day.today').length
+        })
+      }
+      return original.apply(this, args)
+    }
+  })
+  const page = await context.newPage()
+  try {
+    await page.goto(`/share/dashboard/${created.token}`)
+    await page.waitForSelector('.dashboard-export')
+    await page.waitForFunction(() => document.querySelectorAll('.equity-line').length === 1)
+    await expect(page.locator('.app-sidebar')).toHaveCount(0)
+    await expect(page.locator('.dashboard-share-head h1')).toHaveText('E2E 分享看板')
+    await expect(page.locator('.calendar-day.today')).toHaveCount(1)
+    await expect(page.locator('.public-log-list.loading')).toHaveCount(0)
+    await expect(page.locator('.public-log-card')).toHaveCount(20)
+    const firstLog = await page.locator('.public-log-card').first().innerText()
+    await expect(page.locator('.public-log-pager')).toContainText('第 1 / 2 页')
+    const page2Response = page.waitForResponse(response => response.url().includes('/trades?page=2'))
+    await page.locator('.public-log-pager').getByRole('button', { name: '下一页' }).click()
+    expect((await page2Response).status()).toBe(200)
+    await expect(page.locator('.public-log-pager')).toContainText('第 2 / 2 页')
+    await expect(page.locator('.public-log-card')).toHaveCount(5)
+    expect(await page.locator('.public-log-card').first().innerText()).not.toBe(firstLog)
+
+    // 点击日历中可用的日期，按需加载当天详情。
+    const dayResponse = page.waitForResponse(response => response.url().includes('/day?date='))
+    await page.locator('.calendar-day:not([disabled])').first().click()
+    await expect(page.locator('.day-modal')).toBeVisible()
+    expect((await dayResponse).status()).toBe(200)
+    await expect(page.locator('.day-modal .day-stats')).toBeVisible()
+    expect(await page.locator('.day-modal .public-day-trade').count()).toBeGreaterThan(0)
+    await page.keyboard.press('Escape')
+    await expect(page.locator('.day-modal')).toBeHidden()
+
+    // 公开页导出盈亏日历，导出后恢复原本月份与今天高亮。
+    const prev = previousMonthLabel()
+    await page.getByRole('button', { name: '下载图片' }).click()
+    await page.locator('.n-dropdown-option').filter({ hasText: '盈亏日历（PNG）' }).click()
+    const dialog = page.locator('.dashboard-image-dialog')
+    await expect(dialog).toBeVisible()
+    await selectInDialog(dialog, '盈亏日历月份', prev.label)
+    const download = page.waitForEvent('download')
+    await dialog.getByRole('button', { name: '下载 PNG' }).click()
+    expect((await download).suggestedFilename()).toMatch(/^盈亏日历-.*\.png$/)
+    await expect(page.locator('.public-log-list.loading')).toHaveCount(0)
+    expect((await page.evaluate(() => (window as any).__exports)).at(-1)).toMatchObject({
+      exporting: true, todayHighlighted: 0
+    })
+    await expect(page.locator('.calendar-head .calendar-nav button:not(.n-button)')).not.toHaveText(prev.label)
+    await expect(page.locator('.calendar-day.today')).toHaveCount(1)
+  } finally {
+    await context.close()
+    await api.delete(`/api/dashboard-shares/${created.id}`, { headers: { Cookie: ownerCookie } })
+    await api.dispose()
+  }
+})
+
+test('手机端日志页按钮与导出弹窗可用且无横向溢出', async ({ browser }) => {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
+    acceptDownloads: true, timezoneId: 'Asia/Shanghai'
+  })
+  const page = await context.newPage()
+  try {
+    await login(page)
+    await page.goto('/journal')
+    await page.waitForSelector('.page-head .page-actions')
+    expect((await page.locator('.page-head .page-actions > *').allInnerTexts()).map(text => text.trim()))
+      .toEqual(['分享看板', '下载图片', '新增交易'])
+    const overflow = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, width: window.innerWidth }))
+    expect(overflow.scroll).toBeLessThanOrEqual(overflow.width + 1)
+
+    await page.getByRole('button', { name: '下载图片' }).click()
+    await page.locator('.n-dropdown-option').filter({ hasText: '盈亏日历（PNG）' }).click()
+    const dialog = page.locator('.dashboard-image-dialog')
+    await expect(dialog).toBeVisible()
+    const box = await dialog.boundingBox()
+    expect(box).not.toBeNull()
+    expect(box!.x).toBeGreaterThanOrEqual(0)
+    expect(box!.x + box!.width).toBeLessThanOrEqual(391)
+    const download = page.waitForEvent('download')
+    await dialog.getByRole('button', { name: '下载 PNG' }).click()
+    expect((await download).suggestedFilename()).toMatch(/^盈亏日历-.*\.png$/)
+    await page.waitForURL('**/journal')
+    await page.waitForSelector('.page-head .page-actions')
+  } finally {
+    await context.close()
+  }
+})

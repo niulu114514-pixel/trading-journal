@@ -28,3 +28,7 @@ jobs:
       - run: pnpm test
       - run: pnpm build
       - run: pnpm exec wrangler deploy --dry-run
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - name: End-to-end smoke tests
+        run: E2E_SKIP_BUILD=1 pnpm test:e2e
