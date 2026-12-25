@@ -539,7 +539,7 @@ fun RemoteImage(
         when {
             current != null -> Image(
                 bitmap = current.asImageBitmap(),
-                contentDescription = null,
+                contentDescription = "交易图片",
                 modifier = Modifier.fillMaxSize(),
                 contentScale = contentScale
             )
