@@ -56,8 +56,13 @@ export function buildMonthList(earliest: string | null | undefined, now = new Da
 /** 等浏览器完成两帧绘制，确保导出前文案、图表和样式已更新。 */
 export function waitForPaint(): Promise<void> {
   return new Promise(resolve => {
-    if (typeof requestAnimationFrame === 'undefined') { setTimeout(resolve, 30); return }
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    // 安卓浏览器弹出下载/切后台时 rAF 会被暂停，必须有超时兜底，
+    // 否则导出流程会一直挂着、遮罩转圈不退出。
+    let done = false
+    const finish = () => { if (!done) { done = true; resolve() } }
+    setTimeout(finish, 300)
+    if (typeof requestAnimationFrame === 'undefined') return
+    requestAnimationFrame(() => requestAnimationFrame(finish))
   })
 }
 
@@ -91,10 +96,15 @@ export async function downloadDashboardImage(kind: DashboardImageKind): Promise<
     exclude: ['[data-export-ignore]']
   })
 
+  // 用 Blob URL 而不是超长 data URL：安卓 Chrome 对 data URL 下载
+  // 容易卡住页面后续 JS，导致已下载完成但 loading 遮罩不退出。
+  const blob = await (await fetch(dataUrl)).blob()
+  const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.download = `${TARGETS[kind].name}-${timestamp()}.png`
-  link.href = dataUrl
+  link.href = url
   document.body.appendChild(link)
   link.click()
   link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }

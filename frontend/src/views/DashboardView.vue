@@ -213,7 +213,12 @@ async function runPendingExport() {
     exporting.value = true
     await nextTick()
     await waitForPaint()
-    await downloadDashboardImage(kind)
+    // 安卓端下载完成后导出 Promise 偶发不返回，加超时兜底，
+    // 确保遮罩一定退出并自动返回交易日志。
+    await Promise.race([
+      downloadDashboardImage(kind),
+      new Promise<void>(resolve => setTimeout(resolve, 20_000))
+    ])
     message.success('图片已开始下载')
   } catch (error) {
     message.error(error instanceof Error ? error.message : '导出图片失败')
