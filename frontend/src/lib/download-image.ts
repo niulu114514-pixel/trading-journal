@@ -1,3 +1,4 @@
+import { toBlob } from 'html-to-image'
 import type { EquityGranularity, EquityRange } from './equity'
 
 export type DashboardImageKind = 'equity' | 'calendar' | 'all'
@@ -84,8 +85,8 @@ export async function downloadDashboardImage(kind: DashboardImageKind): Promise<
   const height = Math.max(target.scrollHeight, target.offsetHeight)
   if (!width || !height) throw new Error('看板内容尚未渲染完成')
 
-  // 导出时才加载截图库，避免让看板首屏承担约 300 KB 的额外脚本。
-  const { toBlob } = await import('html-to-image')
+  // 截图库静态打包：动态 import 的分片在部署后旧页面上会因 hash 变化
+  // fetch 失败（Failed to fetch），导致图片生成不了。
   const blob = await toBlob(target, {
     width,
     height,
@@ -93,7 +94,16 @@ export async function downloadDashboardImage(kind: DashboardImageKind): Promise<
     pixelRatio: Math.min(2, window.devicePixelRatio || 1),
     cacheBust: false,
     skipFonts: true,
-    exclude: ['[data-export-ignore]']
+    exclude: ['[data-export-ignore]'],
+    // 面板内无外部图片/字体；跨域资源直接跳过，避免 fetch 失败拖垮导出。
+    resources: {
+      resolve: async (request) => {
+        try {
+          if (new URL(request.url, location.href).origin !== location.origin) return new Blob([])
+        } catch { return new Blob([]) }
+        return undefined
+      }
+    }
   })
 
   // 直接生成 Blob，避免 fetch 超长 data URL 在部分浏览器报 Failed to fetch；
