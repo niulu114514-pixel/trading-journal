@@ -34,6 +34,9 @@
       "database_id": "72aa611b-ef38-49cc-9773-1fc74a87be78"
     }
   ],
+  "ai": {
+    "binding": "AI"
+  },
   "r2_buckets": [
     {
       "binding": "BUCKET",

@@ -115,7 +115,12 @@ const form = reactive({
 const colorPresets = ['#2f5d8a', '#1f8757', '#c74b4b', '#a97b16', '#7c5cbf', '#0f8b8d', '#b05a7a', '#5f6b7a']
 
 // ---------- 系统 / 存储 / 密码 ----------
-const config = reactive({ app_name: '交易日志系统', default_symbol: 'XAUUSD', mcp_enabled: true })
+const config = reactive({
+  app_name: '交易日志系统',
+  default_symbol: 'XAUUSD',
+  mcp_enabled: true,
+  twelve_data_api_key: ''
+})
 const storage = reactive({ image_storage: 'r2', tg_bot_token: '', tg_chat_id: '' })
 const password = reactive({ old_password: '', new_password: '', confirm_password: '' })
 const configSnapshot = ref('')
@@ -149,6 +154,7 @@ async function load() {
     config.app_name = values.app_name || '交易日志系统'
     config.default_symbol = values.default_symbol || 'XAUUSD'
     config.mcp_enabled = values.mcp_enabled !== 'false'
+    config.twelve_data_api_key = values.twelve_data_api_key || ''
     storage.image_storage = values.image_storage || 'r2'
     storage.tg_bot_token = values.tg_bot_token || ''
     storage.tg_chat_id = values.tg_chat_id || ''
@@ -256,7 +262,12 @@ function remove() {
 }
 
 function configPayload() {
-  return { app_name: config.app_name, default_symbol: config.default_symbol, mcp_enabled: String(config.mcp_enabled) }
+  return {
+    app_name: config.app_name,
+    default_symbol: config.default_symbol,
+    mcp_enabled: String(config.mcp_enabled),
+    twelve_data_api_key: config.twelve_data_api_key
+  }
 }
 async function saveConfig() {
   saving.value = true
@@ -540,6 +551,16 @@ onBeforeUnmount(() => {
                 </div>
                 <n-switch v-model:value="config.mcp_enabled" />
               </div>
+              <label class="field">
+                <span>Twelve Data API Key（纪律复盘 K 线）</span>
+                <n-input
+                  v-model:value="config.twelve_data_api_key"
+                  type="password"
+                  show-password-on="click"
+                  placeholder="未配置时使用 Yahoo 免费备用源"
+                />
+                <small class="field-tip">加解密保存，仅服务端拉取行情时使用；K 线只临时分析不落库。</small>
+              </label>
             </div>
             <div class="form-save-bar" :class="{ show: configDirty }">
               <span>有未保存的修改</span>

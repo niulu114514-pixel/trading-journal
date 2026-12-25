@@ -13,6 +13,7 @@ import { registerBackupRoutes } from './routes/backups'
 import { registerMcpRoutes } from './mcp/handler'
 import { rebuildMonth, updateMonthlyStats } from './services/monthly-stats'
 import { registerImageRoutes, serveTelegramImage } from './routes/images'
+import { registerDisciplineRoutes } from './routes/discipline'
 
 export { hashSessionToken } from './routes/auth'
 export { base64ToArrayBuffer } from './routes/images'
@@ -35,6 +36,7 @@ registerDashboardShareRoutes(app)
 registerBackupRoutes(app)
 registerMcpRoutes(app)
 registerImageRoutes(app)
+registerDisciplineRoutes(app)
 
 export default {
   async fetch(request: Request, env: Bindings, ctx: ExecutionContext) {

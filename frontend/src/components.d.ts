@@ -15,6 +15,7 @@ declare module 'vue' {
     DashboardAnalysis: typeof import('./components/DashboardAnalysis.vue')['default']
     DashboardImageDialog: typeof import('./components/DashboardImageDialog.vue')['default']
     DashboardShareDialog: typeof import('./components/DashboardShareDialog.vue')['default']
+    DisciplineReviewPanel: typeof import('./components/DisciplineReviewPanel.vue')['default']
     EquityChart: typeof import('./components/EquityChart.vue')['default']
     NAlert: typeof import('naive-ui')['NAlert']
     NButton: typeof import('naive-ui')['NButton']

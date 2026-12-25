@@ -426,3 +426,17 @@ test('看板展示复盘洞察并在手机端正常展开更多指标', async ({
     await context.close()
   }
 })
+
+test('交易日志可切换到纪律复盘页签并展示当日统计', async ({ page }) => {
+  await login(page)
+  await page.goto('/journal?tab=review')
+  await expect(page.locator('.discipline-panel')).toBeVisible()
+  await expect(page.locator('.discipline-stats')).toBeVisible()
+  await expect(page.locator('.discipline-stats')).toContainText('当日交易')
+  await expect(page.locator('.discipline-prompt')).toBeVisible()
+  await expect(page.locator('.discipline-controls input[type="date"]')).toHaveValue(beijingDateKey())
+  await page.getByRole('tab', { name: '交易记录' }).click()
+  await expect(page.locator('.table-panel')).toBeVisible()
+  await page.getByRole('tab', { name: '纪律复盘' }).click()
+  await expect(page.locator('.discipline-panel')).toBeVisible()
+})
