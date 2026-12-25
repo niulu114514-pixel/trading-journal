@@ -452,6 +452,8 @@ fun DateField(
         onValueChange = onValueChange,
         label = { Text(label) },
         placeholder = { Text("yyyy-MM-dd") },
+        isError = value.isNotBlank() && !Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(value.trim()),
+        supportingText = { if (value.isNotBlank() && !Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(value.trim())) Text("日期格式应为 yyyy-MM-dd") },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         trailingIcon = {
