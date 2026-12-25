@@ -11,6 +11,11 @@ export interface EquityTrade {
   entry_time: string
   return_amount: number | null
   result: string | null
+  timeframe?: string | null
+  trade_type?: string | null
+  market_cycle?: string | null
+  patterns?: string | null
+  exit_type?: string | null
 }
 
 export type EquityGranularity = 'day' | 'trade'

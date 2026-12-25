@@ -292,3 +292,89 @@ test('手机端日志页按钮与导出弹窗可用且无横向溢出', async ({
     await context.close()
   }
 })
+
+test('手机端设置页支持分组下钻、编辑选项与主题切换', async ({ browser }) => {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    timezoneId: 'Asia/Shanghai'
+  })
+  const page = await context.newPage()
+  try {
+    await login(page)
+    await page.goto('/settings')
+    await expect(page.locator('.settings-home-card').first()).toBeVisible()
+    await page.locator('.settings-home-card').filter({ hasText: '时间级别' }).click()
+    await expect(page).toHaveURL(/\/settings\/timeframe$/)
+    await expect(page.locator('.option-row').first()).toBeVisible()
+
+    // 新增选项
+    await page.locator('.settings-fab').click()
+    let sheet = page.locator('.sheet-panel')
+    await expect(sheet).toBeVisible()
+    const inputs = sheet.locator('input')
+    await inputs.nth(0).fill('E2E 测试选项')
+    await inputs.nth(1).fill('e2e-option-value')
+    await sheet.getByRole('button', { name: '保存', exact: true }).click()
+    await expect(sheet).toBeHidden()
+    const row = page.locator('.option-row').filter({ hasText: 'E2E 测试选项' })
+    await expect(row).toBeVisible()
+
+    // 删除选项
+    await row.click()
+    sheet = page.locator('.sheet-panel')
+    await expect(sheet).toBeVisible()
+    await sheet.getByRole('button', { name: '删除' }).click()
+    await page.locator('.n-dialog').getByRole('button', { name: '删除' }).click()
+    await expect(sheet).toBeHidden()
+    await expect(page.locator('.option-row').filter({ hasText: 'E2E 测试选项' })).toHaveCount(0)
+
+    // 主题切换并持久化
+    await page.goto('/settings/appearance')
+    await page.locator('.theme-option').filter({ hasText: '深色' }).click()
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark')
+    await page.reload()
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark')
+
+    const overflow = await page.evaluate(() => ({
+      scroll: document.documentElement.scrollWidth,
+      width: window.innerWidth
+    }))
+    expect(overflow.scroll).toBeLessThanOrEqual(overflow.width + 1)
+  } finally {
+    await context.close()
+  }
+})
+
+test('看板展示复盘洞察并在手机端正常展开更多指标', async ({ browser }) => {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    timezoneId: 'Asia/Shanghai'
+  })
+  const page = await context.newPage()
+  try {
+    await login(page)
+    await expect(page.locator('.analysis-grid')).toBeVisible()
+    await expect(page.locator('.analysis-card').filter({ hasText: '交易方向' })).toBeVisible()
+    await expect(page.locator('.analysis-card').filter({ hasText: '盈亏分布' })).toBeVisible()
+    await expect(page.locator('.analysis-card').filter({ hasText: '月度趋势' })).toBeVisible()
+    await page.locator('.tag-tabs button').filter({ hasText: '交易形态' }).click()
+    await expect(page.locator('.analysis-card').filter({ hasText: '标签表现' })).toBeVisible()
+
+    // 手机端默认收起附加指标，点击后展开
+    await expect(page.locator('.metric-card.extra').first()).toBeHidden()
+    await page.locator('.metric-toggle').click()
+    await expect(page.locator('.metric-card.extra').first()).toBeVisible()
+
+    const overflow = await page.evaluate(() => ({
+      scroll: document.documentElement.scrollWidth,
+      width: window.innerWidth
+    }))
+    expect(overflow.scroll).toBeLessThanOrEqual(overflow.width + 1)
+  } finally {
+    await context.close()
+  }
+})

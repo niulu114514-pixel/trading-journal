@@ -30,7 +30,7 @@ export async function downloadDashboardImage(kind: DashboardImageKind, signal?: 
   const blob = await toBlob(target, {
     width,
     height,
-    backgroundColor: '#090d14',
+    backgroundColor: getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#f3f5f2',
     pixelRatio: Math.min(2, window.devicePixelRatio || 1),
     cacheBust: false,
     skipFonts: true,

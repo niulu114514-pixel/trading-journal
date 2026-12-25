@@ -156,7 +156,8 @@ export function registerDashboardShareRoutes(app: Hono<AppEnv>): void {
       queryDailySeries(db),
       db
         .prepare(
-          `SELECT id,symbol,direction,lots,entry_time,return_amount,result
+          `SELECT id,symbol,direction,lots,entry_time,return_amount,result,
+          timeframe,trade_type,market_cycle,patterns,exit_type
          FROM trades WHERE return_amount IS NOT NULL
          ORDER BY entry_time ASC, id ASC LIMIT 50000`
         )

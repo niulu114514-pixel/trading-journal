@@ -125,7 +125,8 @@ export function registerStatsRoutes(app: Hono<AppEnv>): void {
     conditions.push('return_amount IS NOT NULL')
 
     const trades = await context.env.DB.prepare(
-      `SELECT id, symbol, direction, lots, entry_time, return_amount, result
+      `SELECT id, symbol, direction, lots, entry_time, return_amount, result,
+       timeframe, trade_type, market_cycle, patterns, exit_type
        FROM trades
        WHERE ${conditions.join(' AND ')}
        ORDER BY entry_time ASC, id ASC

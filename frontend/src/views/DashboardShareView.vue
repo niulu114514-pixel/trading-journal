@@ -4,6 +4,7 @@ import { useRoute } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import EquityChart from '../components/EquityChart.vue'
 import DashboardImageDialog from '../components/DashboardImageDialog.vue'
+import DashboardAnalysis from '../components/DashboardAnalysis.vue'
 import {
   buildEquityPoints,
   computeDrawdownStats,
@@ -49,6 +50,7 @@ interface SeriesItem {
 interface SymbolStat {
   symbol: string
   trades: number
+  wins?: number
   total_return: number
   avg_rr: number
 }
@@ -97,6 +99,11 @@ interface PublicEquityTrade {
   entry_time: string
   return_amount: number | null
   result: string | null
+  timeframe?: string | null
+  trade_type?: string | null
+  market_cycle?: string | null
+  patterns?: string | null
+  exit_type?: string | null
 }
 interface PublicSummaryPayload {
   title: string
@@ -126,6 +133,7 @@ const trades = ref<PublicTrade[]>([])
 const tradesTotal = ref(0)
 const downloading = ref<DashboardImageKind | ''>('')
 const exporting = ref(false)
+const showAllMetrics = ref(window.innerWidth >= 1024)
 const showImageDialog = ref(false)
 const imageKind = ref<DashboardImageKind | null>(null)
 const weekdays = ['一', '二', '三', '四', '五', '六', '日']
@@ -174,7 +182,12 @@ const equityTrades = computed<EquityTrade[]>(() =>
       lots: trade.lots,
       entry_time: trade.entry_time,
       return_amount: trade.return_amount as number,
-      result: trade.result
+      result: trade.result,
+      timeframe: trade.timeframe,
+      trade_type: trade.trade_type,
+      market_cycle: trade.market_cycle,
+      patterns: trade.patterns,
+      exit_type: trade.exit_type
     }))
 )
 const equityScoped = computed(() => filterTradesInRange(equityTrades.value, equityRange.value))
@@ -304,6 +317,9 @@ function price(value: number | null | undefined) {
 function signClass(value: number | null | undefined) {
   return Number(value || 0) >= 0 ? 'positive' : 'negative'
 }
+function symbolWinRate(item: SymbolStat) {
+  return item.trades ? (Number(item.wins || 0) / item.trades) * 100 : 0
+}
 function resultType(result: string | null) {
   return result === '胜' ? 'success' : result === '败' ? 'error' : 'default'
 }
@@ -332,13 +348,8 @@ function dayHint(day: { key: string; item?: SeriesItem }) {
 }
 function dayStyle(day: { item?: SeriesItem; intensity: number }) {
   if (!day.item) return undefined
-  const color =
-    Number(day.item.total_return) > 0
-      ? '53, 199, 122'
-      : Number(day.item.total_return) < 0
-        ? '239, 98, 98'
-        : '124, 135, 155'
-  return { background: `rgba(${color}, ${day.intensity})` }
+  const token = Number(day.item.total_return) > 0 ? '--green' : Number(day.item.total_return) < 0 ? '--red' : '--muted'
+  return { background: `color-mix(in srgb, var(${token}) ${Math.round(day.intensity * 100)}%, transparent)` }
 }
 function expiryLabel(value?: string | null) {
   return value ? `有效至 ${new Date(`${value.replace(' ', 'T')}Z`).toLocaleString()}` : '永久有效'
@@ -467,29 +478,42 @@ onMounted(load)
       </header>
 
       <div class="dashboard-export" :class="{ 'is-exporting': exporting }">
-        <div class="metric-grid">
-          <div class="panel metric-card">
+        <div class="metric-grid" :class="{ 'show-all': showAllMetrics }">
+          <div class="panel metric-card core">
+            <div class="metric-label">总盈亏</div>
+            <div class="metric-value" :class="signClass(overview.total_return)">{{ money(overview.total_return) }}</div>
+            <div class="metric-note">共 {{ overview.total || 0 }} 笔交易</div>
+          </div>
+          <div class="panel metric-card core">
+            <div class="metric-label">胜率</div>
+            <div class="metric-value positive">{{ winRate.toFixed(1) }}%</div>
+            <div class="metric-note">
+              胜 {{ overview.wins }} / 败 {{ overview.losses }} / 平 {{ overview.breakevens }}
+            </div>
+          </div>
+          <div class="panel metric-card core">
+            <div class="metric-label">利润因子</div>
+            <div class="metric-value">{{ profitFactor === Infinity ? '∞' : profitFactor.toFixed(2) }}</div>
+            <div class="metric-note">总盈利 ÷ 总亏损</div>
+          </div>
+          <div class="panel metric-card core">
+            <div class="metric-label">单笔期望</div>
+            <div class="metric-value" :class="signClass(overview.expectancy)">{{ money(overview.expectancy) }}</div>
+            <div class="metric-note">平均每笔交易结果</div>
+          </div>
+          <div class="panel metric-card extra">
             <div class="metric-label">总交易</div>
             <div class="metric-value">{{ overview.total || 0 }}</div>
             <div class="metric-note">
               胜 {{ overview.wins }} / 败 {{ overview.losses }} / 平 {{ overview.breakevens }}
             </div>
           </div>
-          <div class="panel metric-card">
+          <div class="panel metric-card extra">
             <div class="metric-label">总手数</div>
             <div class="metric-value">{{ totalLots.toFixed(2) }}</div>
             <div class="metric-note">全部交易手数合计</div>
           </div>
-          <div class="panel metric-card">
-            <div class="metric-label">总盈亏</div>
-            <div class="metric-value" :class="signClass(overview.total_return)">{{ money(overview.total_return) }}</div>
-          </div>
-          <div class="panel metric-card">
-            <div class="metric-label">胜率</div>
-            <div class="metric-value positive">{{ winRate.toFixed(1) }}%</div>
-            <div class="metric-note">盈利笔数 ÷ 总交易</div>
-          </div>
-          <div class="panel metric-card">
+          <div class="panel metric-card extra">
             <div class="metric-label">平均风险/回报比</div>
             <div class="metric-value">{{ ratio(overview.avg_rr) }}</div>
             <div class="metric-note">
@@ -500,17 +524,16 @@ onMounted(load)
               }}
             </div>
           </div>
-          <div class="panel metric-card">
-            <div class="metric-label">单笔期望</div>
-            <div class="metric-value" :class="signClass(overview.expectancy)">{{ money(overview.expectancy) }}</div>
-            <div class="metric-note">平均每笔交易结果</div>
-          </div>
-          <div class="panel metric-card">
-            <div class="metric-label">利润因子</div>
-            <div class="metric-value">{{ profitFactor === Infinity ? '∞' : profitFactor.toFixed(2) }}</div>
-            <div class="metric-note">总盈利 ÷ 总亏损</div>
-          </div>
         </div>
+        <button
+          type="button"
+          class="metric-toggle"
+          :aria-expanded="showAllMetrics"
+          @click="showAllMetrics = !showAllMetrics"
+        >
+          {{ showAllMetrics ? '收起指标' : '更多指标（总交易、总手数、平均风险/回报比）' }}
+          <span>{{ showAllMetrics ? '↑' : '↓' }}</span>
+        </button>
         <div class="dashboard-insights panel">
           <div>
             <span>最佳单笔</span><strong class="positive">{{ money(overview.best_trade) }}</strong>
@@ -659,8 +682,14 @@ onMounted(load)
               <span class="subtle">按交易次数</span>
             </div>
             <div class="symbol-list">
-              <div v-for="item in symbols" :key="item.symbol" class="symbol-row">
+              <div
+                v-for="item in symbols"
+                :key="item.symbol"
+                class="symbol-row"
+                :title="`${item.symbol} · ${item.trades} 笔 · 胜率 ${symbolWinRate(item).toFixed(0)}%`"
+              >
                 <strong>{{ item.symbol }}</strong><span>{{ item.trades }} 笔</span
+                ><span class="symbol-win">{{ symbolWinRate(item).toFixed(0) }}%</span
                 ><b :class="signClass(item.total_return)">{{ money(item.total_return) }}</b
                 ><small>RR {{ ratio(item.avg_rr) }}</small>
               </div>
@@ -668,6 +697,7 @@ onMounted(load)
             </div>
           </div>
         </div>
+        <DashboardAnalysis :trades="equityTrades" />
       </div>
 
       <section class="panel public-log-panel">

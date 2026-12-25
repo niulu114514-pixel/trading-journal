@@ -3,10 +3,12 @@ import { computed, h, onMounted, onUnmounted, ref } from 'vue'
 import { NButton, NIcon, NMenu, useDialog } from 'naive-ui'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import { useTheme } from '../stores/theme'
 
 const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
+const theme = useTheme()
 const dialog = useDialog()
 const collapsed = ref(window.innerWidth < 900)
 
@@ -20,7 +22,7 @@ const navItems = [
   { key: '/mcp', label: 'MCP 服务', short: 'MCP', icon: '▤' }
 ]
 const menuOptions = navItems.map((item) => ({ label: item.label, key: item.key, icon: glyph(item.icon) }))
-const activeKey = computed(() => route.path)
+const activeKey = computed(() => '/' + route.path.split('/')[1])
 
 function onResize() {
   if (window.innerWidth < 720) collapsed.value = true
@@ -61,9 +63,20 @@ function logout() {
         <div class="session-state">
           <span></span><b>{{ auth.username || '已登录' }}</b>
         </div>
-        <n-button quaternary block @click="logout"
-          ><span class="logout-icon">↪</span><span class="logout-text">退出</span></n-button
-        >
+        <div class="sidebar-foot-actions">
+          <n-button
+            quaternary
+            @click="theme.toggle()"
+            :aria-label="theme.resolved.value === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
+            :title="theme.resolved.value === 'dark' ? '切换到浅色主题' : '切换到深色主题'"
+          >
+            <span class="theme-toggle-icon">{{ theme.resolved.value === 'dark' ? '☀' : '☾' }}</span>
+            <span class="logout-text">{{ theme.resolved.value === 'dark' ? '浅色' : '深色' }}</span>
+          </n-button>
+          <n-button quaternary @click="logout" title="退出登录" aria-label="退出登录"
+            ><span class="logout-icon">↪</span><span class="logout-text">退出</span></n-button
+          >
+        </div>
       </div>
     </aside>
     <main class="app-main">
@@ -77,8 +90,8 @@ function logout() {
         v-for="item in navItems"
         :key="item.key"
         type="button"
-        :class="{ active: route.path === item.key }"
-        :aria-current="route.path === item.key ? 'page' : undefined"
+        :class="{ active: activeKey === item.key }"
+        :aria-current="activeKey === item.key ? 'page' : undefined"
         @click="router.push(item.key)"
       >
         <i>{{ item.icon }}</i><span>{{ item.short }}</span>

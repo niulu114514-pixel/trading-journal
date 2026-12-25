@@ -11,6 +11,8 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    BreakdownList: typeof import('./components/BreakdownList.vue')['default']
+    DashboardAnalysis: typeof import('./components/DashboardAnalysis.vue')['default']
     DashboardImageDialog: typeof import('./components/DashboardImageDialog.vue')['default']
     DashboardShareDialog: typeof import('./components/DashboardShareDialog.vue')['default']
     EquityChart: typeof import('./components/EquityChart.vue')['default']

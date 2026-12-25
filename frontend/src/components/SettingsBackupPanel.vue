@@ -415,87 +415,104 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="settings-form backup-settings">
-    <div class="panel-head">
-      <div>
-        <h3>完整数据备份</h3>
-        <span class="subtle">Cloudflare Workflow 后台执行 · 每日 02:00 自动备份 · 默认保留最近 7 份</span>
-      </div>
-    </div>
-    <div class="backup-create">
-      <n-input v-model:value="backupName" maxlength="80" placeholder="备份名称（可选）" />
-      <div class="backup-create-actions">
-        <n-button type="primary" :loading="backupBusy" @click="createBackup">立即完整备份</n-button
-        ><n-button :loading="backupBusy" @click="cleanBackupStorage">清理未引用对象</n-button
-        ><n-button class="import-trigger" :disabled="importState.active" @click="pickImportFile">导入本地备份</n-button
-        ><input ref="importFileInput" type="file" accept=".zip,application/zip" hidden @change="onImportFile" />
-      </div>
-    </div>
-    <div v-if="importState.active" class="import-panel" :class="{ failed: importState.failed }">
-      <div class="import-head">
-        <strong :title="importState.filename">{{ importState.filename }}</strong>
-        <span>{{ readableSize(importState.size) }}</span>
-        <button type="button" @click="cancelImport">
-          {{ importState.failed ? '关闭' : '取消' }}
-        </button>
-      </div>
-      <div
-        class="import-bar"
-        :class="{
-          indeterminate: importState.processing && !importState.failed
-        }"
-      >
-        <i :style="{ width: `${importPercent}%` }"></i>
-      </div>
-      <small>{{
-        importState.detail || (importState.processing ? '' : `正在上传 ${readableSize(importState.sent)}`)
-      }}</small>
-    </div>
-    <n-alert type="info" :bordered="false"
-      >敏感配置使用 AES-GCM 加密；未变化图片按内容指纹复用。Telegram 图床的图片会在备份时下载并一并保存，恢复后统一存回
-      R2。任务进入后台后可以安全离开页面，恢复前会先校验清单和全部对象。「导出到本地」会把备份打包成 ZIP
-      保存到你的设备，服务器上的导出包 24 小时后自动清理。「导入本地备份」可把这样的 ZIP（不超过 4
-      GB）重新传回服务器，逐个文件校验后还原成一份备份，不会改动当前数据；上传数据 24 小时后自动清理。</n-alert
-    >
-    <div class="backup-list">
-      <article v-for="item in backups" :key="item.id">
+  <div class="settings-stack backup-settings">
+    <section class="settings-card panel">
+      <header class="settings-card-head">
         <div>
-          <strong>{{ item.label }}</strong><span
-            >{{ item.created_at }} · {{ item.row_count }} 条记录 · {{ item.object_count }} 个文件<span
-              v-if="item.reused_object_count"
-              >（复用 {{ item.reused_object_count }}）</span
-            >
-            · {{ readableSize(item.total_size) }}</span
-          ><small v-if="item.verified_at">完整性已校验 · {{ item.verified_at }}</small
-          ><small v-if="item.error">{{ item.error }}</small>
+          <h3>创建完整备份</h3>
+          <p>后台执行，可安全离开页面 · 每日 02:00 自动备份 · 默认保留最近 7 份</p>
         </div>
-        <n-tag
-          :type="item.status === 'completed' ? 'success' : item.status === 'running' ? 'warning' : 'error'"
-          size="small"
-          >{{ backupStatus(item) }}</n-tag
-        >
-        <div class="backup-actions">
-          <n-button size="tiny" :disabled="item.status !== 'completed' || backupBusy" @click="verifyBackup(item)"
-            >校验</n-button
-          ><n-button
-            size="tiny"
-            type="primary"
-            ghost
-            :loading="exportBusy(item)"
-            :disabled="item.status !== 'completed'"
-            :title="exportTitle(item)"
-            @click="exportBackup(item)"
-            >{{ exportLabel(item) }}</n-button
-          ><n-button size="tiny" :disabled="item.status !== 'completed' || backupBusy" @click="restoreBackup(item)"
-            >恢复</n-button
-          ><n-button size="tiny" type="error" ghost :disabled="item.status === 'running'" @click="removeBackup(item)"
-            >删除</n-button
-          >
+      </header>
+      <div class="form-body backup-create-body">
+        <label class="field">
+          <span>备份名称（可选）</span>
+          <n-input v-model:value="backupName" maxlength="80" placeholder="例如：周末调整参数前" />
+        </label>
+        <div class="backup-actions-grid">
+          <n-button type="primary" :loading="backupBusy" @click="createBackup">立即完整备份</n-button>
+          <n-button :disabled="importState.active" @click="pickImportFile">导入本地备份</n-button>
+          <n-button :loading="backupBusy" @click="cleanBackupStorage">清理未引用对象</n-button>
         </div>
-      </article>
-      <div v-if="!backups.length" class="empty-box">
-        <strong>还没有完整备份</strong><span>建议在批量修改交易前创建一份</span>
+        <input ref="importFileInput" type="file" accept=".zip,application/zip" hidden @change="onImportFile" />
+        <div v-if="importState.active" class="import-panel" :class="{ failed: importState.failed }">
+          <div class="import-head">
+            <strong :title="importState.filename">{{ importState.filename }}</strong>
+            <span>{{ readableSize(importState.size) }}</span>
+            <button type="button" @click="cancelImport">{{ importState.failed ? '关闭' : '取消' }}</button>
+          </div>
+          <div class="import-bar" :class="{ indeterminate: importState.processing && !importState.failed }">
+            <i :style="{ width: `${importPercent}%` }"></i>
+          </div>
+          <small>{{
+            importState.detail || (importState.processing ? '' : `正在上传 ${readableSize(importState.sent)}`)
+          }}</small>
+        </div>
+        <details class="backup-help">
+          <summary>备份与恢复说明</summary>
+          <p>
+            敏感配置使用 AES-GCM 加密；未变化图片按内容指纹复用。Telegram
+            图床的图片会在备份时下载并一并保存，恢复后统一存回 R2。恢复前会先校验清单和全部对象。导出包 24
+            小时后自动清理；导入的本地 ZIP（不超过 4 GB）会还原成一份新备份，不会改动当前数据。
+          </p>
+        </details>
       </div>
-    </div>
+    </section>
+
+    <section class="settings-card panel">
+      <header class="settings-card-head">
+        <div>
+          <h3>备份记录</h3>
+          <p>共 {{ backups.length }} 份备份</p>
+        </div>
+      </header>
+      <div class="backup-list">
+        <article v-for="item in backups" :key="item.id">
+          <div class="backup-info">
+            <div class="backup-title-row">
+              <strong>{{ item.label }}</strong>
+              <n-tag
+                :type="item.status === 'completed' ? 'success' : item.status === 'running' ? 'warning' : 'error'"
+                size="small"
+                round
+                >{{ backupStatus(item) }}</n-tag
+              >
+            </div>
+            <span
+              >{{ item.created_at }} · {{ item.row_count }} 条记录 · {{ item.object_count }} 个文件<span
+                v-if="item.reused_object_count"
+                >（复用 {{ item.reused_object_count }}）</span
+              >
+              · {{ readableSize(item.total_size) }}</span
+            >
+            <small v-if="item.verified_at">完整性已校验 · {{ item.verified_at }}</small>
+            <small v-if="item.error" class="backup-error">{{ item.error }}</small>
+          </div>
+          <div class="backup-actions">
+            <n-button
+              size="small"
+              type="primary"
+              :loading="exportBusy(item)"
+              :disabled="item.status !== 'completed'"
+              :title="exportTitle(item)"
+              @click="exportBackup(item)"
+              >{{ exportLabel(item) }}</n-button
+            >
+            <n-button size="small" :disabled="item.status !== 'completed' || backupBusy" @click="restoreBackup(item)"
+              >恢复</n-button
+            >
+            <n-button size="small" :disabled="item.status !== 'completed' || backupBusy" @click="verifyBackup(item)"
+              >校验</n-button
+            >
+            <n-button size="small" type="error" ghost :disabled="item.status === 'running'" @click="removeBackup(item)"
+              >删除</n-button
+            >
+          </div>
+        </article>
+        <div v-if="!backups.length" class="empty-box compact">
+          <strong>还没有完整备份</strong>
+          <p>建议在批量修改交易前创建一份</p>
+        </div>
+      </div>
+    </section>
   </div>
 </template>
