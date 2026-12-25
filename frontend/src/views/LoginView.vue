@@ -28,7 +28,9 @@ async function submit() {
     await router.replace(String(route.query.redirect || '/dashboard'))
   } catch (error) {
     message.error(error instanceof Error ? error.message : '操作失败')
-  } finally { loading.value = false }
+  } finally {
+    loading.value = false
+  }
 }
 </script>
 
@@ -36,13 +38,41 @@ async function submit() {
   <div class="login-page">
     <div class="login-glow"></div>
     <n-card class="login-card" :bordered="false">
-      <div class="login-brand"><span class="brand-mark"><i></i><i></i><i></i></span><div><h1>交易日志系统</h1><p>私人交易复盘与系统执行平台</p></div></div>
-      <n-alert v-if="isSetup" type="info" :show-icon="false">首次使用需要管理员密码和部署时配置的一次性初始化密钥</n-alert>
+      <div class="login-brand">
+        <span class="brand-mark"><i></i><i></i><i></i></span>
+        <div>
+          <h1>交易日志系统</h1>
+          <p>私人交易复盘与系统执行平台</p>
+        </div>
+      </div>
+      <n-alert v-if="isSetup" type="info" :show-icon="false"
+        >首次使用需要管理员密码和部署时配置的一次性初始化密钥</n-alert
+      >
       <n-form @submit.prevent="submit" size="large" :show-label="true">
-        <n-form-item label="访问密码"><n-input v-model:value="password" type="password" show-password-on="mousedown" :placeholder="isSetup ? '至少 8 位' : '请输入访问密码'" /></n-form-item>
-        <n-form-item v-if="isSetup" label="确认密码"><n-input v-model:value="confirmPassword" type="password" show-password-on="mousedown" placeholder="再次输入密码" /></n-form-item>
-        <n-form-item v-if="isSetup" label="一次性初始化密钥"><n-input v-model:value="setupToken" type="password" show-password-on="mousedown" placeholder="部署时设置的 SETUP_TOKEN" /></n-form-item>
-        <n-button type="primary" block size="large" :loading="loading" attr-type="submit">{{ isSetup ? '初始化系统' : '进入系统' }}</n-button>
+        <n-form-item label="访问密码"
+          ><n-input
+            v-model:value="password"
+            type="password"
+            show-password-on="mousedown"
+            :placeholder="isSetup ? '至少 8 位' : '请输入访问密码'"
+        /></n-form-item>
+        <n-form-item v-if="isSetup" label="确认密码"
+          ><n-input
+            v-model:value="confirmPassword"
+            type="password"
+            show-password-on="mousedown"
+            placeholder="再次输入密码"
+        /></n-form-item>
+        <n-form-item v-if="isSetup" label="一次性初始化密钥"
+          ><n-input
+            v-model:value="setupToken"
+            type="password"
+            show-password-on="mousedown"
+            placeholder="部署时设置的 SETUP_TOKEN"
+        /></n-form-item>
+        <n-button type="primary" block size="large" :loading="loading" attr-type="submit">{{
+          isSetup ? '初始化系统' : '进入系统'
+        }}</n-button>
       </n-form>
       <div class="login-foot">D1 数据持久化 · HttpOnly 会话保护</div>
     </n-card>

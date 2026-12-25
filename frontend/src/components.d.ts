@@ -39,6 +39,7 @@ declare module 'vue' {
     NTag: typeof import('naive-ui')['NTag']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
+    SettingsBackupPanel: typeof import('./components/SettingsBackupPanel.vue')['default']
     ShareDialog: typeof import('./components/ShareDialog.vue')['default']
   }
 }

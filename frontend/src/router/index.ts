@@ -6,7 +6,12 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/login', name: 'login', component: () => import('../views/LoginView.vue'), meta: { public: true } },
-    { path: '/share/dashboard/:token', name: 'dashboard-share', component: () => import('../views/DashboardShareView.vue'), meta: { public: true } },
+    {
+      path: '/share/dashboard/:token',
+      name: 'dashboard-share',
+      component: () => import('../views/DashboardShareView.vue'),
+      meta: { public: true }
+    },
     { path: '/share/:token', name: 'share', component: () => import('../views/ShareView.vue'), meta: { public: true } },
     {
       path: '/',

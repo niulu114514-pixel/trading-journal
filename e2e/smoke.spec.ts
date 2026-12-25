@@ -13,7 +13,10 @@ function cookieFrom(response: { headers: () => Record<string, string> }): string
 
 function beijingDateKey(offsetDays = 0): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
   }).format(new Date())
   const date = new Date(`${parts}T00:00:00Z`)
   date.setUTCDate(date.getUTCDate() + offsetDays)
@@ -87,14 +90,17 @@ test('交易日志包含分享与下载入口，导出图片应用选项并隐�
       if (this.download) {
         const pressed = (label: string) =>
           Array.from(document.querySelectorAll(`[aria-label="${label}"] button`))
-            .find(button => button.getAttribute('aria-pressed') === 'true')?.textContent?.trim()
+            .find((button) => button.getAttribute('aria-pressed') === 'true')
+            ?.textContent?.trim()
         ;(window as any).__exports.push({
           file: this.download,
           exporting: Boolean(document.querySelector('.dashboard-export.is-exporting')),
           todayHighlighted: document.querySelectorAll('.calendar-day.today').length,
           range: pressed('时间范围'),
           granularity: pressed('曲线粒度'),
-          calendarTitle: document.querySelector('.calendar-head .calendar-nav button:not(.n-button)')?.textContent?.trim()
+          calendarTitle: document
+            .querySelector('.calendar-head .calendar-nav button:not(.n-button)')
+            ?.textContent?.trim()
         })
       }
       return original.apply(this, args)
@@ -108,16 +114,19 @@ test('交易日志包含分享与下载入口，导出图片应用选项并隐�
   await page.goto('/journal')
   await page.waitForSelector('.page-head .page-actions')
   const actions = await page.locator('.page-head .page-actions > *').allInnerTexts()
-  expect(actions.map(text => text.trim())).toEqual(['分享看板', '下载图片', '新增交易'])
+  expect(actions.map((text) => text.trim())).toEqual(['分享看板', '下载图片', '新增交易'])
 
   // 分享对话框选项包含“永不过期”。
   await page.getByRole('button', { name: '分享看板' }).click()
   const shareDialog = page.locator('.dashboard-share-dialog')
   await expect(shareDialog).toBeVisible()
   await shareDialog.locator('.n-base-selection').first().click()
-  const durationOptions = (await page.locator('.n-base-select-option').allTextContents()).map(text => text.trim())
+  const durationOptions = (await page.locator('.n-base-select-option').allTextContents()).map((text) => text.trim())
   expect(durationOptions).toEqual(['7 天', '30 天', '自定义天数', '永不过期'])
-  await page.locator('.n-base-select-option').filter({ hasText: /^永不过期$/ }).click()
+  await page
+    .locator('.n-base-select-option')
+    .filter({ hasText: /^永不过期$/ })
+    .click()
   await shareDialog.locator('.n-base-close').first().click()
   await expect(shareDialog).toBeHidden()
 
@@ -136,7 +145,10 @@ test('交易日志包含分享与下载入口，导出图片应用选项并隐�
   await page.waitForSelector('.page-head .page-actions')
   const exports = await page.evaluate(() => (window as any).__exports)
   expect(exports.at(-1)).toMatchObject({
-    exporting: true, todayHighlighted: 0, range: '近 90 天', granularity: '按笔'
+    exporting: true,
+    todayHighlighted: 0,
+    range: '近 90 天',
+    granularity: '按笔'
   })
 
   // 导出盈亏日历：选择上个月。
@@ -152,7 +164,9 @@ test('交易日志包含分享与下载入口，导出图片应用选项并隐�
   await page.waitForURL('**/journal')
   await page.waitForSelector('.page-head .page-actions')
   expect((await page.evaluate(() => (window as any).__exports)).at(-1)).toMatchObject({
-    exporting: true, todayHighlighted: 0, calendarTitle: prev.label
+    exporting: true,
+    todayHighlighted: 0,
+    calendarTitle: prev.label
   })
 })
 
@@ -165,7 +179,11 @@ test('公开分享页免登录可查看、分页加载日志、查看当天详�
   expect(createdResponse.status()).toBe(201)
   const created = await createdResponse.json<{ id: number; url: string; token: string }>()
 
-  const context = await browser.newContext({ viewport: { width: 1366, height: 900 }, acceptDownloads: true, timezoneId: 'Asia/Shanghai' })
+  const context = await browser.newContext({
+    viewport: { width: 1366, height: 900 },
+    acceptDownloads: true,
+    timezoneId: 'Asia/Shanghai'
+  })
   await context.addInitScript(() => {
     ;(window as any).__exports = []
     const original = HTMLAnchorElement.prototype.click
@@ -191,7 +209,7 @@ test('公开分享页免登录可查看、分页加载日志、查看当天详�
     await expect(page.locator('.public-log-card')).toHaveCount(20)
     const firstLog = await page.locator('.public-log-card').first().innerText()
     await expect(page.locator('.public-log-pager')).toContainText('第 1 / 2 页')
-    const page2Response = page.waitForResponse(response => response.url().includes('/trades?page=2'))
+    const page2Response = page.waitForResponse((response) => response.url().includes('/trades?page=2'))
     await page.locator('.public-log-pager').getByRole('button', { name: '下一页' }).click()
     expect((await page2Response).status()).toBe(200)
     await expect(page.locator('.public-log-pager')).toContainText('第 2 / 2 页')
@@ -199,7 +217,7 @@ test('公开分享页免登录可查看、分页加载日志、查看当天详�
     expect(await page.locator('.public-log-card').first().innerText()).not.toBe(firstLog)
 
     // 点击日历中可用的日期，按需加载当天详情。
-    const dayResponse = page.waitForResponse(response => response.url().includes('/day?date='))
+    const dayResponse = page.waitForResponse((response) => response.url().includes('/day?date='))
     await page.locator('.calendar-day:not([disabled])').first().click()
     await expect(page.locator('.day-modal')).toBeVisible()
     expect((await dayResponse).status()).toBe(200)
@@ -220,7 +238,8 @@ test('公开分享页免登录可查看、分页加载日志、查看当天详�
     expect((await download).suggestedFilename()).toMatch(/^盈亏日历-.*\.png$/)
     await expect(page.locator('.public-log-list.loading')).toHaveCount(0)
     expect((await page.evaluate(() => (window as any).__exports)).at(-1)).toMatchObject({
-      exporting: true, todayHighlighted: 0
+      exporting: true,
+      todayHighlighted: 0
     })
     await expect(page.locator('.calendar-head .calendar-nav button:not(.n-button)')).not.toHaveText(prev.label)
     await expect(page.locator('.calendar-day.today')).toHaveCount(1)
@@ -233,17 +252,27 @@ test('公开分享页免登录可查看、分页加载日志、查看当天详�
 
 test('手机端日志页按钮与导出弹窗可用且无横向溢出', async ({ browser }) => {
   const context = await browser.newContext({
-    viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
-    acceptDownloads: true, timezoneId: 'Asia/Shanghai'
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 2,
+    acceptDownloads: true,
+    timezoneId: 'Asia/Shanghai'
   })
   const page = await context.newPage()
   try {
     await login(page)
     await page.goto('/journal')
     await page.waitForSelector('.page-head .page-actions')
-    expect((await page.locator('.page-head .page-actions > *').allInnerTexts()).map(text => text.trim()))
-      .toEqual(['分享看板', '下载图片', '新增交易'])
-    const overflow = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, width: window.innerWidth }))
+    expect((await page.locator('.page-head .page-actions > *').allInnerTexts()).map((text) => text.trim())).toEqual([
+      '分享看板',
+      '下载图片',
+      '新增交易'
+    ])
+    const overflow = await page.evaluate(() => ({
+      scroll: document.documentElement.scrollWidth,
+      width: window.innerWidth
+    }))
     expect(overflow.scroll).toBeLessThanOrEqual(overflow.width + 1)
 
     await page.getByRole('button', { name: '下载图片' }).click()

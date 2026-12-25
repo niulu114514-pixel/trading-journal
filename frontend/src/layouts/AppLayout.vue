@@ -19,17 +19,25 @@ const navItems = [
   { key: '/settings', label: '设置', short: '设置', icon: '✦' },
   { key: '/mcp', label: 'MCP 服务', short: 'MCP', icon: '▤' }
 ]
-const menuOptions = navItems.map(item => ({ label: item.label, key: item.key, icon: glyph(item.icon) }))
+const menuOptions = navItems.map((item) => ({ label: item.label, key: item.key, icon: glyph(item.icon) }))
 const activeKey = computed(() => route.path)
 
-function onResize() { if (window.innerWidth < 720) collapsed.value = true }
+function onResize() {
+  if (window.innerWidth < 720) collapsed.value = true
+}
 onMounted(() => window.addEventListener('resize', onResize, { passive: true }))
 onUnmounted(() => window.removeEventListener('resize', onResize))
 
 function logout() {
   dialog.warning({
-    title: '退出登录', content: '确定退出当前会话吗？', positiveText: '退出', negativeText: '取消',
-    async onPositiveClick() { await auth.logout(); await router.replace('/login') }
+    title: '退出登录',
+    content: '确定退出当前会话吗？',
+    positiveText: '退出',
+    negativeText: '取消',
+    async onPositiveClick() {
+      await auth.logout()
+      await router.replace('/login')
+    }
   })
 }
 </script>
@@ -41,11 +49,21 @@ function logout() {
         <span class="brand-mark"><i></i><i></i><i></i></span>
         <span class="brand-text">交易日志</span>
       </button>
-      <n-menu :collapsed="collapsed" :collapsed-width="64" :collapsed-icon-size="20" :value="activeKey"
-        :options="menuOptions" @update:value="(key) => router.push(String(key))" />
+      <n-menu
+        :collapsed="collapsed"
+        :collapsed-width="64"
+        :collapsed-icon-size="20"
+        :value="activeKey"
+        :options="menuOptions"
+        @update:value="(key) => router.push(String(key))"
+      />
       <div class="sidebar-foot">
-        <div class="session-state"><span></span><b>{{ auth.username || '已登录' }}</b></div>
-        <n-button quaternary block @click="logout"><span class="logout-icon">↪</span><span class="logout-text">退出</span></n-button>
+        <div class="session-state">
+          <span></span><b>{{ auth.username || '已登录' }}</b>
+        </div>
+        <n-button quaternary block @click="logout"
+          ><span class="logout-icon">↪</span><span class="logout-text">退出</span></n-button
+        >
       </div>
     </aside>
     <main class="app-main">
@@ -55,7 +73,14 @@ function logout() {
     </main>
     <!-- 手机端主导航：固定在底部，不占用内容宽度 -->
     <nav class="mobile-tabbar" aria-label="主导航">
-      <button v-for="item in navItems" :key="item.key" type="button" :class="{ active: route.path === item.key }" :aria-current="route.path === item.key ? 'page' : undefined" @click="router.push(item.key)">
+      <button
+        v-for="item in navItems"
+        :key="item.key"
+        type="button"
+        :class="{ active: route.path === item.key }"
+        :aria-current="route.path === item.key ? 'page' : undefined"
+        @click="router.push(item.key)"
+      >
         <i>{{ item.icon }}</i><span>{{ item.short }}</span>
       </button>
       <button type="button" class="exit" aria-label="退出登录" @click="logout"><i>↪</i><span>退出</span></button>

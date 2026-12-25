@@ -4,27 +4,31 @@
  * - MCP_WRITE_METHODS 由 write/destructive 标记派生，不再手工维护第二份名单。
  */
 export interface McpToolDef {
-  name: string;
+  name: string
   /** 一句话标题（前端与 /api/mcp/tools 使用） */
-  title: string;
+  title: string
   /** 完整描述（tools/list 返回给 MCP 客户端，决定模型何时调用、怎么传参） */
-  desc: string;
-  inputSchema?: Record<string, unknown>;
+  desc: string
+  inputSchema?: Record<string, unknown>
   /** 分组：交易 / 统计 / 图片 */
-  group: 'trades' | 'stats' | 'images';
+  group: 'trades' | 'stats' | 'images'
   /** 写操作需要 write 或 admin 密钥 */
-  write: boolean;
+  write: boolean
   /** 破坏性操作（删除、覆盖），前端用红色标识 */
-  destructive?: boolean;
+  destructive?: boolean
   /** 幂等：同一输入重复调用结果一致 */
-  idempotent?: boolean;
+  idempotent?: boolean
 }
 
 const objectSchema = (properties: Record<string, unknown>, required: string[] = []) => ({
-  type: 'object', properties, required, additionalProperties: false
-});
+  type: 'object',
+  properties,
+  required,
+  additionalProperties: false
+})
 
-const ENTRY_TIME_DESC = '开仓时间。推荐 YYYY-MM-DD HH:mm（按北京时间理解）；也接受 ISO 8601（如 2025-01-05T14:30:00+08:00 或 …Z）和 Unix 时间戳，服务端统一归一化为北京时间';
+const ENTRY_TIME_DESC =
+  '开仓时间。推荐 YYYY-MM-DD HH:mm（按北京时间理解）；也接受 ISO 8601（如 2025-01-05T14:30:00+08:00 或 …Z）和 Unix 时间戳，服务端统一归一化为北京时间'
 
 const tradeProperties = {
   symbol: { type: 'string', minLength: 1, maxLength: 50, description: '交易品种，如 XAUUSD' },
@@ -44,12 +48,16 @@ const tradeProperties = {
   risk_reward_ratio: { type: 'number', minimum: 0, description: '手动填写的风险回报比；留空则按开/平仓价自动计算' },
   result: { type: 'string', enum: ['胜', '败', '平'], description: '结果；填写 return_amount 时可省略（以金额为准）' },
   notes: { type: 'string', maxLength: 2000, description: '交易复盘' }
-};
+}
 
 export const MCP_TOOLS: McpToolDef[] = [
   // ---------- 交易 ----------
   {
-    name: 'list_trades', title: '查询交易', group: 'trades', write: false, idempotent: true,
+    name: 'list_trades',
+    title: '查询交易',
+    group: 'trades',
+    write: false,
+    idempotent: true,
     desc: '分页查询交易记录，支持按品种、结果、方向、月份或任意日期区间筛选。按开仓时间倒序。',
     inputSchema: objectSchema({
       symbol: { type: 'string', description: '按品种精确筛选，如 XAUUSD' },
@@ -63,37 +71,62 @@ export const MCP_TOOLS: McpToolDef[] = [
     })
   },
   {
-    name: 'get_trade', title: '交易详情', group: 'trades', write: false, idempotent: true,
+    name: 'get_trade',
+    title: '交易详情',
+    group: 'trades',
+    write: false,
+    idempotent: true,
     desc: '获取单笔交易的完整字段，含有效风险回报比（手动值优先，否则按开/平仓价计算）与当日全天 K 线图地址。',
     inputSchema: objectSchema({ id: { type: 'integer', minimum: 1 } }, ['id'])
   },
   {
-    name: 'add_trade', title: '添加交易', group: 'trades', write: true,
+    name: 'add_trade',
+    title: '添加交易',
+    group: 'trades',
+    write: true,
     desc: '添加一笔交易。填写 return_amount 时 result 自动推导；填写开/平仓价时风险回报比自动计算。全天 K 线请用 upload_chart_image 按日期单独上传。',
     inputSchema: objectSchema(tradeProperties, ['symbol', 'entry_time'])
   },
   {
-    name: 'update_trade', title: '更新交易', group: 'trades', write: true,
+    name: 'update_trade',
+    title: '更新交易',
+    group: 'trades',
+    write: true,
     desc: '更新交易的部分字段（只传需要改的）。传 return_amount 会同步推导 result；传 entry_time 会按北京时间归一化。',
     inputSchema: objectSchema({ id: { type: 'integer', minimum: 1 }, ...tradeProperties }, ['id'])
   },
   {
-    name: 'delete_trade', title: '删除交易', group: 'trades', write: true, destructive: true,
+    name: 'delete_trade',
+    title: '删除交易',
+    group: 'trades',
+    write: true,
+    destructive: true,
     desc: '删除一笔交易（不可恢复，月度统计会自动重算）。',
     inputSchema: objectSchema({ id: { type: 'integer', minimum: 1 } }, ['id'])
   },
 
   // ---------- 统计 ----------
   {
-    name: 'get_stats', title: '交易统计', group: 'stats', write: false, idempotent: true,
+    name: 'get_stats',
+    title: '交易统计',
+    group: 'stats',
+    write: false,
+    idempotent: true,
     desc: '获取与网页看板同口径的汇总统计：胜率、盈亏比（盈利单平均幅度 ÷ 亏损单平均幅度）、利润因子、期望值等。默认统计全部；period 按北京时间自然日/周（周一起）/月/年取包含 anchor 的那一期。统计全部时建议改用 get_trend 看分布。',
     inputSchema: objectSchema({
       period: { type: 'string', enum: ['day', 'week', 'month', 'year'], description: '统计周期；省略则统计全部' },
-      anchor: { type: 'string', description: '锚点日期 YYYY-MM-DD（北京时间），默认今天；period=week 时取包含该日期的那一周' }
+      anchor: {
+        type: 'string',
+        description: '锚点日期 YYYY-MM-DD（北京时间），默认今天；period=week 时取包含该日期的那一周'
+      }
     })
   },
   {
-    name: 'get_trend', title: '盈亏趋势', group: 'stats', write: false, idempotent: true,
+    name: 'get_trend',
+    title: '盈亏趋势',
+    group: 'stats',
+    write: false,
+    idempotent: true,
     desc: '按日/周（周一起）/月/年分组的盈亏时间序列，字段口径与 get_stats 一致（含 avg_rr 盈亏比、profit_factor）。默认按月、最近 30 期，按时间倒序。',
     inputSchema: objectSchema({
       granularity: { type: 'string', enum: ['day', 'week', 'month', 'year'], description: '分组粒度，默认 month' },
@@ -105,31 +138,54 @@ export const MCP_TOOLS: McpToolDef[] = [
 
   // ---------- 图片 ----------
   {
-    name: 'upload_chart_image', title: '上传 K 线图', group: 'images', write: true,
+    name: 'upload_chart_image',
+    title: '上传 K 线图',
+    group: 'images',
+    write: true,
     desc: '按日期上传一张全天 K 线图（base64），该日期的全部交易共用此图；同一日期重复上传会覆盖。',
-    inputSchema: objectSchema({
-      image_base64: { type: 'string', description: '图片内容的 base64，可带 data: 前缀' },
-      filename: { type: 'string', description: '默认 mcp-chart-<时间戳>.png' },
-      mime_type: { type: 'string', enum: ['image/jpeg', 'image/png', 'image/gif', 'image/webp'] },
-      display_name: { type: 'string' }, category: { type: 'string', description: '必须是已存在的图片分类' }, tags: { type: 'string' },
-      resource_url: { type: 'string' }, caption: { type: 'string' },
-      trade_date: { type: 'string', description: '交易日 YYYY-MM-DD' }
-    }, ['image_base64', 'trade_date'])
+    inputSchema: objectSchema(
+      {
+        image_base64: { type: 'string', description: '图片内容的 base64，可带 data: 前缀' },
+        filename: { type: 'string', description: '默认 mcp-chart-<时间戳>.png' },
+        mime_type: { type: 'string', enum: ['image/jpeg', 'image/png', 'image/gif', 'image/webp'] },
+        display_name: { type: 'string' },
+        category: { type: 'string', description: '必须是已存在的图片分类' },
+        tags: { type: 'string' },
+        resource_url: { type: 'string' },
+        caption: { type: 'string' },
+        trade_date: { type: 'string', description: '交易日 YYYY-MM-DD' }
+      },
+      ['image_base64', 'trade_date']
+    )
   },
   {
-    name: 'list_images', title: '搜索图片', group: 'images', write: false, idempotent: true,
+    name: 'list_images',
+    title: '搜索图片',
+    group: 'images',
+    write: false,
+    idempotent: true,
     desc: '搜索图床图片，可按关键词、分类、是否未分类筛选，返回可直接访问的 url。',
     inputSchema: objectSchema({
-      q: { type: 'string' }, category: { type: 'string' }, uncategorized: { type: 'boolean' },
-      page: { type: 'integer', minimum: 1 }, limit: { type: 'integer', minimum: 1, maximum: 100 }
+      q: { type: 'string' },
+      category: { type: 'string' },
+      uncategorized: { type: 'boolean' },
+      page: { type: 'integer', minimum: 1 },
+      limit: { type: 'integer', minimum: 1, maximum: 100 }
     })
   },
   {
-    name: 'get_image', title: '图片地址', group: 'images', write: false, idempotent: true,
+    name: 'get_image',
+    title: '图片地址',
+    group: 'images',
+    write: false,
+    idempotent: true,
     desc: '按 id 或 key 获取图片详情与可直接访问的 url。',
-    inputSchema: { ...objectSchema({ id: { type: 'integer', minimum: 1 }, key: { type: 'string' } }), anyOf: [{ required: ['id'] }, { required: ['key'] }] }
+    inputSchema: {
+      ...objectSchema({ id: { type: 'integer', minimum: 1 }, key: { type: 'string' } }),
+      anyOf: [{ required: ['id'] }, { required: ['key'] }]
+    }
   }
-];
+]
 
-export const MCP_WRITE_METHODS = new Set(MCP_TOOLS.filter(tool => tool.write).map(tool => tool.name));
-export const MCP_DESTRUCTIVE_METHODS = new Set(MCP_TOOLS.filter(tool => tool.destructive).map(tool => tool.name));
+export const MCP_WRITE_METHODS = new Set(MCP_TOOLS.filter((tool) => tool.write).map((tool) => tool.name))
+export const MCP_DESTRUCTIVE_METHODS = new Set(MCP_TOOLS.filter((tool) => tool.destructive).map((tool) => tool.name))

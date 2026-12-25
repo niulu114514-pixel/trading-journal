@@ -25,6 +25,7 @@ jobs:
       - run: pnpm check:bindings
       - run: pnpm typecheck
       - run: pnpm lint
+      - run: pnpm format:check
       - run: pnpm test
       - run: pnpm build
       - run: pnpm exec wrangler deploy --dry-run

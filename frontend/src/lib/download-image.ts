@@ -40,7 +40,9 @@ export async function downloadDashboardImage(kind: DashboardImageKind, signal?: 
       resolve: async (request) => {
         try {
           if (new URL(request.url, location.href).origin !== location.origin) return new Blob([])
-        } catch { return new Blob([]) }
+        } catch {
+          return new Blob([])
+        }
         return undefined
       }
     }

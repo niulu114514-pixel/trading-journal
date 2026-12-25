@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, reactive, watch } from 'vue'
 import {
-  currentMonthKey, monthLabel,
-  type DashboardImageKind, type DashboardImageOptions
+  currentMonthKey,
+  monthLabel,
+  type DashboardImageKind,
+  type DashboardImageOptions
 } from '../lib/dashboard-export'
 import type { EquityGranularity, EquityRange } from '../lib/equity'
 
@@ -31,19 +33,24 @@ const granularityOptions: Array<{ label: string; value: EquityGranularity }> = [
 ]
 const form = reactive<DashboardImageOptions>({ range: 'all', granularity: 'day', month: currentMonthKey() })
 const visible = computed({ get: () => props.show, set: (value: boolean) => emit('update:show', value) })
-const title = computed(() => props.kind === 'equity' ? '下载收益曲线' : props.kind === 'calendar' ? '下载盈亏日历' : '下载全部看板')
+const title = computed(() =>
+  props.kind === 'equity' ? '下载收益曲线' : props.kind === 'calendar' ? '下载盈亏日历' : '下载全部看板'
+)
 const monthOptions = computed(() => {
   const keys = props.months?.length ? [...props.months] : [currentMonthKey()]
   if (form.month && !keys.includes(form.month)) keys.unshift(form.month)
-  return keys.map(key => ({ label: monthLabel(key), value: key }))
+  return keys.map((key) => ({ label: monthLabel(key), value: key }))
 })
 
-watch(() => props.show, show => {
-  if (!show) return
-  form.range = props.range || 'all'
-  form.granularity = props.granularity || 'day'
-  form.month = props.month || props.months?.[0] || currentMonthKey()
-})
+watch(
+  () => props.show,
+  (show) => {
+    if (!show) return
+    form.range = props.range || 'all'
+    form.granularity = props.granularity || 'day'
+    form.month = props.month || props.months?.[0] || currentMonthKey()
+  }
+)
 
 function submit() {
   emit('confirm', { ...form })
@@ -69,7 +76,13 @@ function submit() {
         </n-form-item>
       </template>
       <p class="dashboard-image-hint">
-        {{ kind === 'equity' ? '按所选时间范围与粒度重新生成曲线并导出 PNG。' : kind === 'calendar' ? '导出所选月份的盈亏日历 PNG；图片不会高亮今天。' : '导出指标卡、收益曲线、盈亏日历与品种统计 PNG，不含交易日志。' }}
+        {{
+          kind === 'equity'
+            ? '按所选时间范围与粒度重新生成曲线并导出 PNG。'
+            : kind === 'calendar'
+              ? '导出所选月份的盈亏日历 PNG；图片不会高亮今天。'
+              : '导出指标卡、收益曲线、盈亏日历与品种统计 PNG，不含交易日志。'
+        }}
       </p>
       <div class="modal-actions">
         <n-button @click="visible = false">取消</n-button>

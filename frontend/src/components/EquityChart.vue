@@ -1,20 +1,28 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import {
-  formatAxis, formatSigned, indexTicks, niceTicks, timeTicks,
-  type EquityGranularity, type EquityPoint
+  formatAxis,
+  formatSigned,
+  indexTicks,
+  niceTicks,
+  timeTicks,
+  type EquityGranularity,
+  type EquityPoint
 } from '../lib/equity'
 
 /**
  * 收益曲线：一条累计盈亏曲线（带面积），悬停或用方向键可读出某一天 / 某一笔的明细。
  * 纯 SVG 绘制，不依赖图表库；坐标以容器像素为准，所以文字在任何宽度下都不变形。
  */
-const props = withDefaults(defineProps<{
-  points: EquityPoint[]
-  granularity?: EquityGranularity
-  /** 区间整体是否盈利，决定曲线用盈利色还是亏损色 */
-  positive?: boolean
-}>(), { granularity: 'day', positive: true })
+const props = withDefaults(
+  defineProps<{
+    points: EquityPoint[]
+    granularity?: EquityGranularity
+    /** 区间整体是否盈利，决定曲线用盈利色还是亏损色 */
+    positive?: boolean
+  }>(),
+  { granularity: 'day', positive: true }
+)
 
 const DAY_MS = 86400000
 const gradientId = `equity-area-${useId()}`
@@ -26,7 +34,7 @@ const hoverIndex = ref<number | null>(null)
 let observer: ResizeObserver | null = null
 
 onMounted(() => {
-  observer = new ResizeObserver(entries => {
+  observer = new ResizeObserver((entries) => {
     for (const entry of entries) {
       width.value = Math.round(entry.contentRect.width)
       height.value = Math.round(entry.contentRect.height)
@@ -59,22 +67,25 @@ const geometry = computed(() => {
     if (props.granularity === 'trade') {
       const at = (index: number) => padL + (count > 1 ? index / (count - 1) : 0.5) * plotWidth
       xs = points.map((_, index) => at(index))
-      xTicks = indexTicks(count, plotWidth).map(tick => ({ x: at(tick.index - 1), label: tick.label }))
+      xTicks = indexTicks(count, plotWidth).map((tick) => ({ x: at(tick.index - 1), label: tick.label }))
     } else {
       // 横轴取整到自然日，曲线两端各留出半天左右的余量，刻度因此都落在图内。
       const from = Math.floor(points[0].time / DAY_MS) * DAY_MS
       const to = Math.floor(points[count - 1].time / DAY_MS) * DAY_MS + DAY_MS
       const span = Math.max(1, to - from)
-      xs = points.map(point => padL + (point.time - from) / span * plotWidth)
-      xTicks = timeTicks(from, to, plotWidth).map(tick => ({ x: padL + (tick.time - from) / span * plotWidth, label: tick.label }))
+      xs = points.map((point) => padL + ((point.time - from) / span) * plotWidth)
+      xTicks = timeTicks(from, to, plotWidth).map((tick) => ({
+        x: padL + ((tick.time - from) / span) * plotWidth,
+        label: tick.label
+      }))
     }
   }
 
   let lowest = 0
   let highest = 0
   for (const point of points) {
-    if (point.value < lowest) lowest = point.value;
-    if (point.value > highest) highest = point.value;
+    if (point.value < lowest) lowest = point.value
+    if (point.value > highest) highest = point.value
   }
   // 只在有数据的那一侧留余量，零轴始终包含在范围内，一眼就能看出盈亏分界。
   const spread = highest - lowest
@@ -83,8 +94,8 @@ const geometry = computed(() => {
     spread ? highest + (highest > 0 ? spread * 0.06 : 0) : highest,
     narrow ? 4 : 5
   )
-  const y = (value: number) => mainBottom - (value - scale.min) / (scale.max - scale.min) * (mainBottom - mainTop)
-  const yTicks = scale.ticks.map(value => ({ value, y: y(value), label: formatAxis(value) }))
+  const y = (value: number) => mainBottom - ((value - scale.min) / (scale.max - scale.min)) * (mainBottom - mainTop)
+  const yTicks = scale.ticks.map((value) => ({ value, y: y(value), label: formatAxis(value) }))
 
   const f = (value: number) => value.toFixed(1)
   let linePath = ''
@@ -92,16 +103,26 @@ const geometry = computed(() => {
   if (count) {
     // 曲线从零轴出发：第一个点是第一天的累计值，起点画在它正下方的零轴上。
     const start = `M${f(xs[0])},${f(y(0))}`
-    const body = points.map((point, index) => `L${f(xs[index])},${f(y(point.value))}`).join('');
-    linePath = `${start}${body}`;
+    const body = points.map((point, index) => `L${f(xs[index])},${f(y(point.value))}`).join('')
+    linePath = `${start}${body}`
     areaPath = `${start}${body}L${f(xs[count - 1])},${f(y(0))}Z`
   }
 
   const lastX = count ? xs[count - 1] : 0
   const lastY = count ? y(points[count - 1].value) : 0
   return {
-    padL, plotWidth, padT, mainBottom, xs, xTicks, yTicks,
-    linePath, areaPath, y, lastX, lastY,
+    padL,
+    plotWidth,
+    padT,
+    mainBottom,
+    xs,
+    xTicks,
+    yTicks,
+    linePath,
+    areaPath,
+    y,
+    lastX,
+    lastY,
     // 终点数值默认标在左上方；贴近顶端时改到下方，贴近左缘时改到右侧。
     lastLabelX: lastX - padL < 96 ? lastX + 10 : lastX - 10,
     lastLabelAnchor: lastX - padL < 96 ? 'start' : 'end',
@@ -115,7 +136,9 @@ const ariaLabel = computed(() => {
   return `收益曲线：${points.length} 个数据点，区间累计盈亏 ${formatSigned(points[points.length - 1].value)}`
 })
 
-function signClass(value: number) { return value > 0 ? 'positive' : value < 0 ? 'negative' : '' }
+function signClass(value: number) {
+  return value > 0 ? 'positive' : value < 0 ? 'negative' : ''
+}
 
 function anchorFor(x: number) {
   if (x > width.value - 36) return 'end'
@@ -133,8 +156,8 @@ function locate(clientX: number): number | null {
   let high = xs.length - 1
   while (low < high) {
     const middle = (low + high) >> 1
-    if (xs[middle] < x) low = middle + 1;
-    else high = middle;
+    if (xs[middle] < x) low = middle + 1
+    else high = middle
   }
   return low > 0 && Math.abs(xs[low - 1] - x) <= Math.abs(xs[low] - x) ? low - 1 : low
 }
@@ -145,14 +168,15 @@ function onPointerMove(event: PointerEvent) {
 
 // 触屏上手指抬起就看不到读数了，所以触摸后保留，等下一次触摸再更新。
 function onPointerLeave(event: PointerEvent) {
-  if (event.pointerType !== 'touch') hoverIndex.value = null;
+  if (event.pointerType !== 'touch') hoverIndex.value = null
 }
 
 function onKeydown(event: KeyboardEvent, step: number) {
   const count = props.points.length
   if (!count) return
   event.preventDefault()
-  hoverIndex.value = hoverIndex.value === null ? (step > 0 ? 0 : count - 1) : Math.min(count - 1, Math.max(0, hoverIndex.value + step))
+  hoverIndex.value =
+    hoverIndex.value === null ? (step > 0 ? 0 : count - 1) : Math.min(count - 1, Math.max(0, hoverIndex.value + step))
 }
 
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六']
@@ -169,14 +193,20 @@ const tooltip = computed(() => {
   const flip = x > layout.padL + layout.plotWidth / 2
   const [, month, day] = point.date.split('-')
   const weekday = WEEKDAYS[new Date(point.date).getUTCDay()]
-  const title = props.granularity === 'day'
-    ? `${point.date} 周${weekday}`
-    : `第 ${index + 1} 笔 · ${month}-${day} ${point.trade?.entry_time?.slice(11, 16) || ''}`
-  const detail = props.granularity === 'day'
-    ? `${point.trades} 笔${point.wins || point.losses ? ` · 胜 ${point.wins} / 败 ${point.losses}` : ''}`
-    : `${point.trade?.symbol || ''} ${point.trade?.direction || ''} · ${Number(point.trade?.lots || 0)} 手`
+  const title =
+    props.granularity === 'day'
+      ? `${point.date} 周${weekday}`
+      : `第 ${index + 1} 笔 · ${month}-${day} ${point.trade?.entry_time?.slice(11, 16) || ''}`
+  const detail =
+    props.granularity === 'day'
+      ? `${point.trades} 笔${point.wins || point.losses ? ` · 胜 ${point.wins} / 败 ${point.losses}` : ''}`
+      : `${point.trade?.symbol || ''} ${point.trade?.direction || ''} · ${Number(point.trade?.lots || 0)} 手`
   return {
-    point, x, y, title, detail,
+    point,
+    x,
+    y,
+    title,
+    detail,
     style: {
       left: `${x}px`,
       top: `${Math.min(Math.max(y, layout.padT + 2), height.value - 128)}px`,
@@ -229,7 +259,9 @@ const tooltip = computed(() => {
           :x="geometry.padL - 10"
           :y="tick.y + 3.5"
           text-anchor="end"
-        >{{ tick.label }}</text>
+        >
+          {{ tick.label }}
+        </text>
         <text
           v-for="(tick, index) in geometry.xTicks"
           :key="`x-${index}`"
@@ -237,7 +269,9 @@ const tooltip = computed(() => {
           :x="tick.x"
           :y="height - 6"
           :text-anchor="anchorFor(tick.x)"
-        >{{ tick.label }}</text>
+        >
+          {{ tick.label }}
+        </text>
       </g>
 
       <path :d="geometry.areaPath" class="equity-area" :fill="`url(#${gradientId})`" />
@@ -249,25 +283,32 @@ const tooltip = computed(() => {
         :x="geometry.lastLabelX"
         :y="geometry.lastLabelY"
         :text-anchor="geometry.lastLabelAnchor"
-      >{{ formatSigned(points[points.length - 1].value) }}</text>
+      >
+        {{ formatSigned(points[points.length - 1].value) }}
+      </text>
 
       <g v-if="tooltip">
-        <line
-          class="equity-cursor"
-          :x1="tooltip.x"
-          :x2="tooltip.x"
-          :y1="geometry.padT"
-          :y2="geometry.mainBottom"
-        />
+        <line class="equity-cursor" :x1="tooltip.x" :x2="tooltip.x" :y1="geometry.padT" :y2="geometry.mainBottom" />
         <circle class="equity-dot" :cx="tooltip.x" :cy="tooltip.y" r="3.5" />
       </g>
     </svg>
 
     <div v-if="tooltip" class="equity-tooltip" :style="tooltip.style">
       <strong class="equity-tooltip-title">{{ tooltip.title }}</strong>
-      <div class="equity-tooltip-row"><span>{{ granularity === 'day' ? '当日' : '本笔' }}</span><b :class="signClass(tooltip.point.change)">{{ formatSigned(tooltip.point.change) }}</b></div>
-      <div class="equity-tooltip-row"><span>累计</span><b :class="signClass(tooltip.point.value)">{{ formatSigned(tooltip.point.value) }}</b></div>
-      <div class="equity-tooltip-row"><span>距高点</span><b :class="signClass(tooltip.point.drawdown)">{{ tooltip.point.drawdown < 0 ? formatSigned(tooltip.point.drawdown) : '0.00' }}</b></div>
+      <div class="equity-tooltip-row">
+        <span>{{ granularity === 'day' ? '当日' : '本笔' }}</span><b :class="signClass(tooltip.point.change)">{{
+          formatSigned(tooltip.point.change)
+        }}</b>
+      </div>
+      <div class="equity-tooltip-row">
+        <span>累计</span><b :class="signClass(tooltip.point.value)">{{ formatSigned(tooltip.point.value) }}</b>
+      </div>
+      <div class="equity-tooltip-row">
+        <span>距高点</span
+        ><b :class="signClass(tooltip.point.drawdown)">{{
+          tooltip.point.drawdown < 0 ? formatSigned(tooltip.point.drawdown) : '0.00'
+        }}</b>
+      </div>
       <small class="equity-tooltip-detail">{{ tooltip.detail }}</small>
     </div>
   </div>

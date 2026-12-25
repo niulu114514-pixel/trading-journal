@@ -42,18 +42,26 @@ export function buildMonthList(earliest: string | null | undefined, now = new Da
     const reachedEarliest = !earliestValid || key <= earliestValid
     if (reachedEarliest && list.length >= 12) break
     month -= 1
-    if (month === 0) { month = 12; year -= 1 }
+    if (month === 0) {
+      month = 12
+      year -= 1
+    }
   }
   return list
 }
 
 /** 等浏览器完成两帧绘制，确保导出前文案、图表和样式已更新。 */
 export function waitForPaint(): Promise<void> {
-  return new Promise(resolve => {
+  return new Promise((resolve) => {
     // 安卓浏览器弹出下载/切后台时 rAF 会被暂停，必须有超时兜底，
     // 否则导出流程会一直挂着、遮罩转圈不退出。
     let done = false
-    const finish = () => { if (!done) { done = true; resolve() } }
+    const finish = () => {
+      if (!done) {
+        done = true
+        resolve()
+      }
+    }
     setTimeout(finish, 300)
     if (typeof requestAnimationFrame === 'undefined') return
     requestAnimationFrame(() => requestAnimationFrame(finish))
@@ -95,7 +103,9 @@ const CHUNK_RELOAD_KEY = 'trading-journal:export-chunk-reload'
 
 export function isStaleChunkError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error || '')
-  return /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Loading chunk .* failed/i.test(message)
+  return /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Loading chunk .* failed/i.test(
+    message
+  )
 }
 
 function reloadOnceForStaleChunk(): boolean {

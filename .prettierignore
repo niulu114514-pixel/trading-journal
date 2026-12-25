@@ -5,3 +5,5 @@ pnpm-lock.yaml
 schema.sql
 migrations
 *.log
+src/worker-env.d.ts
+frontend/src/components.d.ts

@@ -2,7 +2,12 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { api } from '../services/api'
 
-interface AuthStatus { initialized: boolean; authenticated: boolean; username?: string | null; setup_token_required?: boolean }
+interface AuthStatus {
+  initialized: boolean
+  authenticated: boolean
+  username?: string | null
+  setup_token_required?: boolean
+}
 
 export const useAuthStore = defineStore('auth', () => {
   const checked = ref(false)
@@ -42,7 +47,10 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function setup(password: string, setupToken: string) {
-    const result = await api.post<{ success: boolean; error?: string }>('/auth/setup', { password, setup_token: setupToken })
+    const result = await api.post<{ success: boolean; error?: string }>('/auth/setup', {
+      password,
+      setup_token: setupToken
+    })
     if (!result.success) throw new Error(result.error || '初始化失败')
     initialized.value = true
     authenticated.value = true

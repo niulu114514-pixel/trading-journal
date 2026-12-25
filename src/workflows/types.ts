@@ -6,14 +6,14 @@ export type MaintenanceAction =
   | 'import_backup'
   | 'delete_folder'
   | 'reconcile_images'
-  | 'gc_backup_objects';
+  | 'gc_backup_objects'
 
 export type BackupWorkflowParams = {
-  action?: MaintenanceAction;
-  backupId?: string;
-  jobId?: string;
-  folderId?: number;
-  label?: string;
-  retention?: number;
-  scheduled?: boolean;
-};
+  action?: MaintenanceAction
+  backupId?: string
+  jobId?: string
+  folderId?: number
+  label?: string
+  retention?: number
+  scheduled?: boolean
+}

@@ -33,6 +33,8 @@ pnpm dev
 
 本地开发前在未提交的 `.dev.vars` 中设置 `CONFIG_ENCRYPTION_KEY` 和 `SETUP_TOKEN`，首次打开用 `SETUP_TOKEN` 创建管理员账户。
 
+测试：`pnpm test` 跑单元 / Worker 测试；`pnpm test:e2e` 跑 Playwright 冒烟测试（首次先执行 `pnpm exec playwright install chromium`）。
+
 ## 部署
 
 已有数据库：`pnpm db:migrate` 应用增量迁移后 `pnpm deploy`，不要重新初始化。

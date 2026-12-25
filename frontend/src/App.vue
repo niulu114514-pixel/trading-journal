@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { darkTheme, NConfigProvider, NDialogProvider, NLoadingBarProvider, NMessageProvider, NNotificationProvider, zhCN, dateZhCN } from 'naive-ui'
+import {
+  darkTheme,
+  NConfigProvider,
+  NDialogProvider,
+  NLoadingBarProvider,
+  NMessageProvider,
+  NNotificationProvider,
+  zhCN,
+  dateZhCN
+} from 'naive-ui'
 
 const themeOverrides = {
   common: {
