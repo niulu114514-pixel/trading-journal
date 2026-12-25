@@ -23,6 +23,21 @@ class ApiException(message: String, val status: Int) : Exception(message)
 class Api(private val context: Context) {
     private val prefs = context.getSharedPreferences("session", Context.MODE_PRIVATE)
 
+    /**
+     * 会话过期回调：任意接口返回 401（登录 / 退出接口除外）时清掉本地
+     * Cookie 并触发，UI 层据此自动跳回登录页。回调可能在 IO 线程触发。
+     */
+    @Volatile
+    var onSessionExpired: (() -> Unit)? = null
+
+    private fun handleUnauthorized(path: String, code: Int) {
+        if (code != 401) return
+        if (path.contains("/api/auth/login") || path.contains("/api/auth/logout")) return
+        if (cookie.isNullOrBlank()) return
+        cookie = null
+        onSessionExpired?.invoke()
+    }
+
     /** 已保存的服务器地址（已规范化：带协议、无尾斜杠），未设置时为空字符串。 */
     var serverUrl: String
         get() = prefs.getString(KEY_SERVER, "") ?: ""
@@ -84,9 +99,10 @@ class Api(private val context: Context) {
         else if (headers.isNotEmpty()) cookie = null
     }
 
-    private fun readJson(c: HttpURLConnection): JSONObject {
+    private fun readJson(c: HttpURLConnection, path: String): JSONObject {
         captureCookie(c)
         val code = c.responseCode
+        handleUnauthorized(path, code)
         val stream = if (code in 200..299) c.inputStream else c.errorStream
         val text = stream?.bufferedReader()?.use(BufferedReader::readText) ?: ""
         val trimmed = text.trim()
@@ -117,7 +133,7 @@ class Api(private val context: Context) {
                 c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             }
-            return readJson(c)
+            return readJson(c, path)
         } finally {
             c.disconnect()
         }
@@ -155,7 +171,7 @@ class Api(private val context: Context) {
                 out.write(bytes)
                 writeText("\r\n--$boundary--\r\n")
             }
-            return readJson(c)
+            return readJson(c, path)
         } finally {
             c.disconnect()
         }
@@ -216,7 +232,9 @@ class Api(private val context: Context) {
             c.readTimeout = 60_000
             cookie?.let { c.setRequestProperty("Cookie", it) }
             try {
-                if (c.responseCode !in 200..299) return null
+                val code = c.responseCode
+                handleUnauthorized(url, code)
+                if (code !in 200..299) return null
                 val bytes = c.inputStream.use { it.readBytes() }
                 if (bytes.isEmpty()) return null
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

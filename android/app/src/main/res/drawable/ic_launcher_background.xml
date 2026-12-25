@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 交易日志自适应图标背景：深蓝到墨绿的对角渐变，带 faint 网格与右上光晕 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="0"
+                android:startY="0"
+                android:endX="108"
+                android:endY="108">
+                <item android:offset="0" android:color="#0A1B33" />
+                <item android:offset="0.55" android:color="#0B1220" />
+                <item android:offset="1" android:color="#06302A" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- 右上角翡翠光晕 -->
+    <path
+        android:pathData="M108,0 m-46,0 a46,46 0 1,0 92,0 a46,46 0 1,0 -92,0"
+        android:fillColor="#1434D399" />
+    <path
+        android:pathData="M108,0 m-30,0 a30,30 0 1,0 60,0 a30,30 0 1,0 -60,0"
+        android:fillColor="#1A34D399" />
+    <!-- 图表网格线 -->
+    <group android:strokeColor="#1E3A5F">
+        <path android:pathData="M0,36h108" android:strokeWidth="1" />
+        <path android:pathData="M0,54h108" android:strokeWidth="1" />
+        <path android:pathData="M0,72h108" android:strokeWidth="1" />
+        <path android:pathData="M36,0v108" android:strokeWidth="1" />
+        <path android:pathData="M54,0v108" android:strokeWidth="1" />
+        <path android:pathData="M72,0v108" android:strokeWidth="1" />
+    </group>
+</vector>

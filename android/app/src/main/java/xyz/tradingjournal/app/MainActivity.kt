@@ -3,6 +3,13 @@ package xyz.tradingjournal.app
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,12 +26,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.List
@@ -47,6 +52,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -86,15 +93,30 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AppRoot(api: Api) {
     var loggedIn by remember { mutableStateOf(api.isLoggedIn) }
-    if (loggedIn) {
-        HomeScreen(api, onLoggedOut = { loggedIn = false })
-    } else {
-        LoginScreen(api, onDone = { loggedIn = true })
+    var notice by remember { mutableStateOf<String?>(null) }
+    // 会话过期（接口 401）时自动跳回登录页并给出提示。
+    DisposableEffect(api) {
+        api.onSessionExpired = {
+            notice = "会话已过期，请重新登录"
+            loggedIn = false
+        }
+        onDispose { api.onSessionExpired = null }
+    }
+    AnimatedContent(
+        targetState = loggedIn,
+        transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(180)) },
+        label = "root"
+    ) { isLoggedIn ->
+        if (isLoggedIn) {
+            HomeScreen(api, onLoggedOut = { notice = null; loggedIn = false })
+        } else {
+            LoginScreen(api, notice = notice, onDone = { notice = null; loggedIn = true })
+        }
     }
 }
 
 @Composable
-fun LoginScreen(api: Api, onDone: () -> Unit) {
+fun LoginScreen(api: Api, notice: String? = null, onDone: () -> Unit) {
     var server by remember { mutableStateOf(api.serverUrl) }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
@@ -149,15 +171,20 @@ fun LoginScreen(api: Api, onDone: () -> Unit) {
                 .padding(horizontal = 24.dp, vertical = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // 与桌面自适应图标同一套图形：深蓝底 + K 线前景
             Box(
-                Modifier.size(84.dp).clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                Modifier.size(96.dp).clip(RoundedCornerShape(26.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF0A1B33), Color(0xFF0B1220), Color(0xFF06302A))
+                        )
+                    ),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    Icons.Default.CandlestickChart, null,
-                    Modifier.size(44.dp),
-                    tint = MaterialTheme.colorScheme.primary
+                Image(
+                    painter = painterResource(R.drawable.ic_launcher_foreground),
+                    contentDescription = "交易日志图标",
+                    modifier = Modifier.size(96.dp)
                 )
             }
             Spacer(Modifier.height(20.dp))
@@ -171,6 +198,20 @@ fun LoginScreen(api: Api, onDone: () -> Unit) {
                 "记录每一笔交易，复盘每一次决策",
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (!notice.isNullOrBlank()) {
+                Spacer(Modifier.height(16.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer
+                ) {
+                    Text(
+                        notice,
+                        Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
             Spacer(Modifier.height(32.dp))
             AppCard(Modifier.fillMaxWidth().widthIn(max = 440.dp)) {
                 Column(
@@ -262,13 +303,19 @@ fun HomeScreen(api: Api, onLoggedOut: () -> Unit) {
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     header = {
                         Box(
-                            Modifier.padding(vertical = 16.dp).size(52.dp).clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            Modifier.padding(vertical = 16.dp).size(52.dp)
+                                .clip(RoundedCornerShape(15.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(Color(0xFF0A1B33), Color(0xFF06302A))
+                                    )
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                Icons.Default.CandlestickChart, null,
-                                tint = MaterialTheme.colorScheme.primary
+                            Image(
+                                painter = painterResource(R.drawable.ic_launcher_foreground),
+                                contentDescription = "交易日志图标",
+                                modifier = Modifier.size(52.dp)
                             )
                         }
                     }
@@ -290,11 +337,20 @@ fun HomeScreen(api: Api, onLoggedOut: () -> Unit) {
             }
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    when (tab) {
-                        0 -> DashboardScreen(api, tablet)
-                        1 -> TradesScreen(api, tablet)
-                        2 -> ImagesScreen(api, tablet)
-                        else -> SettingsScreen(api, onLoggedOut)
+                    AnimatedContent(
+                        targetState = tab,
+                        transitionSpec = {
+                            (fadeIn(tween(220)) + slideInHorizontally(tween(220)) { it / 24 })
+                                .togetherWith(fadeOut(tween(140)))
+                        },
+                        label = "tabs"
+                    ) { current ->
+                        when (current) {
+                            0 -> DashboardScreen(api, tablet)
+                            1 -> TradesScreen(api, tablet)
+                            2 -> ImagesScreen(api, tablet)
+                            else -> SettingsScreen(api, onLoggedOut)
+                        }
                     }
                 }
                 if (!tablet) {
