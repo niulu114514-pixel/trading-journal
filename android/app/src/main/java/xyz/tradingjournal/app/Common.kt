@@ -254,7 +254,7 @@ fun SectionTitle(title: String, modifier: Modifier = Modifier, trailing: @Compos
                     .background(MaterialTheme.colorScheme.primary)
             )
             Spacer(Modifier.width(10.dp))
-            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { contentDescription = title })
         }
         trailing?.invoke()
     }
