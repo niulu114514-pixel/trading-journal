@@ -135,22 +135,16 @@ function streakText() {
           </div>
         </header>
         <div class="panel-body">
-          <div class="histogram" role="img" aria-label="单笔盈亏分布柱状图">
-            <div
-              v-for="(bin, index) in insights.histogram"
-              :key="index"
-              class="histogram-col"
-              :class="bin.tone"
-              :title="`${bin.label}：${bin.count} 笔`"
-            >
-              <div class="histogram-track">
-                <i :style="{ height: `${(bin.count / maxHist) * 100}%` }"></i>
+          <div class="dist-list" role="img" aria-label="单笔盈亏分布条形图">
+            <div v-for="(bin, index) in insights.histogram" :key="index" class="dist-row" :class="bin.tone">
+              <span class="dist-range">{{ bin.label }}</span>
+              <div class="dist-bar">
+                <i :style="{ width: `${(bin.count / maxHist) * 100}%` }"></i>
               </div>
-              <span>{{ bin.count || '' }}</span>
-              <small>{{ bin.label }}</small>
+              <b class="dist-count">{{ bin.count }} 笔</b>
             </div>
           </div>
-          <p class="analysis-note">横轴为单笔盈亏从亏到盈的区间，柱高表示落在该区间的交易笔数。</p>
+          <p class="analysis-note">按单笔盈亏划分区间，条越长表示落在该区间的交易越多。</p>
           <div class="dist-stats">
             <div>
               <span>平均盈利</span><b class="positive">{{ money(distStats.avgWin) }}</b>

@@ -23,6 +23,7 @@ import {
 import { tradeFieldsSchema } from '../routes/trades'
 import { rebuildMonth, updateMonthlyStats } from '../services/monthly-stats'
 import { authenticateMcpRequest } from './auth'
+import { computeMcpInsights } from './insights'
 import { MCP_TOOLS, MCP_WRITE_METHODS } from './catalog'
 import {
   jsonRpcError,
@@ -670,6 +671,45 @@ async function executeMcpMethod(
               : `/api/image/tg/${encodeURIComponent(img.tg_file_id || img.key)}`
         )
         return c.json(jsonRpcResult({ ...img, url }, id))
+      }
+
+      case 'get_insights': {
+        const p = params || {}
+        const where = ['return_amount IS NOT NULL', 'entry_time IS NOT NULL', "entry_time != ''"]
+        const bindings: string[] = []
+        if (p.from) {
+          if (!isValidDateKey(p.from)) {
+            return c.json(jsonRpcError(-32602, 'Invalid params: from must be YYYY-MM-DD', id), 400)
+          }
+          where.push('entry_time >= ?')
+          bindings.push(String(p.from))
+        }
+        if (p.to) {
+          if (!isValidDateKey(p.to)) {
+            return c.json(jsonRpcError(-32602, 'Invalid params: to must be YYYY-MM-DD', id), 400)
+          }
+          where.push('entry_time < ?')
+          bindings.push(String(p.to))
+        }
+        const top = boundedInteger(p.top, 10, 1, 50)
+        const rows = await db
+          .prepare(
+            `SELECT id,direction,entry_time,return_amount,timeframe,patterns,trade_type,market_cycle,exit_type
+             FROM trades WHERE ${where.join(' AND ')} ORDER BY entry_time ASC, id ASC LIMIT 50000`
+          )
+          .bind(...bindings)
+          .all()
+        const insights = computeMcpInsights(rows.results as any[], top)
+        return c.json(
+          jsonRpcResult(
+            {
+              ...(p.from ? { from: String(p.from) } : {}),
+              ...(p.to ? { to: String(p.to) } : {}),
+              ...insights
+            },
+            id
+          )
+        )
       }
 
       case 'get_stats': {

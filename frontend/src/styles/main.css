@@ -3045,7 +3045,6 @@ textarea {
 
   /* 弹窗：全屏显示，内容可滚动 */
   .n-modal.form-modal,
-  .n-modal.trade-modal,
   .n-modal.category-modal,
   .n-modal.folder-delete-modal,
   .n-modal.share-dialog {
@@ -5103,6 +5102,7 @@ textarea {
 /* ===== 手机端：日历日期与交易详情改为底部浮层，不再全屏 ===== */
 @media (max-width: 720px) {
   .n-modal.day-modal,
+  .n-modal.trade-modal,
   .n-modal.form-modal.trade-detail-modal {
     align-self: flex-end;
     width: 100%;
@@ -5116,6 +5116,7 @@ textarea {
     box-shadow: 0 -14px 44px var(--shadow-color-strong);
   }
   .n-modal-body-wrapper:has(.n-modal.day-modal) .n-modal-scroll-content,
+  .n-modal-body-wrapper:has(.n-modal.trade-modal) .n-modal-scroll-content,
   .n-modal-body-wrapper:has(.n-modal.trade-detail-modal) .n-modal-scroll-content {
     align-items: flex-end;
     justify-content: center;
@@ -5123,6 +5124,7 @@ textarea {
     padding: 14px 0 0;
   }
   .n-modal.day-modal .n-card__content,
+  .n-modal.trade-modal .n-card__content,
   .n-modal.form-modal.trade-detail-modal .n-card__content {
     padding-bottom: calc(18px + var(--safe-bottom));
   }
@@ -5138,4 +5140,127 @@ textarea {
   color: var(--muted);
   font-size: 11px;
   line-height: 1.6;
+}
+
+/* ===== 盈亏分布：横向区间条形 ===== */
+.dist-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.dist-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) 46px;
+  align-items: center;
+  gap: 10px;
+}
+.dist-range {
+  color: var(--text-2);
+  font:
+    600 11px ui-monospace,
+    monospace;
+  white-space: nowrap;
+}
+.dist-bar {
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--panel-2);
+}
+.dist-bar i {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  border-radius: 999px;
+  background: var(--muted);
+}
+.dist-row.profit .dist-bar i {
+  background: var(--green);
+}
+.dist-row.loss .dist-bar i {
+  background: var(--red);
+}
+.dist-count {
+  color: var(--muted);
+  font:
+    600 11px ui-monospace,
+    monospace;
+  text-align: right;
+  white-space: nowrap;
+}
+@media (max-width: 767px) {
+  .dist-row {
+    grid-template-columns: 86px minmax(0, 1fr) 44px;
+    gap: 7px;
+  }
+  .dist-range,
+  .dist-count {
+    font-size: 10.5px;
+  }
+}
+
+/* ===== 导出内容多选 ===== */
+.image-block-field {
+  margin-bottom: 14px;
+}
+.image-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+.image-block-head > div {
+  display: flex;
+  gap: 4px;
+}
+.image-block-head button {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  padding: 2px 4px;
+  cursor: pointer;
+}
+.image-block-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.image-block-option {
+  min-height: 38px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+  justify-content: flex-start;
+  overflow: hidden;
+}
+.image-block-option.n-checkbox--checked {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  background: var(--accent-soft);
+}
+.image-block-option .n-checkbox__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 12.5px;
+}
+.image-block-error {
+  margin: 6px 0 0;
+  color: var(--danger);
+  font-size: 11px;
+}
+@media (max-width: 720px) {
+  .image-block-options {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .image-block-option {
+    min-height: 44px;
+    padding: 8px 10px;
+  }
 }

@@ -52,7 +52,7 @@ const showShare = ref(false),
 async function openImageDialog(kind: DashboardImageKind) {
   imageKind.value = kind
   showImageDialog.value = true
-  if (kind === 'calendar' || kind === 'all') {
+  if (kind === 'calendar' || kind === 'all' || kind === 'custom') {
     try {
       const data = await api.get<{ series: Array<{ period: string }> }>('/stats/series?granularity=month&limit=120')
       const earliest = data.series?.length ? String(data.series[data.series.length - 1].period).slice(0, 7) : ''
@@ -68,7 +68,13 @@ function exportImage(options: DashboardImageOptions) {
   showImageDialog.value = false
   router.push({
     path: '/dashboard',
-    query: { export: kind, range: options.range, granularity: options.granularity, month: options.month }
+    query: {
+      export: kind,
+      range: options.range,
+      granularity: options.granularity,
+      month: options.month,
+      blocks: options.blocks.join(',')
+    }
   })
 }
 const dailyChartDate = ref(localDateKey(yesterday)),

@@ -41,7 +41,7 @@ async function call(
 
 describe('MCP catalog', () => {
   it('derives the write set from the catalog and annotates every tool', () => {
-    expect(MCP_TOOLS).toHaveLength(10)
+    expect(MCP_TOOLS).toHaveLength(11)
     for (const tool of MCP_TOOLS) {
       expect(tool.title).toBeTruthy()
       expect(tool.desc.length).toBeGreaterThan(10)
@@ -326,5 +326,32 @@ describe('MCP tools over JSON-RPC', () => {
       const legacy = await mcp(reader, { method: name, params: {} })
       expect(legacy.status).toBe(404)
     }
+  })
+
+  it('returns dashboard insights via get_insights with date filtering', async () => {
+    await call(writer, 'add_trade', {
+      symbol: 'XAUUSD',
+      entry_time: '2026-10-14 10:00',
+      direction: '多',
+      timeframe: '5M',
+      return_amount: 20
+    })
+    await call(writer, 'add_trade', {
+      symbol: 'XAUUSD',
+      entry_time: '2026-10-14 20:00',
+      direction: '空',
+      timeframe: '15M',
+      return_amount: -10
+    })
+    const result = await call(reader, 'get_insights', { from: '2026-10-01', to: '2026-11-01' })
+    expect(result.isError).toBe(false)
+    expect(result.data.total).toBe(2)
+    expect(result.data.directions).toEqual([
+      { label: '多', trades: 1, wins: 1, win_rate: 100, total_return: 20 },
+      { label: '空', trades: 1, wins: 0, win_rate: 0, total_return: -10 }
+    ])
+    expect(result.data.sessions.find((item: Json) => item.label === '上午 06–12').trades).toBe(1)
+    expect(result.data.streaks).toEqual({ max_win: 1, max_loss: 1, current_type: 'loss', current_count: 1 })
+    expect(result.data.payoff).toEqual({ avg_win: 20, avg_loss: 10, payoff_ratio: 2 })
   })
 })

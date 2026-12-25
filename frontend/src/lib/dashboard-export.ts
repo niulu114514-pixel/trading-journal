@@ -1,21 +1,53 @@
 import type { EquityGranularity, EquityRange } from './equity'
 
-export type DashboardImageKind = 'equity' | 'calendar' | 'all'
+export type DashboardImageKind = 'equity' | 'calendar' | 'custom' | 'all'
+export type DashboardExportBlock = 'overview' | 'equity' | 'calendar' | 'symbols' | 'insights'
 
 export interface DashboardImageOptions {
   range: EquityRange
   granularity: EquityGranularity
   month: string
+  blocks: DashboardExportBlock[]
 }
+
+/** 可单独选择的看板区块，顺序也是组合图片里从上到下的顺序。 */
+export const DASHBOARD_EXPORT_BLOCKS: Array<{ key: DashboardExportBlock; label: string; selector: string }> = [
+  { key: 'overview', label: '指标概览', selector: '.metrics-overview' },
+  { key: 'equity', label: '收益曲线', selector: '.equity-panel' },
+  { key: 'calendar', label: '盈亏日历', selector: '.calendar-panel' },
+  { key: 'symbols', label: '品种统计', selector: '.symbols-panel' },
+  { key: 'insights', label: '复盘洞察', selector: '.analysis-wrap' }
+]
+export const ALL_EXPORT_BLOCKS = DASHBOARD_EXPORT_BLOCKS.map((block) => block.key)
 
 export const DASHBOARD_IMAGE_OPTIONS: Array<{ label: string; key: DashboardImageKind }> = [
   { label: '收益曲线（PNG）', key: 'equity' },
   { label: '盈亏日历（PNG）', key: 'calendar' },
+  { label: '自选组合（PNG）', key: 'custom' },
   { label: '全部看板（不含交易日志）', key: 'all' }
 ]
 
 export function isDashboardImageKind(value: unknown): value is DashboardImageKind {
-  return value === 'equity' || value === 'calendar' || value === 'all'
+  return value === 'equity' || value === 'calendar' || value === 'custom' || value === 'all'
+}
+
+export function isDashboardExportBlock(value: unknown): value is DashboardExportBlock {
+  return typeof value === 'string' && ALL_EXPORT_BLOCKS.includes(value as DashboardExportBlock)
+}
+
+/** 兼容逗号字符串（URL 查询参数）与数组，过滤非法值并按固定顺序返回。 */
+export function parseDashboardBlocks(value: unknown): DashboardExportBlock[] {
+  const raw = Array.isArray(value) ? value : String(value ?? '').split(',')
+  const selected = new Set(raw.map((item) => String(item).trim()).filter(isDashboardExportBlock))
+  return ALL_EXPORT_BLOCKS.filter((key) => selected.has(key))
+}
+
+/** 各导出入口的默认勾选：单图选项只选自己；自选组合默认全选。 */
+export function defaultBlocksForKind(kind: DashboardImageKind | null | undefined): DashboardExportBlock[] {
+  if (kind === 'equity') return ['equity']
+  if (kind === 'calendar') return ['calendar']
+  if (kind === 'custom') return [...ALL_EXPORT_BLOCKS]
+  return []
 }
 
 /** 当前月份键（YYYY-MM）。 */
@@ -98,7 +130,7 @@ export async function runWithTimeout<T>(
   }
 }
 
-export const DEFAULT_EXPORT_TIMEOUT_MS = 20_000
+export const DEFAULT_EXPORT_TIMEOUT_MS = 30_000
 const CHUNK_RELOAD_KEY = 'trading-journal:export-chunk-reload'
 
 export function isStaleChunkError(error: unknown): boolean {
@@ -127,7 +159,7 @@ function reloadOnceForStaleChunk(): boolean {
  */
 export async function exportDashboardImage(
   kind: DashboardImageKind,
-  options: { timeoutMs?: number } = {}
+  options: { timeoutMs?: number; blocks?: DashboardExportBlock[] } = {}
 ): Promise<void> {
   const controller = new AbortController()
   const timeoutMs = options.timeoutMs ?? DEFAULT_EXPORT_TIMEOUT_MS
@@ -143,7 +175,7 @@ export async function exportDashboardImage(
       throw new Error('图片导出组件加载失败，请刷新页面后重试')
     }
     if (controller.signal.aborted) throw new ExportTimeoutError()
-    await capture.downloadDashboardImage(kind, controller.signal)
+    await capture.downloadDashboardImage(kind, controller.signal, options.blocks)
   })()
   await runWithTimeout(task, timeoutMs, () => controller.abort())
 }

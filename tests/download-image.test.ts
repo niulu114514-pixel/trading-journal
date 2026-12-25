@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { exportPixelRatio } from '../frontend/src/lib/download-image'
 import {
+  ALL_EXPORT_BLOCKS,
   ExportTimeoutError,
   buildMonthList,
   currentMonthKey,
+  defaultBlocksForKind,
   isDashboardImageKind,
   isStaleChunkError,
   monthLabel,
+  parseDashboardBlocks,
   runWithTimeout
 } from '../frontend/src/lib/dashboard-export'
 
@@ -16,8 +19,18 @@ describe('dashboard image export helpers', () => {
   })
 
   it('recognizes export kinds', () => {
-    for (const kind of ['equity', 'calendar', 'all']) expect(isDashboardImageKind(kind)).toBe(true)
+    for (const kind of ['equity', 'calendar', 'custom', 'all']) expect(isDashboardImageKind(kind)).toBe(true)
     for (const value of ['', 'rules', null, undefined, 1]) expect(isDashboardImageKind(value)).toBe(false)
+  })
+
+  it('parses multi-select export blocks in a stable order', () => {
+    expect(parseDashboardBlocks('calendar,equity,bad,equity')).toEqual(['equity', 'calendar'])
+    expect(parseDashboardBlocks(['symbols', 'overview', 'insights'])).toEqual(['overview', 'symbols', 'insights'])
+    expect(parseDashboardBlocks('')).toEqual([])
+    expect(defaultBlocksForKind('equity')).toEqual(['equity'])
+    expect(defaultBlocksForKind('calendar')).toEqual(['calendar'])
+    expect(defaultBlocksForKind('custom')).toEqual(ALL_EXPORT_BLOCKS)
+    expect(defaultBlocksForKind('all')).toEqual([])
   })
 
   it('labels months and derives the current month key', () => {

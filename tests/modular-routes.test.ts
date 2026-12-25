@@ -229,7 +229,7 @@ describe('modular route registration', () => {
 
   it('exposes only the compact core MCP tool set', () => {
     const names = MCP_TOOLS.map((tool) => tool.name)
-    expect(names).toHaveLength(10)
+    expect(names).toHaveLength(11)
     expect(names).toEqual(expect.arrayContaining(['list_trades', 'get_stats', 'upload_chart_image', 'list_images']))
     expect(names).not.toEqual(
       expect.arrayContaining([

@@ -155,40 +155,42 @@ function compactAmount(value: number): string {
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
 }
 
-function buildHistogram(rows: Array<InsightTrade & { amount: number }>, binCount = 8): HistogramBin[] {
+function boundaryLabel(value: number): string {
+  const abs = Math.abs(value)
+  if (abs >= 10000) return `${(value / 1000).toFixed(abs >= 100000 ? 0 : 1)}k`
+  if (Number.isInteger(value)) return String(value)
+  return String(Number(value.toFixed(2)))
+}
+
+function niceStep(raw: number): number {
+  const magnitude = 10 ** Math.floor(Math.log10(Math.max(raw, 1e-9)))
+  const normalized = raw / magnitude
+  const factor = normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 2.5 ? 2.5 : normalized <= 5 ? 5 : 10
+  return factor * magnitude
+}
+
+/** 以 0 为中心、步长取整的盈亏区间分布：区间数 2–6 个，标签整洁，适合横向条形展示。 */
+function buildHistogram(rows: Array<InsightTrade & { amount: number }>): HistogramBin[] {
   if (!rows.length) return []
   const amounts = rows.map((row) => row.amount)
-  let min = Math.min(...amounts)
-  let max = Math.max(...amounts)
-  if (min === max) {
-    if (min === 0) {
-      min = -1
-      max = 1
-    } else if (min > 0) {
-      min = 0
-    } else {
-      max = 0
-    }
-  }
-  const step = (max - min) / binCount
+  const maxAbs = Math.max(...amounts.map((value) => Math.abs(value)))
+  if (maxAbs === 0) return [{ label: '0', from: 0, to: 0, count: rows.length, tone: 'flat' }]
+  const step = niceStep(maxAbs / 3)
+  const half = Math.max(1, Math.ceil(maxAbs / step))
+  const binCount = half * 2
   const bins: HistogramBin[] = Array.from({ length: binCount }, (_, index) => {
-    const from = min + step * index
-    const to = index === binCount - 1 ? max : min + step * (index + 1)
+    const from = Number((-half * step + step * index).toFixed(4))
+    const to = Number((-half * step + step * (index + 1)).toFixed(4))
     return {
-      label:
-        index === 0
-          ? `≤${compactAmount(to)}`
-          : index === binCount - 1
-            ? `≥${compactAmount(from)}`
-            : `${compactAmount(from)}`,
+      label: `${boundaryLabel(from)} ~ ${boundaryLabel(to)}`,
       from,
       to,
       count: 0,
-      tone: to <= 0 ? 'loss' : from >= 0 ? 'profit' : 'flat'
+      tone: from >= 0 ? 'profit' : to <= 0 ? 'loss' : 'flat'
     }
   })
   for (const amount of amounts) {
-    let index = step > 0 ? Math.floor((amount - min) / step) : 0
+    let index = Math.floor((amount + half * step) / step)
     if (index >= binCount) index = binCount - 1
     if (index < 0) index = 0
     bins[index].count += 1

@@ -122,6 +122,19 @@ export const MCP_TOOLS: McpToolDef[] = [
     })
   },
   {
+    name: 'get_insights',
+    title: '复盘洞察',
+    group: 'stats',
+    write: false,
+    idempotent: true,
+    desc: '与网页看板「复盘洞察」同口径：按做多/做空、星期几、交易时段（北京时间）、时间级别/形态/交易类型/市场周期/出场方式标签统计笔数、胜率与盈亏，并给出平均盈利/亏损/盈亏比、最大连胜/连亏与当前连续状态。只统计已填 return_amount 的交易。',
+    inputSchema: objectSchema({
+      from: { type: 'string', description: '开仓时间 ≥ 该日期，YYYY-MM-DD（北京时间）' },
+      to: { type: 'string', description: '开仓时间 < 该日期，YYYY-MM-DD（北京时间）' },
+      top: { type: 'integer', minimum: 1, maximum: 50, description: '每个标签维度最多返回多少项，默认 10' }
+    })
+  },
+  {
     name: 'get_trend',
     title: '盈亏趋势',
     group: 'stats',

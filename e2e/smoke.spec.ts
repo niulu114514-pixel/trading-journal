@@ -168,6 +168,21 @@ test('交易日志包含分享与下载入口，导出图片应用选项并隐�
     todayHighlighted: 0,
     calendarTitle: prev.label
   })
+
+  // 自选组合：只保留收益曲线 + 盈亏日历，合并成一张图片。
+  await page.getByRole('button', { name: '下载图片' }).click()
+  await page.locator('.n-dropdown-option').filter({ hasText: '自选组合（PNG）' }).click()
+  dialog = page.locator('.dashboard-image-dialog')
+  await expect(dialog).toBeVisible()
+  await expect(dialog.locator('.image-block-option')).toHaveCount(5)
+  for (const label of ['指标概览', '品种统计', '复盘洞察']) {
+    await dialog.locator('.image-block-option').filter({ hasText: label }).click()
+  }
+  const comboDownload = page.waitForEvent('download')
+  await dialog.getByRole('button', { name: '下载 PNG' }).click()
+  expect((await comboDownload).suggestedFilename()).toMatch(/^看板组合-.*\.png$/)
+  await page.waitForURL('**/journal')
+  await page.waitForSelector('.page-head .page-actions')
 })
 
 test('公开分享页免登录可查看、分页加载日志、查看当天详情并导出', async ({ browser }) => {
@@ -285,6 +300,17 @@ test('手机端日志页按钮与导出弹窗可用且无横向溢出', async ({
     expect(detailBox!.height).toBeLessThan(844 - 60)
     await page.keyboard.press('Escape')
     await expect(detailModal).toBeHidden()
+
+    // 新增/编辑交易在手机端同样是贴底浮层，不占满整屏。
+    await page.getByRole('button', { name: '新增交易' }).click()
+    const tradeModal = page.locator('.n-modal.trade-modal')
+    await expect(tradeModal).toBeVisible()
+    const tradeBox = await tradeModal.boundingBox()
+    expect(tradeBox).not.toBeNull()
+    expect(tradeBox!.y).toBeGreaterThan(60)
+    expect(tradeBox!.height).toBeLessThan(844 - 60)
+    await page.keyboard.press('Escape')
+    await expect(tradeModal).toBeHidden()
 
     await page.getByRole('button', { name: '下载图片' }).click()
     await page.locator('.n-dropdown-option').filter({ hasText: '盈亏日历（PNG）' }).click()

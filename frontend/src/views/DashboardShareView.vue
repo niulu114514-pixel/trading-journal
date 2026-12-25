@@ -417,7 +417,7 @@ async function download(kind: DashboardImageKind, options: DashboardImageOptions
   try {
     await nextTick()
     await waitForPaint()
-    await exportDashboardImage(kind)
+    await exportDashboardImage(kind, { blocks: options.blocks })
     message.success('图片已开始下载')
   } catch (reason) {
     message.error(reason instanceof Error ? reason.message : '导出图片失败')
@@ -478,79 +478,84 @@ onMounted(load)
       </header>
 
       <div class="dashboard-export" :class="{ 'is-exporting': exporting }">
-        <div class="metric-grid" :class="{ 'show-all': showAllMetrics }">
-          <div class="panel metric-card core">
-            <div class="metric-label">总盈亏</div>
-            <div class="metric-value" :class="signClass(overview.total_return)">{{ money(overview.total_return) }}</div>
-            <div class="metric-note">共 {{ overview.total || 0 }} 笔交易</div>
-          </div>
-          <div class="panel metric-card core">
-            <div class="metric-label">胜率</div>
-            <div class="metric-value positive">{{ winRate.toFixed(1) }}%</div>
-            <div class="metric-note">
-              胜 {{ overview.wins }} / 败 {{ overview.losses }} / 平 {{ overview.breakevens }}
+        <div class="metrics-overview">
+          <div class="metric-grid" :class="{ 'show-all': showAllMetrics }">
+            <div class="panel metric-card core">
+              <div class="metric-label">总盈亏</div>
+              <div class="metric-value" :class="signClass(overview.total_return)">
+                {{ money(overview.total_return) }}
+              </div>
+              <div class="metric-note">共 {{ overview.total || 0 }} 笔交易</div>
+            </div>
+            <div class="panel metric-card core">
+              <div class="metric-label">胜率</div>
+              <div class="metric-value positive">{{ winRate.toFixed(1) }}%</div>
+              <div class="metric-note">
+                胜 {{ overview.wins }} / 败 {{ overview.losses }} / 平 {{ overview.breakevens }}
+              </div>
+            </div>
+            <div class="panel metric-card core">
+              <div class="metric-label">利润因子</div>
+              <div class="metric-value">{{ profitFactor === Infinity ? '∞' : profitFactor.toFixed(2) }}</div>
+              <div class="metric-note">总盈利 ÷ 总亏损</div>
+            </div>
+            <div class="panel metric-card core">
+              <div class="metric-label">单笔期望</div>
+              <div class="metric-value" :class="signClass(overview.expectancy)">{{ money(overview.expectancy) }}</div>
+              <div class="metric-note">平均每笔交易结果</div>
+            </div>
+            <div class="panel metric-card extra">
+              <div class="metric-label">总交易</div>
+              <div class="metric-value">{{ overview.total || 0 }}</div>
+              <div class="metric-note">
+                胜 {{ overview.wins }} / 败 {{ overview.losses }} / 平 {{ overview.breakevens }}
+              </div>
+            </div>
+            <div class="panel metric-card extra">
+              <div class="metric-label">总手数</div>
+              <div class="metric-value">{{ totalLots.toFixed(2) }}</div>
+              <div class="metric-note">全部交易手数合计</div>
+            </div>
+            <div class="panel metric-card extra">
+              <div class="metric-label">平均风险/回报比</div>
+              <div class="metric-value">{{ ratio(overview.avg_rr) }}</div>
+              <div class="metric-note">
+                {{
+                  overview.rr_count
+                    ? `盈利单平均幅度 ÷ 亏损单平均幅度 · ${overview.rr_count} 笔`
+                    : '需同时填写开仓价和平仓价'
+                }}
+              </div>
             </div>
           </div>
-          <div class="panel metric-card core">
-            <div class="metric-label">利润因子</div>
-            <div class="metric-value">{{ profitFactor === Infinity ? '∞' : profitFactor.toFixed(2) }}</div>
-            <div class="metric-note">总盈利 ÷ 总亏损</div>
-          </div>
-          <div class="panel metric-card core">
-            <div class="metric-label">单笔期望</div>
-            <div class="metric-value" :class="signClass(overview.expectancy)">{{ money(overview.expectancy) }}</div>
-            <div class="metric-note">平均每笔交易结果</div>
-          </div>
-          <div class="panel metric-card extra">
-            <div class="metric-label">总交易</div>
-            <div class="metric-value">{{ overview.total || 0 }}</div>
-            <div class="metric-note">
-              胜 {{ overview.wins }} / 败 {{ overview.losses }} / 平 {{ overview.breakevens }}
+          <button
+            type="button"
+            class="metric-toggle"
+            data-export-ignore
+            :aria-expanded="showAllMetrics"
+            @click="showAllMetrics = !showAllMetrics"
+          >
+            {{ showAllMetrics ? '收起指标' : '更多指标（总交易、总手数、平均风险/回报比）' }}
+            <span>{{ showAllMetrics ? '↑' : '↓' }}</span>
+          </button>
+          <div class="dashboard-insights panel">
+            <div>
+              <span>最佳单笔</span><strong class="positive">{{ money(overview.best_trade) }}</strong>
             </div>
-          </div>
-          <div class="panel metric-card extra">
-            <div class="metric-label">总手数</div>
-            <div class="metric-value">{{ totalLots.toFixed(2) }}</div>
-            <div class="metric-note">全部交易手数合计</div>
-          </div>
-          <div class="panel metric-card extra">
-            <div class="metric-label">平均风险/回报比</div>
-            <div class="metric-value">{{ ratio(overview.avg_rr) }}</div>
-            <div class="metric-note">
-              {{
-                overview.rr_count
-                  ? `盈利单平均幅度 ÷ 亏损单平均幅度 · ${overview.rr_count} 笔`
-                  : '需同时填写开仓价和平仓价'
-              }}
+            <div>
+              <span>最差单笔</span><strong class="negative">{{ money(overview.worst_trade) }}</strong>
             </div>
-          </div>
-        </div>
-        <button
-          type="button"
-          class="metric-toggle"
-          :aria-expanded="showAllMetrics"
-          @click="showAllMetrics = !showAllMetrics"
-        >
-          {{ showAllMetrics ? '收起指标' : '更多指标（总交易、总手数、平均风险/回报比）' }}
-          <span>{{ showAllMetrics ? '↑' : '↓' }}</span>
-        </button>
-        <div class="dashboard-insights panel">
-          <div>
-            <span>最佳单笔</span><strong class="positive">{{ money(overview.best_trade) }}</strong>
-          </div>
-          <div>
-            <span>最差单笔</span><strong class="negative">{{ money(overview.worst_trade) }}</strong>
-          </div>
-          <div>
-            <span>{{ calendarTitle }}盈亏</span
-            ><strong :class="signClass(monthSeries.reduce((sum, item) => sum + Number(item.total_return || 0), 0))">{{
-              money(monthSeries.reduce((sum, item) => sum + Number(item.total_return || 0), 0))
-            }}</strong
-            ><small>{{ monthSeries.reduce((sum, item) => sum + Number(item.trades || 0), 0) }} 笔交易</small>
-          </div>
-          <div>
-            <span>表现最佳品种</span><strong>{{ bestSymbol?.symbol || '—' }}</strong
-            ><small v-if="bestSymbol">{{ money(bestSymbol.total_return) }}</small>
+            <div>
+              <span>{{ calendarTitle }}盈亏</span
+              ><strong :class="signClass(monthSeries.reduce((sum, item) => sum + Number(item.total_return || 0), 0))">{{
+                money(monthSeries.reduce((sum, item) => sum + Number(item.total_return || 0), 0))
+              }}</strong
+              ><small>{{ monthSeries.reduce((sum, item) => sum + Number(item.trades || 0), 0) }} 笔交易</small>
+            </div>
+            <div>
+              <span>表现最佳品种</span><strong>{{ bestSymbol?.symbol || '—' }}</strong
+              ><small v-if="bestSymbol">{{ money(bestSymbol.total_return) }}</small>
+            </div>
           </div>
         </div>
         <div class="panel equity-panel">
@@ -676,7 +681,7 @@ onMounted(load)
               </div>
             </div>
           </div>
-          <div class="panel">
+          <div class="panel symbols-panel">
             <div class="panel-head">
               <h3>品种统计</h3>
               <span class="subtle">按交易次数</span>
