@@ -742,7 +742,8 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div class="settings-logout panel">
+    <!-- 退出登录只在设置首页底部与「账户」页展示，数据备份、选项分类等子页面不再重复出现 -->
+    <div v-if="active === 'overview' || active === 'account'" class="settings-logout panel">
       <div>
         <strong>当前登录账号：{{ auth.username || '已登录' }}</strong>
         <p>退出当前设备的登录状态，其他设备会话不受影响。</p>

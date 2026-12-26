@@ -487,6 +487,15 @@ test('手机底部导航为看板/日志/纪律/图床/设置/MCP，退出登录
     await expect(page.locator('.settings-logout')).toBeVisible()
     await expect(page.locator('.settings-logout').getByRole('button', { name: '退出登录' })).toBeVisible()
 
+    // 退出登录卡片只在设置首页与账户页出现，数据备份与选项分类页不重复显示。
+    for (const section of ['backup', 'timeframe', 'system']) {
+      await page.goto(`/settings/${section}`)
+      await expect(page.locator('.settings-logout')).toHaveCount(0)
+    }
+    await page.goto('/settings/account')
+    await expect(page.locator('.settings-logout')).toHaveCount(1)
+    await expect(page.locator('.settings-logout')).toContainText('当前登录账号')
+
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(overflow).toBeLessThanOrEqual(1)
   } finally {
