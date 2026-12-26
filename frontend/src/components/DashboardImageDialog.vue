@@ -539,11 +539,7 @@ onBeforeUnmount(() => {
                 </button>
               </div>
               <p class="currency-field-hint">
-                {{
-                  form.currency === 'CNY'
-                    ? `当前按「${rateModeLabel}」换算；汇率口径可在「设置 → 币种与汇率」中调整。`
-                    : '使用原始美元盈亏生成报告，不做汇率换算。'
-                }}
+                {{ form.currency === 'CNY' ? `按「${rateModeLabel}」折算` : '按原始美元金额生成' }}
               </p>
             </div>
           </n-form-item>

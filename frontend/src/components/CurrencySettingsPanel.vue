@@ -1,17 +1,22 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
 import {
-  currencyRateSummaryLabel,
+  DISPLAY_CURRENCY_CACHE_KEY,
+  buildReconcileCalendarCells,
   formatCny,
+  localMonthKey,
+  shiftReconcileMonth,
+  summarizeReconcileMonth,
   type CurrencyMode,
   type CurrencyOverviewResponse,
   type CurrencyRateInfo,
   type CurrencySettings,
   type DailyReconcileItem,
-  type DisplayCurrency
+  type DisplayCurrency,
+  type ReconcileCalendarCell
 } from '../lib/currency'
 
 const router = useRouter()
@@ -20,7 +25,6 @@ const message = useMessage()
 const loading = ref(true)
 const saving = ref(false)
 const refreshing = ref(false)
-const rateLoading = ref(false)
 
 const settings = reactive<CurrencySettings>({
   display_currency: 'USD',
@@ -32,34 +36,47 @@ const fixedRateInput = ref<number | null>(null)
 const rateInfo = ref<CurrencyRateInfo | null>(null)
 const reconcileRows = ref<DailyReconcileItem[]>([])
 const ratesError = ref('')
-const showReconcile = ref(false)
-const showAllReconcile = ref(false)
+const showReconcile = ref(true)
+const reconcileMonth = ref(localMonthKey())
+const selectedDayKey = ref('')
+const monthInitialized = ref(false)
+
+const weekdays = ['一', '二', '三', '四', '五', '六', '日']
 
 const displayOptions: Array<{ value: DisplayCurrency; title: string; hint: string }> = [
-  { value: 'USD', title: 'USD 美元原币', hint: '按原始美元盈亏显示数据看板（默认）' },
-  { value: 'CNY', title: 'CNY 人民币 ¥', hint: '沿用原版看板样式，金额按汇率折算成人民币' }
+  { value: 'USD', title: 'USD 美元原币', hint: '按原始美元金额显示' },
+  { value: 'CNY', title: 'CNY 人民币 ¥', hint: '按金额汇率折算成人民币' }
 ]
 const modeOptions: Array<{ value: CurrencyMode; title: string; hint: string }> = [
-  { value: 'latest', title: '最新汇率统一折算', hint: '全部交易按同一最新汇率换算，结果直观易核对' },
-  { value: 'daily', title: '按平仓日历史汇率', hint: '按平仓北京时间日期的日线收盘汇率逐笔折算，周末回退前一交易日' },
-  { value: 'fixed', title: '手动固定汇率', hint: '使用下方填写的固定汇率，不依赖外部行情接口' }
+  { value: 'latest', title: '最新汇率统一折算', hint: '全部交易按同一最新汇率折算' },
+  { value: 'daily', title: '按平仓日历史汇率', hint: '按平仓日汇率折算，周末向前回退' },
+  { value: 'fixed', title: '手动固定汇率', hint: '使用手动指定的固定汇率' }
 ]
 
-const visibleReconcile = computed(() =>
-  showAllReconcile.value ? reconcileRows.value : reconcileRows.value.slice(0, 31)
-)
-const reconcileTotals = computed(() => {
-  let usdCents = 0
-  let cnyCents = 0
-  for (const row of reconcileRows.value) {
-    usdCents += Math.round(Number(row.usd_net || 0) * 100)
-    cnyCents += Math.round(Number(row.cny_net || 0) * 100)
-  }
-  const usd = usdCents / 100
-  const cny = cnyCents / 100
-  return { usd, cny, avgRate: usd ? cny / usd : Number(rateInfo.value?.effective_rate || 0) }
+const reconcileCells = computed(() => buildReconcileCalendarCells(reconcileMonth.value, reconcileRows.value))
+const reconcileMonthSummary = computed(() => summarizeReconcileMonth(reconcileMonth.value, reconcileRows.value))
+const reconcileMonthTitle = computed(() => {
+  const [y, m] = reconcileMonth.value.split('-').map(Number)
+  return `${y}年${m}月`
 })
-const rateSummaryText = computed(() => currencyRateSummaryLabel(rateInfo.value) || '')
+const selectedCell = computed<ReconcileCalendarCell | null>(() => {
+  const hit = reconcileCells.value.find((c) => c.key === selectedDayKey.value && c.item)
+  if (hit) return hit
+  for (let i = reconcileCells.value.length - 1; i >= 0; i -= 1) {
+    if (reconcileCells.value[i].item) return reconcileCells.value[i]
+  }
+  return null
+})
+const isCurrentMonth = computed(() => reconcileMonth.value === localMonthKey())
+
+watch(reconcileMonth, () => {
+  selectedDayKey.value = ''
+})
+
+function signedUsd(value: number) {
+  const n = Number(value || 0)
+  return `${n >= 0 ? '+' : ''}${n.toFixed(2)}`
+}
 
 function applySettings(next: Partial<CurrencySettings>) {
   settings.display_currency = next.display_currency === 'CNY' ? 'CNY' : 'USD'
@@ -67,21 +84,34 @@ function applySettings(next: Partial<CurrencySettings>) {
   settings.fixed_rate = typeof next.fixed_rate === 'number' && next.fixed_rate > 0 ? next.fixed_rate : null
   selectedMode.value = settings.mode
   if (settings.fixed_rate !== null) fixedRateInput.value = settings.fixed_rate
+  try {
+    localStorage.setItem(DISPLAY_CURRENCY_CACHE_KEY, settings.display_currency)
+  } catch {
+    /* ignore */
+  }
+}
+
+function applyRatesPayload(data: CurrencyOverviewResponse) {
+  rateInfo.value = data.rate_info || null
+  reconcileRows.value = data.daily_reconcile || []
+  if (!monthInitialized.value) {
+    monthInitialized.value = true
+    if (!summarizeReconcileMonth(reconcileMonth.value, reconcileRows.value).days && reconcileRows.value.length) {
+      reconcileMonth.value = reconcileRows.value[0].date.slice(0, 7)
+    }
+  }
+  if (data.settings) applySettings(data.settings)
 }
 
 async function loadOverviewRates(refresh = false) {
-  rateLoading.value = true
   if (refresh) refreshing.value = true
   ratesError.value = ''
   try {
     const data = await api.get<CurrencyOverviewResponse>(`/currency/overview${refresh ? '?refresh=1' : ''}`)
-    rateInfo.value = data.rate_info || null
-    reconcileRows.value = data.daily_reconcile || []
-    if (data.settings && !saving.value) applySettings(data.settings)
+    applyRatesPayload(data)
   } catch (error) {
     ratesError.value = error instanceof Error ? error.message : '汇率信息加载失败'
   } finally {
-    rateLoading.value = false
     refreshing.value = false
   }
 }
@@ -89,24 +119,38 @@ async function loadOverviewRates(refresh = false) {
 async function load() {
   loading.value = true
   try {
-    const res = await api.get<{ settings: CurrencySettings }>('/currency/settings')
-    applySettings(res.settings || {})
-  } catch (error) {
-    message.error(error instanceof Error ? error.message : '币种设置加载失败')
+    const [settingsResult, overviewResult] = await Promise.allSettled([
+      api.get<{ settings: CurrencySettings }>('/currency/settings'),
+      api.get<CurrencyOverviewResponse>('/currency/overview')
+    ])
+    if (settingsResult.status === 'fulfilled') {
+      applySettings(settingsResult.value.settings || {})
+    } else {
+      message.error(settingsResult.reason instanceof Error ? settingsResult.reason.message : '币种设置加载失败')
+    }
+    if (overviewResult.status === 'fulfilled') {
+      applyRatesPayload(overviewResult.value)
+      ratesError.value = ''
+    } else {
+      ratesError.value = overviewResult.reason instanceof Error ? overviewResult.reason.message : '汇率信息加载失败'
+    }
   } finally {
     loading.value = false
   }
-  await loadOverviewRates(false)
 }
 
-async function savePatch(patch: Partial<CurrencySettings>, successText: string) {
+async function savePatch(
+  patch: Partial<CurrencySettings>,
+  successText: string,
+  options: { reloadRates?: boolean } = {}
+) {
   if (saving.value) return
   saving.value = true
   try {
     const res = await api.put<{ settings: CurrencySettings }>('/currency/settings', patch)
     applySettings({ ...settings, ...patch, ...(res?.settings || {}) })
     message.success(successText)
-    await loadOverviewRates(false)
+    if (options.reloadRates !== false) await loadOverviewRates(false)
   } catch (error) {
     message.error(error instanceof Error ? error.message : '保存设置失败')
     selectedMode.value = settings.mode
@@ -118,10 +162,10 @@ async function savePatch(patch: Partial<CurrencySettings>, successText: string) 
 
 function changeDisplayCurrency(next: DisplayCurrency) {
   if (next === settings.display_currency || saving.value) return
-  void savePatch(
-    { display_currency: next },
-    next === 'CNY' ? '已切换为人民币看板（保持原版看板样式），前往数据看板即可查看' : '已切换回 USD 美元原币看板'
-  )
+  // 只切看板显示币种不影响汇率缓存与对账数据，保存即生效，不重复拉取汇率接口。
+  void savePatch({ display_currency: next }, next === 'CNY' ? '已切换为人民币看板' : '已切换为 USD 看板', {
+    reloadRates: false
+  })
 }
 
 function changeMode(mode: CurrencyMode) {
@@ -130,13 +174,13 @@ function changeMode(mode: CurrencyMode) {
   if (mode === 'fixed') {
     const value = Number(fixedRateInput.value)
     if (!Number.isFinite(value) || value < 1 || value > 50) {
-      message.info('请先填写 1–50 之间的固定汇率（如 6.68），再点击「保存固定汇率」')
+      message.info('请先填写固定汇率（如 6.68），再点击「保存固定汇率」')
       return
     }
     void savePatch({ mode: 'fixed', fixed_rate: Number(value.toFixed(4)) }, '已应用手动固定汇率')
     return
   }
-  void savePatch({ mode }, mode === 'latest' ? '已切换为按最新汇率统一折算' : '已切换为按平仓日历史汇率折算')
+  void savePatch({ mode }, mode === 'latest' ? '已切换为最新汇率折算' : '已切换为平仓日汇率折算')
 }
 
 function saveFixedRate() {
@@ -145,20 +189,26 @@ function saveFixedRate() {
     message.warning('请输入 1–50 之间的有效汇率数值（如 6.68）')
     return
   }
-  void savePatch(
-    { mode: 'fixed', fixed_rate: Number(value.toFixed(4)) },
-    `已保存固定汇率 1 USD = ${value.toFixed(4)} CNY`
-  )
+  void savePatch({ mode: 'fixed', fixed_rate: Number(value.toFixed(4)) }, `已保存固定汇率 ${value.toFixed(4)}`)
 }
 
 async function refreshRates() {
   await loadOverviewRates(true)
-  if (settings.mode === 'fixed') message.info('当前为手动固定汇率模式，看板金额按你填写的固定汇率计算')
-  else if (!ratesError.value) message.success('汇率已刷新（历史日线已缓存，不会重复消耗接口额度）')
+  if (settings.mode === 'fixed') message.info('当前为固定汇率，不会自动拉取行情汇率')
+  else if (!ratesError.value) message.success('汇率已刷新')
 }
 
-function signedUsd(value: number) {
-  return `${value >= 0 ? '+' : ''}${value.toFixed(2)}`
+function changeReconcileMonth(delta: number) {
+  reconcileMonth.value = shiftReconcileMonth(reconcileMonth.value, delta)
+}
+
+function backToCurrentMonth() {
+  reconcileMonth.value = localMonthKey()
+}
+
+function selectDay(cell: ReconcileCalendarCell) {
+  if (!cell.item) return
+  selectedDayKey.value = cell.key
 }
 
 onMounted(() => {
@@ -174,7 +224,7 @@ onMounted(() => {
         <header class="settings-card-head">
           <div>
             <h3>数据看板币种</h3>
-            <p>在这里切换数据看板显示 USD 还是人民币；看板版式、卡片、曲线与日历始终保持原样</p>
+            <p>选择数据看板的显示币种</p>
           </div>
           <n-button size="small" tertiary class="open-dashboard-btn" @click="router.push('/dashboard')">
             打开数据看板 ›
@@ -200,12 +250,7 @@ onMounted(() => {
               <small>{{ option.hint }}</small>
             </button>
           </div>
-          <p class="field-hint">
-            当前生效：<strong>{{
-              settings.display_currency === 'CNY' ? '人民币 CNY（原版看板样式）' : 'USD 美元原币'
-            }}</strong
-            >。手数、胜率、风险回报比与点位不会因币种切换而改变。下载图片时也可在弹窗内临时另选币种。
-          </p>
+          <p class="field-hint">手数、胜率与 RR 不换算；下载图片时也可单独选币种。</p>
         </div>
       </section>
 
@@ -214,7 +259,7 @@ onMounted(() => {
         <header class="settings-card-head">
           <div>
             <h3>人民币折算汇率</h3>
-            <p>用于人民币数据看板，以及在下载图片弹窗中选择 CNY 时生成的人民币报告</p>
+            <p>人民币看板与 CNY 报告共用此设置</p>
           </div>
           <n-button size="small" secondary :loading="refreshing" class="refresh-fx-btn" @click="refreshRates">
             刷新汇率
@@ -266,10 +311,10 @@ onMounted(() => {
               }}</strong>
             </div>
             <div class="fx-rate-meta">
-              <span>{{ rateSummaryText }} · {{ rateInfo.source_label }}</span>
+              <span>来源：{{ rateInfo.source_label }}</span>
               <span v-if="settings.mode !== 'fixed'">汇率日期：{{ rateInfo.rate_date || '—' }}</span>
-              <span>更新于（北京）：{{ rateInfo.fetched_at || '—' }}</span>
-              <span v-if="rateInfo.cached_days">已缓存历史汇率 {{ rateInfo.cached_days }} 天</span>
+              <span>更新：{{ rateInfo.fetched_at || '—' }}</span>
+              <span v-if="rateInfo.cached_days">已缓存 {{ rateInfo.cached_days }} 天</span>
             </div>
           </div>
           <n-alert v-if="rateInfo?.warning" type="warning" :bordered="false">{{ rateInfo.warning }}</n-alert>
@@ -277,73 +322,136 @@ onMounted(() => {
             {{ ratesError }}
             <n-button size="tiny" tertiary style="margin-left: 8px" @click="loadOverviewRates(false)">重试</n-button>
           </n-alert>
-          <p class="field-hint">
-            汇率来自 FX 行情 USD/CNH（离岸人民币），备用公开汇率源兜底；最新汇率缓存 30 分钟，历史日线永久缓存。
-          </p>
+          <p class="field-hint">USD/CNH 离岸汇率；最新值缓存 30 分钟，历史日线长期缓存。</p>
         </div>
       </section>
 
-      <!-- 汇率对账明细（从看板页移入设置，默认折叠） -->
+      <!-- 汇率对账明细：日历视图 -->
       <section class="settings-card panel reconcile-card">
         <header class="settings-card-head">
           <div>
             <h3>汇率对账明细</h3>
-            <p>按开仓自然日核对每天 USD 原值、使用汇率与折算后的人民币金额</p>
+            <p>按日历核对每日汇率与折算金额</p>
           </div>
           <n-button size="small" tertiary class="reconcile-toggle-btn" @click="showReconcile = !showReconcile">
-            {{ showReconcile ? '收起' : '展开明细' }}
+            {{ showReconcile ? '收起' : '展开' }}
           </n-button>
         </header>
-        <div v-if="showReconcile" class="form-body currency-form-body reconcile-body">
-          <p class="field-hint">
-            仅统计已出结果交易；日期归组口径与原 USD 看板一致。同日多笔使用不同历史汇率时标记「混合汇率」。
-          </p>
-          <div class="reconcile-table-wrap">
-            <table class="currency-reconcile-table">
-              <thead>
-                <tr>
-                  <th>日期</th>
-                  <th class="num">笔数</th>
-                  <th class="num">USD 盈亏</th>
-                  <th class="num">折算汇率</th>
-                  <th class="num">CNY 盈亏</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="row in visibleReconcile" :key="row.date">
-                  <td>{{ row.date }}</td>
-                  <td class="num">{{ row.trade_count }}</td>
-                  <td class="num" :class="row.usd_net >= 0 ? 'positive' : 'negative'">{{ signedUsd(row.usd_net) }}</td>
-                  <td class="num">
-                    {{ row.rate_avg ? row.rate_avg.toFixed(4) : '—' }}
-                    <small v-if="row.mixed" class="mixed-badge">混合</small>
-                  </td>
-                  <td class="num" :class="row.cny_net >= 0 ? 'positive' : 'negative'">{{ formatCny(row.cny_net) }}</td>
-                </tr>
-                <tr v-if="!visibleReconcile.length">
-                  <td colspan="5" class="empty-cell">暂无已出结果交易</td>
-                </tr>
-              </tbody>
-              <tfoot v-if="reconcileRows.length">
-                <tr>
-                  <td>合计（{{ reconcileRows.length }} 天）</td>
-                  <td class="num">—</td>
-                  <td class="num" :class="reconcileTotals.usd >= 0 ? 'positive' : 'negative'">
-                    {{ signedUsd(reconcileTotals.usd) }}
-                  </td>
-                  <td class="num">{{ reconcileTotals.avgRate.toFixed(4) }}</td>
-                  <td class="num" :class="reconcileTotals.cny >= 0 ? 'positive' : 'negative'">
-                    {{ formatCny(reconcileTotals.cny) }}
-                  </td>
-                </tr>
-              </tfoot>
-            </table>
+
+        <div v-if="showReconcile" class="reconcile-calendar-body">
+          <div class="reconcile-cal-nav">
+            <div class="reconcile-cal-switch">
+              <button type="button" aria-label="上个月" class="reconcile-nav-arrow" @click="changeReconcileMonth(-1)">
+                ‹
+              </button>
+              <button type="button" class="reconcile-month-btn" title="点击回到本月" @click="backToCurrentMonth">
+                {{ reconcileMonthTitle }}
+              </button>
+              <button type="button" aria-label="下个月" class="reconcile-nav-arrow" @click="changeReconcileMonth(1)">
+                ›
+              </button>
+              <button v-if="!isCurrentMonth" type="button" class="reconcile-today-btn" @click="backToCurrentMonth">
+                回本月
+              </button>
+            </div>
+            <span class="reconcile-cal-tip">点有交易的日期查看明细</span>
           </div>
-          <div v-if="reconcileRows.length > 31" class="reconcile-more">
-            <n-button size="small" tertiary @click="showAllReconcile = !showAllReconcile">
-              {{ showAllReconcile ? '只看最近 31 天' : `查看全部 ${reconcileRows.length} 天` }}
-            </n-button>
+
+          <div class="reconcile-month-summary">
+            <div>
+              <span>本月 USD</span
+              ><strong :class="reconcileMonthSummary.usdNet >= 0 ? 'positive' : 'negative'">{{
+                signedUsd(reconcileMonthSummary.usdNet)
+              }}</strong>
+            </div>
+            <div>
+              <span>本月 CNY</span
+              ><strong :class="reconcileMonthSummary.cnyNet >= 0 ? 'positive' : 'negative'">{{
+                formatCny(reconcileMonthSummary.cnyNet)
+              }}</strong>
+            </div>
+            <div>
+              <span>平均汇率</span
+              ><strong>{{ reconcileMonthSummary.avgRate ? reconcileMonthSummary.avgRate.toFixed(4) : '—' }}</strong>
+            </div>
+            <div>
+              <span>交易日 / 笔数</span
+              ><strong>{{ reconcileMonthSummary.days }} 天 · {{ reconcileMonthSummary.trades }} 笔</strong>
+            </div>
           </div>
+
+          <div class="reconcile-calendar">
+            <div class="reconcile-weekdays">
+              <span v-for="w in weekdays" :key="w">{{ w }}</span>
+            </div>
+            <div class="reconcile-grid">
+              <button
+                v-for="cell in reconcileCells"
+                :key="cell.key"
+                type="button"
+                class="reconcile-cell"
+                :class="{
+                  muted: !cell.inMonth,
+                  today: cell.isToday,
+                  selected: selectedCell?.key === cell.key && Boolean(cell.item),
+                  profit: Boolean(cell.item && cell.item.cny_net > 0),
+                  loss: Boolean(cell.item && cell.item.cny_net < 0)
+                }"
+                :disabled="!cell.item"
+                :aria-label="cell.tooltip"
+                :title="cell.tooltip"
+                @click="selectDay(cell)"
+              >
+                <template v-if="cell.item">
+                  <div class="reconcile-cell-head">
+                    <span>{{ cell.day }}</span>
+                    <small class="reconcile-head-rate">{{ cell.rateText }}</small>
+                    <small v-if="cell.item.mixed" class="reconcile-mixed-dot" title="当日含多种汇率">•</small>
+                  </div>
+                  <strong class="reconcile-cell-cny">
+                    <span class="val-full">{{ cell.cnyFull }}</span>
+                    <span class="val-compact">{{ cell.cnyCompact }}</span>
+                  </strong>
+                  <small class="reconcile-cell-sub">
+                    <span class="sub-usd">USD {{ cell.usdText }}</span>
+                    <span class="sub-rate">{{ cell.rateText.slice(0, 4) }}</span>
+                  </small>
+                </template>
+                <template v-else>
+                  <span class="reconcile-empty-day">{{ cell.day }}</span>
+                </template>
+              </button>
+            </div>
+          </div>
+
+          <div v-if="selectedCell?.item" class="reconcile-day-detail">
+            <div class="reconcile-day-detail-head">
+              <strong>{{ selectedCell.key }}</strong>
+              <span>{{ selectedCell.item.trade_count }} 笔已出结果交易</span>
+            </div>
+            <div class="reconcile-day-detail-stats">
+              <div>
+                <span>USD 盈亏</span
+                ><strong :class="selectedCell.item.usd_net >= 0 ? 'positive' : 'negative'">{{
+                  signedUsd(selectedCell.item.usd_net)
+                }}</strong>
+              </div>
+              <div>
+                <span>使用汇率</span
+                ><strong
+                  >{{ Number(selectedCell.item.rate_avg || 0).toFixed(4)
+                  }}<small v-if="selectedCell.item.mixed" class="mixed-tag">混合</small></strong
+                >
+              </div>
+              <div>
+                <span>CNY 盈亏</span
+                ><strong :class="selectedCell.item.cny_net >= 0 ? 'positive' : 'negative'">{{
+                  selectedCell.cnyFull
+                }}</strong>
+              </div>
+            </div>
+          </div>
+          <p v-else class="field-hint">当月暂无已出结果交易，可切换月份查看。</p>
         </div>
       </section>
     </div>
@@ -423,73 +531,335 @@ onMounted(() => {
   color: var(--muted);
   line-height: 1.55;
 }
-.reconcile-body {
+
+/* ---------- 汇率对账日历 ---------- */
+.reconcile-calendar-body {
+  padding: 16px 18px 18px;
+  display: flex;
+  flex-direction: column;
   gap: 12px;
 }
-.reconcile-table-wrap {
-  width: 100%;
-  max-width: 100%;
-  overflow-x: auto;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+.reconcile-cal-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
-.currency-reconcile-table {
+.reconcile-cal-switch {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.reconcile-nav-arrow {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.reconcile-nav-arrow:hover {
+  border-color: var(--accent);
+}
+.reconcile-month-btn {
+  min-width: 106px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.reconcile-today-btn {
+  margin-left: 4px;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+}
+.reconcile-cal-tip {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.reconcile-month-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.reconcile-month-summary > div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel-2);
+  min-width: 0;
+}
+.reconcile-month-summary span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.reconcile-month-summary strong {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.reconcile-calendar {
   width: 100%;
-  min-width: 520px;
-  border-collapse: collapse;
-  font-size: 12.5px;
+}
+.reconcile-weekdays,
+.reconcile-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+.reconcile-weekdays {
+  margin-bottom: 6px;
+}
+.reconcile-weekdays span {
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+.reconcile-cell {
+  appearance: none;
+  min-width: 0;
+  min-height: 88px;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 4px;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.reconcile-cell:disabled {
+  cursor: default;
+}
+.reconcile-cell:not(:disabled):hover {
+  border-color: var(--line-strong, var(--accent));
+}
+.reconcile-cell.muted {
+  opacity: 0.3;
+}
+.reconcile-cell.today {
+  border-color: var(--accent);
+}
+.reconcile-cell.selected:not(:disabled) {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb, 47, 93, 138), 0.18);
+  background: var(--panel);
+}
+.reconcile-cell.profit {
+  background: color-mix(in srgb, var(--green, #139864) 9%, var(--panel-2));
+}
+.reconcile-cell.loss {
+  background: color-mix(in srgb, var(--red, #d64545) 9%, var(--panel-2));
+}
+.reconcile-cell.selected.profit {
+  background: color-mix(in srgb, var(--green, #139864) 15%, var(--panel));
+}
+.reconcile-cell.selected.loss {
+  background: color-mix(in srgb, var(--red, #d64545) 15%, var(--panel));
+}
+.reconcile-cell-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+.reconcile-cell-head > span {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-2);
+}
+.reconcile-head-rate {
+  font-size: 10px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.reconcile-mixed-dot {
+  display: none;
+  color: var(--accent);
+}
+.reconcile-cell-cny {
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.reconcile-cell.profit .reconcile-cell-cny {
+  color: var(--green, #139864);
+}
+.reconcile-cell.loss .reconcile-cell-cny {
+  color: var(--red, #d64545);
+}
+.reconcile-cell-cny .val-compact {
+  display: none;
+}
+.reconcile-cell-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.currency-reconcile-table th,
-.currency-reconcile-table td {
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--line-soft, var(--line));
-  text-align: left;
-  white-space: nowrap;
-  color: var(--text);
+.reconcile-cell-sub .sub-rate {
+  display: none;
 }
-.currency-reconcile-table th {
-  background: var(--panel-2);
+.reconcile-empty-day {
+  font-size: 11px;
   color: var(--muted);
-  font-weight: 600;
-  font-size: 12px;
 }
-.currency-reconcile-table tfoot td {
-  font-weight: 700;
+.reconcile-day-detail {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
   background: var(--panel-2);
-  border-bottom: none;
-}
-.currency-reconcile-table .num {
-  text-align: right;
-}
-.mixed-badge {
-  display: inline-block;
-  margin-left: 4px;
-  padding: 0 5px;
-  border-radius: 4px;
-  background: var(--accent-soft, rgba(47, 93, 138, 0.12));
-  color: var(--accent);
-  font-size: 10px;
-}
-.empty-cell {
-  text-align: center !important;
-  color: var(--muted) !important;
-}
-.reconcile-more {
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  gap: 10px;
+}
+.reconcile-day-detail-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.reconcile-day-detail-head strong {
+  font-size: 13px;
+  color: var(--text-strong);
+}
+.reconcile-day-detail-head span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.reconcile-day-detail-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.reconcile-day-detail-stats > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.reconcile-day-detail-stats span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.reconcile-day-detail-stats strong {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.mixed-tag {
+  margin-left: 4px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--accent);
+}
+
+@media (max-width: 1100px) {
+  .reconcile-cell {
+    min-height: 74px;
+    padding: 7px 8px;
+  }
+  .reconcile-head-rate,
+  .reconcile-cell-cny .val-full,
+  .reconcile-cell-sub .sub-usd {
+    display: none;
+  }
+  .reconcile-cell-cny .val-compact {
+    display: inline;
+  }
+  .reconcile-cell-sub .sub-rate {
+    display: inline;
+  }
 }
 
 @media (max-width: 720px) {
+  .currency-options,
   .mode-options {
     grid-template-columns: 1fr;
   }
-  .currency-options {
-    grid-template-columns: 1fr;
+  .reconcile-calendar-body {
+    padding: 12px 10px 14px;
+    gap: 10px;
+  }
+  .reconcile-cal-tip {
+    display: none;
+  }
+  .reconcile-month-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .reconcile-month-summary > div {
+    padding: 8px 10px;
+  }
+  .reconcile-weekdays,
+  .reconcile-grid {
+    gap: 4px;
+  }
+  .reconcile-weekdays span {
+    font-size: 10px;
+  }
+  .reconcile-cell {
+    min-height: 64px;
+    padding: 5px 4px;
+    gap: 3px;
+    border-radius: 7px;
+  }
+  .reconcile-cell-head {
+    justify-content: flex-start;
+  }
+  .reconcile-cell-head > span {
+    font-size: 11px;
+  }
+  .reconcile-mixed-dot {
+    display: inline;
+    font-size: 10px;
+    line-height: 1;
+  }
+  .reconcile-cell-cny {
+    font-size: 11px;
+  }
+  .reconcile-cell-sub {
+    font-size: 10px;
+  }
+  .reconcile-day-detail-stats strong {
+    font-size: 14px;
   }
   .currency-settings-panel .settings-card-head {
     align-items: flex-start;
     flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 380px) {
+  .reconcile-cell {
+    padding: 5px 3px;
+  }
+  .reconcile-cell-cny {
+    font-size: 10.5px;
   }
 }
 </style>

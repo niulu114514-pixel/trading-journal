@@ -57,7 +57,7 @@ const categoryHints: Record<string, string> = {
 }
 const detailMeta: Record<string, { label: string; hint: string }> = {
   system: { label: '系统配置', hint: '应用名称、默认品种与 MCP 服务开关' },
-  currency: { label: '币种与汇率', hint: '数据看板显示 USD 或人民币、折算口径与汇率对账' },
+  currency: { label: '币种与汇率', hint: '看板币种与汇率折算' },
   discipline: { label: '纪律复盘', hint: 'AI 使用额度、功能开关与页面模块显示' },
   storage: { label: '图片存储', hint: '图片保存策略与 Telegram 备份设置' },
   appearance: { label: '外观', hint: '选择浅色、深色或跟随系统' },

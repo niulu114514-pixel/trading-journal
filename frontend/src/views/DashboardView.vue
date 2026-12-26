@@ -1,11 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
 import EquityChart from '../components/EquityChart.vue'
 import DashboardAnalysis from '../components/DashboardAnalysis.vue'
-import type { CurrencyOverviewResponse, DisplayCurrency } from '../lib/currency'
+import {
+  DISPLAY_CURRENCY_CACHE_KEY,
+  formatDashboardCalendarAmount,
+  type CurrencyOverviewResponse,
+  type DisplayCurrency
+} from '../lib/currency'
 import TradeDetailDialog from '../components/TradeDetailDialog.vue'
 import {
   buildEquityPoints,
@@ -179,7 +184,7 @@ const calendarTitle = computed(() => {
 })
 const dayTitle = computed(() => {
   if (!dayDate.value) return '当日详情'
-  return `${dayDate.value} ${weekdayLabel(dayDate.value)}`
+  return `${dayDate.value} ${weekdayLabel(dayDate.value)}${isCny.value ? ' · CNY' : ''}`
 })
 const calendarDays = computed(() => {
   const [year, month] = calendarMonth.value.split('-').map(Number)
@@ -199,6 +204,7 @@ const calendarDays = computed(() => {
       inMonth: date.getMonth() === month - 1,
       isToday: key === toDateKey(today),
       item,
+      cellText: item ? formatDashboardCalendarAmount(item.total_return) : '',
       intensity: item ? Math.max(0.16, (Math.abs(Number(item.total_return)) / maxDailyReturn.value) * 0.72) : 0
     }
   })
@@ -273,8 +279,9 @@ function changeMonth(offset: number) {
   calendarMonth.value = toMonthKey(new Date(year, month - 1 + offset, 1))
 }
 function dayHint(day: { key: string; item?: SeriesItem }) {
+  const unit = isCny.value ? 'CNY ' : ''
   return day.item
-    ? `${day.key} · ${day.item.trades} 笔 · ${money(day.item.total_return)}，点击查看详情`
+    ? `${day.key} · ${day.item.trades} 笔 · ${unit}${money(day.item.total_return)}，点击查看详情`
     : `${day.key} · 无交易`
 }
 function dayStyle(day: { item?: SeriesItem; intensity: number }) {
@@ -344,62 +351,122 @@ async function loadEquity() {
     equityFailed.value = true
   }
 }
+function applyCnyOverview(data: CurrencyOverviewResponse) {
+  cnyData.value = data
+  overview.value = { ...overview.value, ...data.overview }
+  symbols.value = data.symbols || []
+  equityFailed.value = false
+  equityTrades.value = (data.trades || []).map((t) => ({
+    id: t.id,
+    symbol: t.symbol,
+    direction: t.direction,
+    lots: Number(t.lots || 0),
+    entry_time: t.entry_time,
+    return_amount: t.return_amount,
+    result: t.result,
+    timeframe: t.timeframe,
+    trade_type: t.trade_type,
+    market_cycle: t.market_cycle,
+    patterns: t.patterns,
+    exit_type: t.exit_type
+  }))
+  void loadCalendar()
+}
+
+function saveCachedCurrency(value: DisplayCurrency) {
+  try {
+    localStorage.setItem(DISPLAY_CURRENCY_CACHE_KEY, value)
+  } catch {
+    /* ignore */
+  }
+}
+
+function readCachedCurrency(): DisplayCurrency {
+  try {
+    return localStorage.getItem(DISPLAY_CURRENCY_CACHE_KEY) === 'CNY' ? 'CNY' : 'USD'
+  } catch {
+    return 'USD'
+  }
+}
+
+async function loadUsd() {
+  cnyData.value = null
+  const [o, sy] = await Promise.all([
+    api.get<Overview>('/stats/overview'),
+    api.get<SymbolStat[]>('/stats/symbols'),
+    loadCalendar(),
+    loadEquity()
+  ])
+  overview.value = o
+  symbols.value = sy
+}
+
 async function load() {
   loading.value = true
   try {
-    let nextCurrency: DisplayCurrency = 'USD'
-    try {
-      const settingRes = await api.get<{ settings: { display_currency?: string } }>('/currency/settings')
-      nextCurrency = settingRes.settings?.display_currency === 'CNY' ? 'CNY' : 'USD'
-    } catch {
-      nextCurrency = 'USD'
-    }
-    displayCurrency.value = nextCurrency
-
-    if (nextCurrency === 'CNY') {
-      try {
-        const data = await api.get<CurrencyOverviewResponse>('/currency/overview')
-        cnyData.value = data
-        overview.value = { ...overview.value, ...data.overview }
-        symbols.value = data.symbols || []
-        equityFailed.value = false
-        equityTrades.value = (data.trades || []).map((t) => ({
-          id: t.id,
-          symbol: t.symbol,
-          direction: t.direction,
-          lots: Number(t.lots || 0),
-          entry_time: t.entry_time,
-          return_amount: t.return_amount,
-          result: t.result,
-          timeframe: t.timeframe,
-          trade_type: t.trade_type,
-          market_cycle: t.market_cycle,
-          patterns: t.patterns,
-          exit_type: t.exit_type
-        }))
-        await loadCalendar()
-      } catch (error) {
-        cnyData.value = null
-        message.error(error instanceof Error ? error.message : '人民币折算数据加载失败')
+    if (readCachedCurrency() === 'CNY') {
+      // 本地缓存提示为 CNY 时并行预取设置与折算数据，避免串行往返造成整页长转圈；最终以服务端设置为准。
+      const [settingsResult, overviewResult] = await Promise.allSettled([
+        api.get<{ settings: { display_currency?: string } }>('/currency/settings'),
+        api.get<CurrencyOverviewResponse>('/currency/overview')
+      ])
+      const serverCurrency =
+        settingsResult.status === 'fulfilled' && settingsResult.value.settings?.display_currency === 'CNY'
+          ? 'CNY'
+          : 'USD'
+      displayCurrency.value = serverCurrency
+      saveCachedCurrency(serverCurrency)
+      if (serverCurrency === 'CNY') {
+        if (overviewResult.status === 'fulfilled') {
+          applyCnyOverview(overviewResult.value)
+        } else {
+          message.error(
+            overviewResult.reason instanceof Error ? overviewResult.reason.message : '人民币折算数据加载失败'
+          )
+        }
+        return
       }
-      return
+    } else {
+      try {
+        const settingRes = await api.get<{ settings: { display_currency?: string } }>('/currency/settings')
+        const nextCurrency: DisplayCurrency = settingRes.settings?.display_currency === 'CNY' ? 'CNY' : 'USD'
+        displayCurrency.value = nextCurrency
+        saveCachedCurrency(nextCurrency)
+        if (nextCurrency === 'CNY') {
+          try {
+            const data = await api.get<CurrencyOverviewResponse>('/currency/overview')
+            applyCnyOverview(data)
+          } catch (error) {
+            cnyData.value = null
+            message.error(error instanceof Error ? error.message : '人民币折算数据加载失败')
+          }
+          return
+        }
+      } catch {
+        displayCurrency.value = 'USD'
+      }
     }
 
-    cnyData.value = null
-    const [o, sy] = await Promise.all([
-      api.get<Overview>('/stats/overview'),
-      api.get<SymbolStat[]>('/stats/symbols'),
-      loadCalendar(),
-      loadEquity()
-    ])
-    overview.value = o
-    symbols.value = sy
+    await loadUsd()
   } finally {
     loading.value = false
   }
 }
+
+// 多标签页/跨页同步：若设置页已在同一浏览器改了币种，回到本标签页时自动按新币种刷新。
+function syncCurrencyFromCache() {
+  const cached = readCachedCurrency()
+  if (cached !== displayCurrency.value && !loading.value) void load()
+}
+
 watch(calendarMonth, loadCalendar)
-onMounted(load)
+onMounted(() => {
+  window.addEventListener('focus', syncCurrencyFromCache)
+  void load()
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', syncCurrencyFromCache)
+})
 </script>
 
 <template>
@@ -585,7 +652,7 @@ onMounted(load)
           </div>
         </div>
         <div class="content-grid">
-          <div class="panel calendar-panel">
+          <div class="panel calendar-panel" :class="{ 'calendar-cny': isCny }">
             <div class="panel-head calendar-head">
               <div>
                 <h3>盈亏日历</h3>
@@ -620,7 +687,7 @@ onMounted(load)
                   :title="dayHint(day)"
                   @click="openDay(day.key)"
                 >
-                  <span>{{ day.day }}</span><strong v-if="day.item">{{ money(day.item.total_return) }}</strong
+                  <span>{{ day.day }}</span><strong v-if="day.item">{{ day.cellText }}</strong
                   ><small v-if="day.item">{{ day.item.trades }} 笔</small>
                 </button>
               </div>
@@ -724,8 +791,29 @@ onMounted(load)
           <div v-if="!dayTrades.length" class="empty-box compact"><strong>当天没有交易</strong></div>
         </div>
         <p v-if="dayTrades.length" class="day-hint">点击任意一笔在当前页查看完整详情与 AI 指正</p>
+        <p v-if="isCny" class="day-hint">金额已折算为人民币（CNY）；单笔详情显示原始 USD 金额。</p>
       </template>
     </n-modal>
     <TradeDetailDialog v-model:show="showTradeDetail" :trade-id="detailTradeId" />
   </section>
 </template>
+
+<style scoped>
+.calendar-day > strong {
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: keep-all;
+}
+
+/* 仅在人民币模式下为窄屏收紧日历格内边距与字号，保证金额完整落在小卡片内；USD 完全保持原样式。 */
+@media (max-width: 720px) {
+  .calendar-cny .calendar-day {
+    padding-left: 3px;
+    padding-right: 3px;
+  }
+  .calendar-cny .calendar-day > strong {
+    font-size: 8px;
+    letter-spacing: -0.15px;
+  }
+}
+</style>

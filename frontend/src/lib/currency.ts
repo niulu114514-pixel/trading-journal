@@ -289,3 +289,156 @@ export function computeCnySymbolRows(trades: CnyTradeInput[], limit = 8): CnySym
     .sort((a, b) => b.netCny - a.netCny || b.count - a.count)
     .slice(0, limit)
 }
+
+export const DISPLAY_CURRENCY_CACHE_KEY = 'trading-journal:display-currency'
+
+// ---------- 汇率对账日历（设置页使用） ----------
+
+export interface ReconcileCalendarCell {
+  key: string
+  day: number
+  inMonth: boolean
+  isToday: boolean
+  item?: DailyReconcileItem
+  cnyFull: string
+  cnyCompact: string
+  usdText: string
+  rateText: string
+  countText: string
+  tooltip: string
+}
+
+export interface ReconcileMonthSummary {
+  days: number
+  trades: number
+  usdNet: number
+  cnyNet: number
+  avgRate: number
+  minRate: number
+  maxRate: number
+}
+
+export function localMonthKey(date = new Date()): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
+}
+
+export function localDateKeyText(date = new Date()): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+export function shiftReconcileMonth(month: string, delta: number): string {
+  const [year, m] = month.split('-').map(Number)
+  const date = new Date(Date.UTC(year, m - 1 + delta, 1))
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`
+}
+
+/** 精确两位小数、不带千分位（便于在日历格内对齐）：+¥444.56 / -¥272.00。 */
+export function formatReconcileCnyPlain(value: number): string {
+  const n = Number(value || 0)
+  return `${n >= 0 ? '+' : '-'}¥${Math.abs(n).toFixed(2)}`
+}
+
+/** 窄屏格子专用紧凑人民币金额：+¥445；超过 1 万用万缩写保证任何金额都不溢出格子。 */
+export function formatReconcileCnyCompact(value: number): string {
+  const n = Number(value || 0)
+  const sign = n >= 0 ? '+' : '-'
+  const abs = Math.abs(n)
+  if (abs >= 100000) return `${sign}¥${(abs / 10000).toFixed(0)}万`
+  if (abs >= 10000) return `${sign}¥${(abs / 10000).toFixed(1)}万`
+  return `${sign}¥${Math.round(abs)}`
+}
+
+export function buildReconcileCalendarCells(
+  month: string,
+  rows: DailyReconcileItem[],
+  todayKey: string = localDateKeyText()
+): ReconcileCalendarCell[] {
+  const [year, m] = month.split('-').map(Number)
+  const firstDowMonday0 = (new Date(Date.UTC(year, m - 1, 1)).getUTCDay() + 6) % 7
+  const daysInMonth = new Date(Date.UTC(year, m, 0)).getUTCDate()
+  const cellCount = Math.ceil((firstDowMonday0 + daysInMonth) / 7) * 7
+  const byDate = new Map(rows.map((row) => [row.date, row]))
+
+  return Array.from({ length: cellCount }, (_, index) => {
+    const dayIndex = index - firstDowMonday0 + 1
+    const date = new Date(Date.UTC(year, m - 1, dayIndex))
+    const key = date.toISOString().slice(0, 10)
+    const day = date.getUTCDate()
+    const inMonth = date.getUTCMonth() === m - 1
+    const item = inMonth ? byDate.get(key) : undefined
+    if (!item) {
+      return {
+        key,
+        day,
+        inMonth,
+        isToday: key === todayKey,
+        cnyFull: '',
+        cnyCompact: '',
+        usdText: '',
+        rateText: '',
+        countText: '',
+        tooltip: `${key} · 无已出结果交易`
+      }
+    }
+    const usdText = `${item.usd_net >= 0 ? '+' : ''}${Number(item.usd_net).toFixed(2)}`
+    const cnyFull = formatReconcileCnyPlain(item.cny_net)
+    const rateText = Number(item.rate_avg || 0) > 0 ? Number(item.rate_avg).toFixed(4) : '—'
+    return {
+      key,
+      day,
+      inMonth,
+      isToday: key === todayKey,
+      item,
+      cnyFull,
+      cnyCompact: formatReconcileCnyCompact(item.cny_net),
+      usdText,
+      rateText,
+      countText: `${item.trade_count}笔`,
+      tooltip: `${key} · ${item.trade_count} 笔 · USD ${usdText} · CNY ${cnyFull} · 汇率 ${rateText}${item.mixed ? '（混合）' : ''}`
+    }
+  })
+}
+
+export function summarizeReconcileMonth(month: string, rows: DailyReconcileItem[]): ReconcileMonthSummary {
+  const selected = rows.filter((row) => row.date.slice(0, 7) === month)
+  let usdCents = 0
+  let cnyCents = 0
+  let trades = 0
+  let minRate = Infinity
+  let maxRate = 0
+  for (const row of selected) {
+    usdCents += Math.round(Number(row.usd_net || 0) * 100)
+    cnyCents += Math.round(Number(row.cny_net || 0) * 100)
+    trades += Number(row.trade_count || 0)
+    const r = Number(row.rate_avg || 0)
+    if (r > 0) {
+      if (r < minRate) minRate = r
+      if (r > maxRate) maxRate = r
+    }
+  }
+  const usdNet = usdCents / 100
+  const cnyNet = cnyCents / 100
+  const rates = selected.map((r) => Number(r.rate_avg || 0)).filter((r) => r > 0)
+  const avgRate = usdNet !== 0 ? cnyNet / usdNet : rates.length ? rates.reduce((s, r) => s + r, 0) / rates.length : 0
+  return {
+    days: selected.length,
+    trades,
+    usdNet,
+    cnyNet,
+    avgRate: Math.round(avgRate * 10000) / 10000,
+    minRate: Number.isFinite(minRate) ? minRate : 0,
+    maxRate
+  }
+}
+
+/**
+ * 数据看板日历格金额：7 字符以内保留两位小数（如 +444.56、-122.09）；
+ * 更长金额在格子内显示四舍五入整数，精确值放在 dayHint 与当日弹窗，杜绝顶出卡片。
+ */
+export function formatDashboardCalendarAmount(value: number | null | undefined): string {
+  const n = Number(value || 0)
+  const full = `${n >= 0 ? '+' : ''}${n.toFixed(2)}`
+  if (full.length <= 7) return full
+  if (Math.abs(n) < 100000) return `${n >= 0 ? '+' : ''}${Math.round(n)}`
+  return `${n >= 0 ? '+' : ''}${(n / 1000).toFixed(0)}k`
+}
