@@ -22,6 +22,8 @@ export interface PosterExportOptions extends DashboardImageOptions {
   markToday: boolean
   /** 盈亏日历多选月份（YYYY-MM 数组）；为空时回退使用 month 字段。 */
   calendarMonths?: string[]
+  /** 金额前缀货币符号（如人民币传 ¥）；为空时保持 USD 报告原样式不变。 */
+  currencySymbol?: string
 }
 
 export function nextMonthKeyOf(monthKey: string): string {

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
 import EquityChart from '../components/EquityChart.vue'
+import CnyDashboardPanel from '../components/CnyDashboardPanel.vue'
 import DashboardAnalysis from '../components/DashboardAnalysis.vue'
 import TradeDetailDialog from '../components/TradeDetailDialog.vue'
 import {
@@ -76,6 +77,12 @@ interface DayTrade {
 }
 
 const route = useRoute()
+const router = useRouter()
+const currencyTab = computed<'usd' | 'cny'>(() => (route.query.currency === 'cny' ? 'cny' : 'usd'))
+function setCurrencyTab(next: 'usd' | 'cny') {
+  if (currencyTab.value === next) return
+  router.replace({ query: { ...route.query, currency: next === 'cny' ? 'cny' : undefined } })
+}
 const message = useMessage()
 const today = new Date()
 const exporting = ref(false)
@@ -348,11 +355,40 @@ onMounted(load)
   <section class="page">
     <header class="page-head">
       <div>
-        <h1>数据看板</h1>
-        <p>交易绩效、收益曲线、盈亏日历与复盘洞察</p>
+        <h1>{{ currencyTab === 'cny' ? '人民币看板（CNY）' : '数据看板' }}</h1>
+        <p>
+          {{
+            currencyTab === 'cny'
+              ? '美元盈亏按汇率折算为人民币 · 手数、点位与胜率保持不变'
+              : '交易绩效、收益曲线、盈亏日历与复盘洞察'
+          }}
+        </p>
       </div>
     </header>
-    <div v-if="loading" class="loading-center"><n-spin size="large" /></div>
+    <div class="dashboard-currency-tabs" role="tablist" aria-label="看板币种切换">
+      <button
+        type="button"
+        role="tab"
+        class="currency-tab-btn usd-tab"
+        :class="{ active: currencyTab === 'usd' }"
+        :aria-selected="currencyTab === 'usd'"
+        @click="setCurrencyTab('usd')"
+      >
+        原币 USD 看板
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="currency-tab-btn cny-tab"
+        :class="{ active: currencyTab === 'cny' }"
+        :aria-selected="currencyTab === 'cny'"
+        @click="setCurrencyTab('cny')"
+      >
+        人民币 CNY 看板 ¥
+      </button>
+    </div>
+    <CnyDashboardPanel v-if="currencyTab === 'cny'" />
+    <div v-else-if="loading" class="loading-center"><n-spin size="large" /></div>
     <template v-else>
       <div class="dashboard-export" :class="{ 'is-exporting': exporting }">
         <div class="metrics-overview">
@@ -669,3 +705,32 @@ onMounted(load)
     <TradeDetailDialog v-model:show="showTradeDetail" :trade-id="detailTradeId" />
   </section>
 </template>
+
+<style scoped>
+.dashboard-currency-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  margin-bottom: 14px;
+}
+.currency-tab-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13.5px;
+  font-weight: 600;
+  padding: 8px 16px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition:
+    background 0.18s ease,
+    color 0.18s ease;
+}
+.currency-tab-btn.active {
+  background: var(--accent);
+  color: #ffffff;
+}
+</style>

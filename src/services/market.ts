@@ -105,7 +105,7 @@ function parseMcpResponse(raw: string): any {
   return last
 }
 
-interface FxMcpOptions {
+export interface FxMcpOptions {
   auth?: string
   url?: string
   timeoutMs?: number
@@ -113,7 +113,7 @@ interface FxMcpOptions {
 }
 
 /** 调用 FX MCP 的 tools/call，返回解析后的 content[0].text JSON。 */
-async function callFxMcpTool(name: string, args: Record<string, unknown>, options: FxMcpOptions): Promise<any> {
+export async function callFxMcpTool(name: string, args: Record<string, unknown>, options: FxMcpOptions): Promise<any> {
   const auth = options.auth
   if (!auth) throw new Error('未配置 FX_MCP_AUTH，无法访问行情 MCP')
   const url = options.url || DEFAULT_FX_MCP_URL
