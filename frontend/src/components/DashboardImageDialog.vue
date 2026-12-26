@@ -28,13 +28,15 @@ const props = withDefaults(
     month?: string
     months?: string[]
     loadData?: (options: PosterExportOptions) => Promise<PosterData>
+    currencySymbol?: string
   }>(),
   {
     range: 'all',
     granularity: 'day',
     month: '',
     months: () => [],
-    loadData: undefined
+    loadData: undefined,
+    currencySymbol: ''
   }
 )
 const emit = defineEmits<{
@@ -103,7 +105,8 @@ const currentOptions = computed<PosterExportOptions>(() => {
     title: form.title,
     hideAmounts: form.hideAmounts,
     capital: form.capital && form.capital > 0 ? form.capital : null,
-    markToday: form.markToday
+    markToday: form.markToday,
+    currencySymbol: props.currencySymbol || undefined
   }
 })
 
@@ -153,7 +156,8 @@ function optionsSnapshotKey(opts: PosterExportOptions): string {
     opts.title,
     opts.hideAmounts,
     opts.capital,
-    opts.markToday
+    opts.markToday,
+    opts.currencySymbol || ''
   ])
 }
 const previewInputsKey = computed(() => optionsSnapshotKey(currentOptions.value))

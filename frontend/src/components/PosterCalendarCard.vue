@@ -17,6 +17,7 @@ const props = defineProps<{
   hideAmounts: boolean
   capital: number | null
   markToday: boolean
+  currencySymbol?: string
 }>()
 
 const t = computed(() => POSTER_THEMES[props.theme])
@@ -38,6 +39,12 @@ const todayKey = (() => {
 })()
 
 function moneyText(value: number | null | undefined): string {
+  if (props.hideAmounts) return '—'
+  const n = Number(value || 0)
+  const abs = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  return `${n >= 0 ? '+' : '-'}${props.currencySymbol || ''}${abs}`
+}
+function cellAmountText(value: number | null | undefined): string {
   if (props.hideAmounts) return '—'
   const n = Number(value || 0)
   const abs = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -178,7 +185,9 @@ function toneColor(value: number | null | undefined): string {
     <div class="poster-card-head">
       <div>
         <h3 :style="{ color: t.text }">{{ monthTitle }} · 盈亏日历</h3>
-        <p :style="{ color: t.muted }">按开仓日期汇总（北京时间），色阶越深代表当日盈亏幅度越大</p>
+        <p :style="{ color: t.muted }">
+          按开仓日期汇总，色阶越深代表当日盈亏幅度越大{{ currencySymbol ? `（金额单位：${currencySymbol}）` : '' }}
+        </p>
       </div>
       <div class="poster-scale-legend">
         <span :style="{ color: t.muted }">亏</span>
@@ -221,7 +230,7 @@ function toneColor(value: number | null | undefined): string {
           </div>
           <template v-if="cell.item">
             <strong class="poster-cal-value poster-mono" :style="{ color: cell.colors.value }">
-              {{ hideAmounts ? (Number(cell.amount) >= 0 ? '盈利' : '亏损') : moneyText(cell.amount) }}
+              {{ hideAmounts ? (Number(cell.amount) >= 0 ? '盈利' : '亏损') : cellAmountText(cell.amount) }}
             </strong>
             <span class="poster-cal-trades" :style="{ color: cell.colors.sub }">{{ cell.item.trades }} 笔</span>
           </template>

@@ -115,12 +115,12 @@ function moneyText(value: number | null | undefined, digits = 2): string {
   if (props.options.hideAmounts) return '—'
   const n = Number(value || 0)
   const abs = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })
-  return `${n >= 0 ? '+' : '-'}${abs}`
+  return `${n >= 0 ? '+' : '-'}${props.options.currencySymbol || ''}${abs}`
 }
 function plainMoney(value: number | null | undefined, digits = 2): string {
   if (props.options.hideAmounts) return '—'
   const n = Number(value || 0)
-  return n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+  return `${props.options.currencySymbol || ''}${n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`
 }
 function signedPercent(value: number | null | undefined, digits = 1): string {
   const n = Number(value || 0)
@@ -213,7 +213,12 @@ const chart = computed(() => {
       ? `${linePath}L${xs[count - 1].toFixed(1)},${zeroY.toFixed(1)}L${xs[0].toFixed(1)},${zeroY.toFixed(1)}Z`
       : ''
 
-  const yTicks = scale.ticks.map((value) => ({ value, y: y(value), label: formatYTick(value) }))
+  const unitPrefix = props.options.currencySymbol || ''
+  const yTicks = scale.ticks.map((value) => ({
+    value,
+    y: y(value),
+    label: `${value < 0 ? '-' : ''}${unitPrefix}${formatYTick(Math.abs(value))}`
+  }))
 
   // 最大回撤区间底纹
   let ddBand: { x: number; width: number } | null = null
@@ -485,6 +490,13 @@ const overviewKpis = computed(() => {
             >
               已隐藏具体金额
             </span>
+            <span
+              v-if="options.currencySymbol"
+              class="poster-chip"
+              :style="{ background: t.accentSoft, borderColor: t.accentSoft, color: t.accent }"
+            >
+              金额单位：人民币 CNY（{{ options.currencySymbol }}）
+            </span>
             <span class="poster-chip" :style="{ background: t.softBg, borderColor: t.borderSoft, color: t.muted }">
               生成于 {{ generatedAt }}（北京时间）
             </span>
@@ -754,6 +766,7 @@ const overviewKpis = computed(() => {
       :hide-amounts="options.hideAmounts"
       :capital="options.capital"
       :mark-today="options.markToday"
+      :currency-symbol="options.currencySymbol"
     />
 
     <!-- 品种统计 -->
