@@ -414,13 +414,19 @@ export async function getCurrencyOverview(
     .map((d) => {
       const usdNet = round2(d.usd_net)
       const cnyNet = round2(d.cny_net)
+      const uniformRate = settings.mode === 'fixed' ? settings.fixed_rate : latestRate
+      const isUniform = settings.mode !== 'daily' && uniformRate !== null
       return {
         date: d.date,
         trade_count: d.trade_count,
         usd_net: usdNet,
         cny_net: cnyNet,
-        rate_avg: usdNet !== 0 ? Math.round((cnyNet / usdNet) * 10000) / 10000 : d.lastRate,
-        mixed: d.rates.size > 1,
+        rate_avg: isUniform
+          ? Number(uniformRate)
+          : usdNet !== 0
+            ? Math.round((cnyNet / usdNet) * 10000) / 10000
+            : d.lastRate,
+        mixed: !isUniform && d.rates.size > 1,
         wins: d.wins,
         losses: d.losses
       }
