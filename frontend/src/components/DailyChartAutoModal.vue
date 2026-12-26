@@ -3,7 +3,14 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
 import { uploadImageWithRetry } from '../lib/upload-image'
-import { drawKlineChart, intervalLabel, type ChartBar, type ChartTradePoint } from '../lib/kline-chart'
+import {
+  drawKlineChart,
+  intervalLabel,
+  type ChartBar,
+  type ChartTradePoint,
+  type DrawKlineResult
+} from '../lib/kline-chart'
+import { isTimeAlignMode, type TimeAlignMode } from '../../../src/lib/market-time'
 
 interface DailyChartContext {
   date: string
@@ -14,6 +21,7 @@ interface DailyChartContext {
   proxy_note: string | null
   day_symbols: string[]
   bars: ChartBar[]
+  next_day_bars?: ChartBar[]
   warmup_bars: ChartBar[]
   trades: ChartTradePoint[]
   message: string | null
@@ -35,7 +43,10 @@ const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10)
 const date = ref(props.defaultDate || today)
 const symbol = ref('')
 const interval = ref('5min')
-const focusTrades = ref(true)
+const focusTrades = ref(false)
+const savedAlign = typeof localStorage !== 'undefined' ? localStorage.getItem('kline_time_align') : null
+const timeAlignMode = ref<TimeAlignMode>(isTimeAlignMode(savedAlign) ? savedAlign : 'mt5_auto')
+const drawResult = ref<DrawKlineResult | null>(null)
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
@@ -59,7 +70,10 @@ const symbolOptions = computed(() => {
 const summaryText = computed(() => {
   const ctx = context.value
   if (!ctx) return ''
-  return `当日该品种交易 ${ctx.trades.length} 笔 · 已绘制 ${ctx.bars.length} 根 K 线`
+  const base = `当日该品种交易 ${ctx.trades.length} 笔 · 已绘制全天 ${ctx.bars.length} 根 K 线`
+  const r = drawResult.value
+  if (!r || focusTrades.value) return base
+  return `${base} · 已上图 ${r.locatedCount}/${r.totalTrades} 笔`
 })
 
 async function renderCanvas() {
@@ -67,16 +81,17 @@ async function renderCanvas() {
   const canvas = canvasRef.value
   const ctx = context.value
   if (!canvas || !ctx) return
-  drawKlineChart(canvas, {
+  drawResult.value = drawKlineChart(canvas, {
     date: ctx.date,
     symbol: ctx.symbol,
     interval: ctx.interval,
     sourceSymbol: ctx.source_symbol,
     isProxy: ctx.is_proxy,
-    bars: ctx.bars,
+    bars: [...ctx.bars, ...(ctx.next_day_bars || [])],
     warmupBars: ctx.warmup_bars,
     trades: ctx.trades,
-    focusTrades: focusTrades.value
+    focusTrades: focusTrades.value,
+    timeAlignMode: timeAlignMode.value
   })
 }
 
@@ -126,6 +141,12 @@ watch(
 )
 
 watch([date, symbol, interval], scheduleLoad)
+watch(timeAlignMode, (mode) => {
+  try {
+    localStorage.setItem('kline_time_align', mode)
+  } catch {}
+  void renderCanvas()
+})
 
 onBeforeUnmount(() => {
   if (debounceTimer) clearTimeout(debounceTimer)
@@ -226,14 +247,20 @@ async function saveToDay() {
           }
         "
       >
-        <n-radio-button :value="true">聚焦交易时段</n-radio-button>
         <n-radio-button :value="false">全天完整走势</n-radio-button>
+        <n-radio-button :value="true">放大交易时段</n-radio-button>
       </n-radio-group>
+      <span style="margin: 0 6px; opacity: 0.4">|</span>
+      <span>时间对齐：</span>
+      <select v-model="timeAlignMode" class="tv-select align-select" aria-label="时区对齐模式">
+        <option value="mt5_auto">MT5 墙钟自动转北京（冬+6h/夏+5h）</option>
+        <option value="none">不偏移（已是北京时间）</option>
+      </select>
     </div>
 
     <n-alert v-if="context?.proxy_note" type="info" :bordered="false" class="auto-kline-note">
-      该品种使用 {{ context.source_symbol }} ETF 走势作方向参考，指数与 ETF 绝对点位不同，因此买卖标记按交易时间画在对应
-      K 线旁，标签里的编号对应你的交易 ID。
+      该品种免费行情使用 {{ context.source_symbol }} ETF 走势作方向参考，点位与指数不同，图上标记按对齐后的时间画在对应
+      K 线旁（空心序号圆）。若要按真实点位看盘，建议使用「TV 在线看图」。
     </n-alert>
 
     <div v-if="error" class="auto-kline-error">
@@ -248,6 +275,9 @@ async function saveToDay() {
         <span>{{ summaryText }}</span>
         <span v-if="context.message" class="warn-text">{{ context.message }}</span>
         <span v-else-if="!context.trades.length" class="muted-text">当天该品种没有录入交易，图里不会画买卖点</span>
+        <span v-if="!focusTrades && drawResult && drawResult.unlocatedCount > 0" class="warn-text">
+          有 {{ drawResult.unlocatedCount }} 笔交易时间超出当前 K 线范围未上图（可尝试切换「不偏移」模式核对）
+        </span>
       </div>
     </div>
 

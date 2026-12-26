@@ -10,6 +10,7 @@ import DashboardImageDialog from '../components/DashboardImageDialog.vue'
 import TradeDetailDialog from '../components/TradeDetailDialog.vue'
 import DailyChartAutoModal from '../components/DailyChartAutoModal.vue'
 import ImageLightbox from '../components/ImageLightbox.vue'
+import TradingViewPanel from '../components/TradingViewPanel.vue'
 import { uploadImageWithRetry } from '../lib/upload-image'
 import {
   DASHBOARD_IMAGE_OPTIONS,
@@ -110,6 +111,7 @@ const dailyChartDate = ref(localDateKey(yesterday)),
   dailyCharts = ref<DailyChart[]>([]),
   showAutoChart = ref(false),
   showChartLightbox = ref(false),
+  showTvModal = ref(false),
   chartLightboxIndex = ref(0),
   loadingDailyChart = ref(false),
   uploadingDailyChart = ref(false),
@@ -428,6 +430,14 @@ const chartLightboxImages = computed(() =>
     label: item.label || `${dailyChartDate.value} 全天走势`
   }))
 )
+const tvDaySymbols = computed(() => {
+  const list = trades.value
+    .filter((t) => String(t.entry_time || '').slice(0, 10) === dailyChartDate.value && t.symbol)
+    .map((t) => String(t.symbol))
+  if (filters.symbol && !list.includes(filters.symbol)) list.unshift(filters.symbol)
+  return [...new Set(list)]
+})
+const tvDefaultSymbol = computed(() => tvDaySymbols.value[0] || 'XAUUSD')
 function openChartLightbox(index: number) {
   chartLightboxIndex.value = index
   showChartLightbox.value = true
@@ -592,22 +602,22 @@ onMounted(async () => {
           :max="todayKey"
           list="daily-chart-dates"
           aria-label="选择每日K线日期"
-        /><datalist id="daily-chart-dates">
-          <option v-for="date in missingChartDates" :key="date" :value="date" /></datalist
-        ><n-tag class="daily-chart-status-tag" :type="dailyCharts.length ? 'success' : 'default'" :bordered="false">{{
-          loadingDailyChart ? '读取中' : dailyCharts.length ? `已上传 ${dailyCharts.length} 张` : '待上传'
-        }}</n-tag
-        ><n-button type="primary" class="auto-kline-open-btn" @click="showAutoChart = true">自动获取K线</n-button
-        ><label class="daily-chart-upload"
-          ><input
-            type="file"
-            multiple
-            accept="image/png,image/jpeg,image/gif,image/webp"
-            @change="uploadDailyChart"
-          /><n-button tag="span" secondary :loading="uploadingDailyChart">{{
-            uploadingDailyChart ? '上传中…' : '上传K线图（可多选）'
-          }}</n-button></label
-        ><n-button v-if="dailyCharts.length" text type="error" @click="removeDailyChart">清空关联</n-button>
+        />
+        <datalist id="daily-chart-dates">
+          <option v-for="date in missingChartDates" :key="date" :value="date" />
+        </datalist>
+        <n-tag class="daily-chart-status-tag" :type="dailyCharts.length ? 'success' : 'default'" :bordered="false">
+          {{ loadingDailyChart ? '读取中' : dailyCharts.length ? `已上传 ${dailyCharts.length} 张` : '待上传' }}
+        </n-tag>
+        <n-button type="primary" class="auto-kline-open-btn" @click="showAutoChart = true">自动获取K线</n-button>
+        <n-button secondary class="tv-open-btn" @click="showTvModal = true">TV 在线看图</n-button>
+        <label class="daily-chart-upload">
+          <input type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp" @change="uploadDailyChart" />
+          <n-button tag="span" secondary :loading="uploadingDailyChart">
+            {{ uploadingDailyChart ? '上传中…' : '上传K线图（可多选）' }}
+          </n-button>
+        </label>
+        <n-button v-if="dailyCharts.length" text type="error" @click="removeDailyChart">清空关联</n-button>
       </div>
       <div v-if="dailyCharts.length" class="daily-chart-preview-grid" :class="{ single: dailyCharts.length === 1 }">
         <div v-for="(item, index) in dailyCharts" :key="item.id" class="daily-chart-thumb-card">
@@ -849,5 +859,21 @@ onMounted(async () => {
     />
     <DailyChartAutoModal v-model:show="showAutoChart" :default-date="dailyChartDate" @saved="onAutoChartSaved" />
     <ImageLightbox v-model:show="showChartLightbox" :images="chartLightboxImages" :start-index="chartLightboxIndex" />
+    <n-modal
+      v-model:show="showTvModal"
+      preset="card"
+      class="tv-modal-card"
+      title="TradingView 在线行情"
+      :bordered="false"
+    >
+      <p class="tv-modal-intro">独立实时行情（OANDA 报价为主），与上方程序绘制的买卖点复盘图互不干扰。</p>
+      <TradingViewPanel
+        v-if="showTvModal"
+        :date="dailyChartDate"
+        :symbol="tvDefaultSymbol"
+        :symbols="tvDaySymbols"
+        interval="5min"
+      />
+    </n-modal>
   </section>
 </template>

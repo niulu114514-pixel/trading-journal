@@ -190,7 +190,7 @@ async function fetchSymbolKlines(
   sourceSymbol: string,
   from: string,
   to: string,
-  options: FxMcpOptions
+  options: FxMcpOptions & { includeNextDayTail?: boolean } = {}
 ): Promise<KlineBar[]> {
   const payload = await callFxMcpTool(
     'forex_get_timeseries',
@@ -206,7 +206,10 @@ async function fetchSymbolKlines(
     options
   )
   if (payload?.status === 'error') throw new Error(payload.message || payload?.meta?.message || '行情 MCP 返回错误')
-  const bars = parseFxKlines(payload, from, to)
+  const toDay = options.includeNextDayTail ? shiftDateKey(to, 1) : to
+  const bars = parseFxKlines(payload, from, toDay).filter(
+    (bar) => bar.time.slice(0, 10) <= to || bar.time.slice(11, 16) < '06:00'
+  )
   if (!bars.length) {
     throw new Error(`行情 MCP 返回的 ${sourceSymbol} 1 分钟 K 线未覆盖 ${from}~${to}（仅保留最近约 5 天数据）`)
   }
@@ -220,7 +223,7 @@ async function fetchSymbolKlines(
 export async function fetchKlinesForSymbols(
   symbols: string[],
   dateKey: string,
-  options: { auth?: string; url?: string; days?: number } = {}
+  options: { auth?: string; url?: string; days?: number; includeNextDayTail?: boolean } = {}
 ): Promise<KlineFetchResult> {
   const days = Math.max(0, Math.min(5, options.days ?? 2))
   const from = shiftDateKey(dateKey, -days)
@@ -237,7 +240,8 @@ export async function fetchKlinesForSymbols(
       result.requests += 1
       const bars = await fetchSymbolKlines(symbol, sourceSymbol, from, dateKey, {
         auth: options.auth,
-        url: options.url
+        url: options.url,
+        includeNextDayTail: options.includeNextDayTail
       })
       const proxyNote = PROXY_NOTES[symbol]
       result.symbols[symbol] = {
@@ -321,6 +325,8 @@ export interface ChartKlineWindow {
   interval: ChartInterval
   /** 目标交易日内的 K 线（按时间升序）。 */
   bars: KlineBar[]
+  /** 次日 00:00–05:59 的尾部 K 线（供 MT5 墙钟跨日对齐后匹配使用，不计入全天根数）。 */
+  nextDayBars: KlineBar[]
   /** 目标日之前最近的若干根 K 线，仅用于 MA 均线预热计算，展示时可不参与绘制。 */
   warmupBars: KlineBar[]
   isProxy: boolean
@@ -356,8 +362,10 @@ export async function fetchChartKlines(
     throw new Error(String(payload.message || payload?.meta?.message || '行情 MCP 返回错误'))
   }
   const from = shiftDateKey(dateKey, -40)
-  const all = parseFxKlines(payload, from, dateKey)
+  const nextDay = shiftDateKey(dateKey, 1)
+  const all = parseFxKlines(payload, from, nextDay)
   const bars = all.filter((bar) => bar.time.slice(0, 10) === dateKey)
+  const nextDayBars = all.filter((bar) => bar.time.slice(0, 10) === nextDay && bar.time.slice(11, 16) < '06:00')
   const warmupBars = all.filter((bar) => bar.time.slice(0, 10) < dateKey).slice(-100)
   const proxyNote = PROXY_NOTES[symbol] || null
   return {
@@ -365,6 +373,7 @@ export async function fetchChartKlines(
     sourceSymbol,
     interval,
     bars,
+    nextDayBars,
     warmupBars,
     isProxy: Boolean(proxyNote),
     proxyNote

@@ -324,13 +324,20 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
     const fetched = await fetchKlinesForSymbols(symbols, date, {
       auth: context.env.FX_MCP_AUTH,
       url: context.env.FX_MCP_URL,
-      days: 2
+      days: 2,
+      includeNextDayTail: true
     })
-    const marketContexts = buildMarketContext(symbols, date, fetched.symbols)
+    const summarySymbols = Object.fromEntries(
+      Object.entries(fetched.symbols).map(([key, val]) => [
+        key,
+        { ...val, bars: val.bars.filter((bar) => bar.time.slice(0, 10) <= date) }
+      ])
+    )
+    const marketContexts = buildMarketContext(symbols, date, summarySymbols)
     const tradeContexts = Object.fromEntries(
       trades.map((trade) => {
         const item = fetched.symbols[trade.symbol.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()]
-        return [trade.id, buildTradeMarketContext(trade, item?.bars || [])]
+        return [trade.id, buildTradeMarketContext(trade, item?.bars || [], { alignMt5: true })]
       })
     )
 

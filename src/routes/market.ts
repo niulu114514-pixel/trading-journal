@@ -26,7 +26,7 @@ export function registerMarketRoutes(app: Hono<AppEnv>): void {
     const daySymbols = (daySymbolRows.results || []).map((row) => String(row.symbol))
 
     const tradeRows = await context.env.DB.prepare(
-      `SELECT id,direction,entry_time,exit_time,entry_price,exit_price,lots,return_amount,result
+      `SELECT id,direction,entry_time,exit_time,entry_price,exit_price,lots,return_amount,result,review
        FROM trades WHERE substr(entry_time,1,10)=? AND UPPER(symbol)=? ORDER BY entry_time ASC, id ASC`
     )
       .bind(date, symbol)
@@ -47,6 +47,7 @@ export function registerMarketRoutes(app: Hono<AppEnv>): void {
         provider: 'fx_mcp',
         day_symbols: daySymbols,
         bars: chart.bars,
+        next_day_bars: chart.nextDayBars,
         warmup_bars: chart.warmupBars,
         trades: tradeRows.results,
         message: chart.bars.length

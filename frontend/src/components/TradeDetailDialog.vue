@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
 import ImageLightbox from './ImageLightbox.vue'
+import TradingViewPanel from './TradingViewPanel.vue'
 import type { TradeDetailData } from '../lib/trade-detail'
 
 type TradeDetail = TradeDetailData
@@ -74,6 +75,17 @@ function imageLabel(index: number): string {
 }
 const showLightbox = ref(false)
 const lightboxIndex = ref(0)
+const showTvInline = ref(false)
+const defaultTvInterval = computed(() => {
+  const raw = String(detail.value?.timeframe || '')
+    .toLowerCase()
+    .replace(/[,\s]/g, '')
+  if (/15|m15/.test(raw)) return '15min'
+  if (/30|m30/.test(raw)) return '30min'
+  if (/60|1h|h1/.test(raw)) return '1h'
+  if (/1m|1$/.test(raw)) return '1min'
+  return '5min'
+})
 const lightboxImages = computed(() =>
   chartImages.value.map((url, index) => ({ url, label: imageLabel(index) || '当日 K 线' }))
 )
@@ -139,6 +151,7 @@ async function loadCritique(date: string, seq: number) {
 }
 
 async function loadDetail() {
+  showTvInline.value = false
   const seq = ++requestSeq
   detail.value = null
   dayReview.value = null
@@ -294,6 +307,27 @@ watch(
             />
             <figcaption v-if="imageLabel(index)" class="detail-image-caption">{{ imageLabel(index) }}</figcaption>
           </figure>
+        </div>
+      </div>
+      <div v-if="detail" class="wide tv-fold-card">
+        <button
+          type="button"
+          class="tv-fold-head"
+          :aria-expanded="showTvInline"
+          data-testid="tv-fold-toggle"
+          @click="showTvInline = !showTvInline"
+        >
+          <span class="tv-fold-title">TradingView 在线行情</span>
+          <small class="tv-fold-sub">独立实时图 · 买卖点复盘图见上方</small>
+          <span class="tv-fold-toggle">{{ showTvInline ? '收起 −' : '展开 +' }}</span>
+        </button>
+        <div v-if="showTvInline" class="tv-fold-body">
+          <TradingViewPanel
+            :date="detail.entry_time?.slice(0, 10) || ''"
+            :symbol="detail.symbol"
+            :interval="defaultTvInterval"
+            :focus-time="detail.entry_time"
+          />
         </div>
       </div>
     </div>

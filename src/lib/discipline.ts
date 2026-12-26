@@ -1,3 +1,4 @@
+import { resolveBeijingTimes, resolveWallClockTimes, wallClockToEpochSeconds } from './market-time'
 /** 交易纪律复盘：确定性特征计算、AI 输出校验/降级、Markdown 笔记生成。纯函数，便于测试。 */
 
 export interface ReviewTrade {
@@ -127,8 +128,10 @@ function timeSeconds(text: string | null | undefined): number | null {
 }
 
 function tradeHoldSeconds(trade: ReviewTrade): number | null {
-  const entry = timeSeconds(trade.entry_time)
-  const exit = timeSeconds(trade.exit_time)
+  // exit_time 缺失时从 review 的「原始墙钟 A→B」解析秒级平仓时间；两者墙钟相减与时区无关。
+  const wall = resolveWallClockTimes(trade)
+  const entry = wall.entryWallClock ? wallClockToEpochSeconds(wall.entryWallClock) : timeSeconds(trade.entry_time)
+  const exit = wall.exitWallClock ? wallClockToEpochSeconds(wall.exitWallClock) : timeSeconds(trade.exit_time)
   if (entry === null || exit === null || exit < entry) return null
   return Math.round(exit - entry)
 }
@@ -353,7 +356,11 @@ function normalizeDirection(value: string): string {
   return text.includes('空') ? '空' : text.includes('多') ? '多' : text
 }
 
-export function buildTradeMarketContext(trade: ReviewTrade, bars: KlineBarLike[]): TradeMarketContext {
+export function buildTradeMarketContext(
+  trade: ReviewTrade,
+  bars: KlineBarLike[],
+  options?: { alignMt5?: boolean }
+): TradeMarketContext {
   const empty: TradeMarketContext = {
     entry_vs_bar_pct: null,
     range_position_pct: null,
@@ -369,18 +376,23 @@ export function buildTradeMarketContext(trade: ReviewTrade, bars: KlineBarLike[]
     direction_alignment: '未知'
   }
   if (!bars.length) return empty
-  const day = dayTextFromTime(trade.entry_time)
+  const alignMt5 = options?.alignMt5 === true
+  const aligned = alignMt5 ? resolveBeijingTimes(trade, 'mt5_auto') : null
+  const entryRefText = aligned?.entryBeijing || trade.entry_time
+  const exitRefText = aligned ? aligned.exitBeijing : trade.exit_time
+  const day = String(entryRefText || '').slice(0, 10)
   const dayMap = groupBarsByDay(bars)
   const todayBars = dayMap.get(day) || []
   if (!todayBars.length) return empty
-  const entryMinute = timeSeconds(trade.entry_time)
+  const sortedBars = [...bars].sort((left, right) => left.time.localeCompare(right.time))
+  const entryMinute = timeSeconds(entryRefText)
   const price =
     Number.isFinite(Number(trade.entry_price)) && trade.entry_price !== null ? Number(trade.entry_price) : null
 
   const dayHigh = Math.max(...todayBars.map((bar) => bar.high))
   const dayLow = Math.min(...todayBars.map((bar) => bar.low))
   let atEntry: KlineBarLike | undefined
-  for (const bar of todayBars) {
+  for (const bar of sortedBars) {
     const minute = timeSeconds(bar.time)
     if (minute !== null && entryMinute !== null && minute <= entryMinute) atEntry = bar
   }
@@ -392,7 +404,7 @@ export function buildTradeMarketContext(trade: ReviewTrade, bars: KlineBarLike[]
   let mfeHold: number | null = null
   let maeHold: number | null = null
   const holdSeconds = tradeHoldSeconds(trade)
-  const exitSeconds = timeSeconds(trade.exit_time)
+  const exitSeconds = timeSeconds(exitRefText)
   const rangePct = (source: KlineBarLike[]): { mfe: number | null; mae: number | null } => {
     if (refPrice === null || !source.length) return { mfe: null, mae: null }
     const high = Math.max(...source.map((bar) => bar.high))
@@ -406,22 +418,28 @@ export function buildTradeMarketContext(trade: ReviewTrade, bars: KlineBarLike[]
     }
   }
   if (refPrice !== null && entryMinute !== null) {
-    const windowBars = todayBars.filter((bar) => {
-      const minute = timeSeconds(bar.time)
-      return minute !== null && minute >= entryMinute && minute <= entryMinute + 60 * 60
-    })
+    // 从入场所在的 K 线开始往后取 60 分钟，支持跨日（如 23:50 开仓到次日 00:50）。
+    const entryBarIndex = atEntry ? sortedBars.indexOf(atEntry) : -1
+    const windowBars =
+      entryBarIndex >= 0
+        ? sortedBars.slice(entryBarIndex).filter((bar) => {
+            const minute = timeSeconds(bar.time)
+            return minute !== null && minute <= entryMinute + 60 * 60
+          })
+        : sortedBars.filter((bar) => {
+            const minute = timeSeconds(bar.time)
+            return minute !== null && minute >= entryMinute && minute <= entryMinute + 60 * 60
+          })
     if (windowBars.length) {
       const range = rangePct(windowBars)
       mfe = range.mfe
       mae = range.mae
     }
     if (exitSeconds !== null && exitSeconds >= entryMinute) {
-      const holdBars = [...bars]
-        .filter((bar) => {
-          const at = timeSeconds(bar.time)
-          return at !== null && at >= entryMinute && at <= exitSeconds
-        })
-        .sort((left, right) => left.time.localeCompare(right.time))
+      const holdBars = sortedBars.filter((bar) => {
+        const minute = timeSeconds(bar.time)
+        return minute !== null && minute >= entryMinute && minute <= exitSeconds
+      })
       if (holdBars.length) {
         const range = rangePct(holdBars)
         mfeHold = range.mfe
@@ -601,7 +619,7 @@ export function buildPrompt(
 1. 只评价执行过程（入场位置、方向一致性、手数/连亏后加仓、重复入场、频率、止盈止损处置、复盘记录），不预测行情，不给下一笔具体买卖方向。
 2. 每条问题必须引用真实 trade_id（只能从提供的交易里选）；没有证据就写“样本不足”，不要硬下结论。
 3. 必须使用输入的 kline_alerts / trades[].market 与 behavior_notes：problems[].detail 至少有一条直接引用 kline_alerts 里的具体条目（例如“交易 295 在当日高位区间追多”）；逐笔点评至少对 3 笔交易引用 market 字段（range_position_pct、mfe_pct_60m、mae_pct_60m、hold_seconds、mfe_pct_hold、mae_pct_hold、trend_at_entry、flags）。
-4. 输入中的 time（开仓时间）和 exit_time（平仓时间）可能精确到秒；hold_seconds 为持仓秒数，mfe_pct_hold / mae_pct_hold 为持仓期间的最大浮盈/浮亏百分比。分析执行过程时要利用这些精确时间：例如开仓后几十秒内止损、持仓过短或过长、上一笔平仓后 60 秒内再次开仓等；引用时保留原始时刻、秒数或字段原值，不要自行换算或编造。
+4. 输入中的 time（开仓时间）和 exit_time（平仓时间）可能精确到秒；hold_seconds 为持仓秒数，mfe_pct_hold / mae_pct_hold 为持仓期间的最大浮盈/浮亏百分比。分析执行过程时要利用这些精确时间：例如开仓后几十秒内止损、持仓过短或过长、上一笔平仓后 60 秒内再次开仓等；引用时保留原始时刻、秒数或字段原值，不要自行换算或编造。时间口径注意：输入的 time / exit_time 为 MT5 平台原始墙钟（冬令时 UTC+2、夏令时 UTC+3），而 market 内的行情衍生指标已按北京时间（MT5 墙钟冬令时+6h、夏令时+5h）与 K 线对齐计算，请直接引用 market 数值，不要自行用原始墙钟去推行情点位。
 5. 所有数字必须原样引用输入里的 summary / behavior_notes / trade / market 字段；需要描述频率时直接复制 behavior_notes 的句子，禁止自行换算或编造数字、价位、指标。
 6. 点评要具体、可执行，避免空话和人身攻击；中文输出。至少 2 笔逐笔点评要提到具体的开仓/平仓时刻（精确到秒）或持仓时长。
 7. 输入中的 ai_memories 是历史长期记忆（含用户置顶的纪律承诺）：优先对照本次交易是否重蹈覆辙或违背承诺；若本次证据与记忆不一致，以本次证据为准并说明。

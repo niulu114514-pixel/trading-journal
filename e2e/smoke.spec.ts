@@ -951,8 +951,11 @@ test('当日K线支持多张上传关联、单张移除与自动画买卖点K线
     })
   })
 
+  const missingResp1 = page.waitForResponse('**/api/daily-charts/missing-dates')
   await page.goto('/journal')
+  await missingResp1
   const card = page.locator('.daily-chart-manager')
+  await expect(card.locator('.daily-chart-status-tag')).not.toContainText('读取中')
   await card.locator('input[type="date"]').fill(date)
   await expect(card.locator('.daily-chart-status-tag')).toContainText('已上传 2 张')
   await expect(card.locator('.daily-chart-thumb-card')).toHaveCount(2)
@@ -973,7 +976,9 @@ test('当日K线支持多张上传关联、单张移除与自动画买卖点K线
   await page.keyboard.press('Escape')
   await expect(detail).toBeHidden()
 
+  const missingResp2 = page.waitForResponse('**/api/daily-charts/missing-dates')
   await page.goto('/journal', { waitUntil: 'networkidle' })
+  await missingResp2
   await card.locator('input[type="date"]').fill(date)
   await expect(card.locator('.daily-chart-status-tag')).toContainText('已上传 2 张')
 
@@ -986,8 +991,12 @@ test('当日K线支持多张上传关联、单张移除与自动画买卖点K线
   await page.locator('.auto-kline-open-btn').click()
   const autoModal = page.locator('.auto-kline-modal')
   await expect(autoModal).toBeVisible()
-  await expect(autoModal.locator('.auto-kline-meta')).toContainText('已绘制 24 根 K 线')
+  await expect(autoModal.locator('.auto-kline-meta')).toContainText('已绘制全天 24 根 K 线')
   await expect(autoModal.locator('.auto-kline-meta')).toContainText('当日该品种交易 1 笔')
+  // 默认 MT5 墙钟自动转北京 (+6h)，09:02 会落到 15:02（mock 只画到 10:55），切换「不偏移」后立即上图
+  await autoModal.getByLabel('时区对齐模式').selectOption('none')
+  await expect(autoModal.locator('.auto-kline-meta')).toContainText('已上图 1/1 笔')
+  await autoModal.getByLabel('时区对齐模式').selectOption('mt5_auto')
 
   const canvasStats = await autoModal.locator('canvas').evaluate((el: HTMLCanvasElement) => {
     const ctx = el.getContext('2d')!
@@ -1172,4 +1181,88 @@ test('移动端每日K线缩略图完整不溢出、详情无重叠、全屏看�
 
   void browser
   void baseURL
+})
+
+test('TradingView 独立面板默认折叠不加载、展开后品种源周期与跳转链接正确', async ({ page }) => {
+  await login(page)
+  const list = (await (await page.request.get('/api/trades?limit=200')).json()) as {
+    trades: Array<{ id: number; entry_time: string }>
+  }
+  const target = list.trades.find((t) => t.entry_time.startsWith('2026-12-24')) || list.trades[0]
+  expect(target).toBeTruthy()
+
+  let externalTvRequests = 0
+  page.on('request', (req) => {
+    const host = new URL(req.url()).hostname
+    if (host.includes('tradingview')) externalTvRequests += 1
+  })
+  // 拦截内嵌 TV iframe 请求，返回模拟 HTML，避免测试依赖外网
+  await page.route('**/embed-widget/advanced-chart/**', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body: '<!doctype html><html><body style="margin:0;background:#fff">Mock TV Widget</body></html>'
+    })
+  })
+
+  await page.goto(`/journal?trade=${target.id}`, { waitUntil: 'networkidle' })
+  const detail = page.locator('.trade-detail-modal')
+  await expect(detail).toBeVisible()
+  await expect(detail.locator('.tv-fold-card')).toBeVisible()
+  // 默认折叠：没有 iframe，不请求任何 TV 资源
+  await expect(detail.locator('.tv-iframe')).toHaveCount(0)
+  expect(externalTvRequests).toBe(0)
+
+  // 展开内嵌面板
+  await detail.getByTestId('tv-fold-toggle').click()
+  const panel = detail.locator('.tv-panel')
+  await expect(panel).toBeVisible()
+  const openLink = panel.getByTestId('tv-open-day-link')
+  await expect(openLink).toHaveAttribute('target', '_blank')
+  const href = await openLink.getAttribute('href')
+  expect(href).toBeTruthy()
+  const u = new URL(href!)
+  expect(u.origin + u.pathname).toBe('https://www.tradingview.com/chart/')
+  const dateParam = u.searchParams.get('date')
+  expect(dateParam).toBeTruthy()
+
+  const iframe = panel.locator('iframe.tv-iframe')
+  await expect(iframe).toBeVisible()
+  await page.waitForTimeout(1200)
+  const readHashSettings = async () => {
+    const src = await iframe.getAttribute('src')
+    return JSON.parse(decodeURIComponent(new URL(src!).hash.slice(1))) as Record<string, unknown>
+  }
+  const initialSettings = await readHashSettings()
+  expect(initialSettings.timezone).toBe('Asia/Shanghai')
+  expect(String(initialSettings.symbol)).toContain('OANDA:')
+
+  // 切换行情源为官方指数/现货源 -> 重建 iframe 且 symbol 变化
+  await panel.getByLabel('TradingView 行情源').selectOption('official')
+  await page.waitForTimeout(600)
+  const officialSettings = await readHashSettings()
+  expect(String(officialSettings.symbol)).not.toContain('OANDA:')
+
+  // 切换周期 15min -> interval 变为 '15'
+  await panel.getByLabel('TradingView 周期').selectOption('15min')
+  await page.waitForTimeout(600)
+  const m15Settings = await readHashSettings()
+  expect(m15Settings.interval).toBe('15')
+
+  // 从详情里点开链接属性确认（直接检查 href 变化）
+  const hrefAfter = await openLink.getAttribute('href')
+  expect(new URL(hrefAfter!).searchParams.get('interval')).toBe('15')
+
+  await page.keyboard.press('Escape')
+  await expect(detail).toBeHidden()
+
+  // 日志页「TV 在线看图」按钮弹独立窗口
+  await page.goto('/journal', { waitUntil: 'networkidle' })
+  await page.locator('.tv-open-btn').click()
+  const tvModal = page.locator('.tv-modal-card')
+  await expect(tvModal).toBeVisible()
+  await expect(tvModal.locator('.tv-panel')).toBeVisible()
+  await expect(tvModal.getByTestId('tv-open-day-link')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(tvModal).toBeHidden()
 })

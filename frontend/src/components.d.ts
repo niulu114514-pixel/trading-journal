@@ -51,5 +51,6 @@ declare module 'vue' {
     SettingsBackupPanel: typeof import('./components/SettingsBackupPanel.vue')['default']
     ShareDialog: typeof import('./components/ShareDialog.vue')['default']
     TradeDetailDialog: typeof import('./components/TradeDetailDialog.vue')['default']
+    TradingViewPanel: typeof import('./components/TradingViewPanel.vue')['default']
   }
 }
