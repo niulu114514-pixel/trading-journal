@@ -5250,7 +5250,7 @@ textarea {
 }
 .image-block-options {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 .image-block-option {
@@ -5267,8 +5267,7 @@ textarea {
   background: var(--accent-soft);
 }
 .image-block-option .n-checkbox__label {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow: visible;
   white-space: nowrap;
   color: var(--text);
   font-size: 12.5px;
