@@ -48,6 +48,7 @@ declare module 'vue' {
     NSpin: typeof import('naive-ui')['NSpin']
     NSwitch: typeof import('naive-ui')['NSwitch']
     NTag: typeof import('naive-ui')['NTag']
+    PosterCalendarCard: typeof import('./components/PosterCalendarCard.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
     SettingsBackupPanel: typeof import('./components/SettingsBackupPanel.vue')['default']

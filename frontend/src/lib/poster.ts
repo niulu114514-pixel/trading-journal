@@ -8,6 +8,7 @@ import {
   type EquityRange,
   type EquityTrade
 } from './equity'
+import { monthLabel } from './dashboard-export'
 import type { DashboardExportBlock, DashboardImageKind, DashboardImageOptions } from './dashboard-export'
 
 export type PosterThemeName = 'light' | 'dark'
@@ -19,6 +20,62 @@ export interface PosterExportOptions extends DashboardImageOptions {
   hideAmounts: boolean
   capital: number | null
   markToday: boolean
+  /** 盈亏日历多选月份（YYYY-MM 数组）；为空时回退使用 month 字段。 */
+  calendarMonths?: string[]
+}
+
+export function nextMonthKeyOf(monthKey: string): string {
+  const [y, m] = monthKey.split('-').map(Number)
+  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`
+}
+
+/** 解析多选日历月份：去重、升序（时间先后）、过滤非法格式；未传时回退单月 month。 */
+export function resolveCalendarMonths(input: { month?: string; calendarMonths?: string[] }): string[] {
+  const raw =
+    input.calendarMonths && input.calendarMonths.length ? input.calendarMonths : input.month ? [input.month] : []
+  const valid = raw.filter((m) => /^\d{4}-(0[1-9]|1[0-2])$/.test(m))
+  return [...new Set(valid)].sort()
+}
+
+/**
+ * 把选中的月份按「连续月份段」分组，供一次 API 拉取一段的日序列，避免多月重复请求或 limit 超限。
+ * 返回 from（含，YYYY-MM-01）与 to（不含，下月初）以及精确天数 limit（≤366）。
+ */
+export function monthSpanBounds(months: string[]): Array<{ from: string; to: string; limit: number }> {
+  const sorted = [...new Set(months.filter((m) => /^\d{4}-(0[1-9]|1[0-2])$/.test(m)))].sort()
+  if (!sorted.length) return []
+  const monthIndex = (key: string) => {
+    const [y, m] = key.split('-').map(Number)
+    return y * 12 + (m - 1)
+  }
+  const runs: string[][] = [[sorted[0]]]
+  for (let i = 1; i < sorted.length; i++) {
+    if (monthIndex(sorted[i]) === monthIndex(sorted[i - 1]) + 1) runs[runs.length - 1].push(sorted[i])
+    else runs.push([sorted[i]])
+  }
+  return runs.map((run) => {
+    const from = `${run[0]}-01`
+    const to = `${nextMonthKeyOf(run[run.length - 1])}-01`
+    const [y1, m1] = from.split('-').map(Number)
+    const [y2, m2] = to.split('-').map(Number)
+    const limit = Math.round((Date.UTC(y2, m2 - 1, 1) - Date.UTC(y1, m1 - 1, 1)) / 86400000)
+    return { from, to, limit: Math.min(366, Math.max(31, limit)) }
+  })
+}
+
+/** 多月展示短标签：同一年 6 个内显示「2026年10、11、12月」，更多显示「2026年1–12月（共N个月）」。 */
+export function calendarMonthsLabel(monthsInput: string[]): string {
+  const list = resolveCalendarMonths({ calendarMonths: monthsInput })
+  if (!list.length) return '—'
+  if (list.length === 1) return monthLabel(list[0])
+  const y0 = list[0].split('-')[0]
+  const sameYear = list.every((m) => m.startsWith(`${y0}-`))
+  if (sameYear) {
+    if (list.length <= 6) return `${y0}年${list.map((m) => Number(m.split('-')[1])).join('、')}月`
+    return `${y0}年${Number(list[0].split('-')[1])}–${Number(list[list.length - 1].split('-')[1])}月（共${list.length}个月）`
+  }
+  if (list.length <= 3) return list.map((m) => monthLabel(m)).join('、')
+  return `${monthLabel(list[0])} 至 ${monthLabel(list[list.length - 1])}（共${list.length}个月）`
 }
 
 export interface PosterSeriesItem {
@@ -495,12 +552,17 @@ export function formatYTick(value: number): string {
   return value.toLocaleString('en-US', { maximumFractionDigits: 2 })
 }
 
-export function defaultPosterTitle(kind: string, blocks: DashboardExportBlock[], monthText: string): string {
+export function defaultPosterTitle(
+  kind: string,
+  blocks: DashboardExportBlock[],
+  monthText: string,
+  monthsCount = 1
+): string {
   const selected =
     kind === 'all' ? (['overview', 'equity', 'calendar', 'symbols', 'insights'] as DashboardExportBlock[]) : blocks
   if (selected.length === 1) {
     if (selected[0] === 'equity') return '收益曲线复盘'
-    if (selected[0] === 'calendar') return `${monthText} 盈亏日历`
+    if (selected[0] === 'calendar') return monthsCount > 6 ? `${monthsCount} 个月盈亏日历` : `${monthText} 盈亏日历`
     if (selected[0] === 'overview') return '绩效指标概览'
     if (selected[0] === 'symbols') return '品种表现分析'
     return '交易复盘洞察'

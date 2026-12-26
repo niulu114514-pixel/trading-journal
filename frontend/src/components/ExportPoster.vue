@@ -2,23 +2,24 @@
 import { computed } from 'vue'
 import { formatAxis, formatSigned, indexTicks, timeTicks } from '../lib/equity'
 import { computeTradeInsights } from '../lib/insights'
+import PosterCalendarCard from './PosterCalendarCard.vue'
 import {
   GRANULARITY_LABELS,
   POSTER_THEMES,
   RANGE_LABELS,
   buildSmoothPath,
-  calendarCellPalette,
+  calendarMonthsLabel,
   computeCalendarSummary,
   computeEquitySummary,
   computeSymbolRows,
   defaultPosterTitle,
   formatYTick,
-  legendSwatches,
   posterYScale,
+  resolveCalendarMonths,
   type PosterData,
   type PosterExportOptions
 } from '../lib/poster'
-import { ALL_EXPORT_BLOCKS, monthLabel, type DashboardExportBlock } from '../lib/dashboard-export'
+import { ALL_EXPORT_BLOCKS, type DashboardExportBlock } from '../lib/dashboard-export'
 
 const props = defineProps<{
   options: PosterExportOptions
@@ -40,19 +41,28 @@ const selectedBlocks = computed<DashboardExportBlock[]>(() =>
 const summary = computed(() => computeEquitySummary(props.data.trades, props.options.range, props.options.granularity))
 const insights = computed(() => computeTradeInsights(summary.value.scopedTrades))
 
-const monthTitle = computed(() => monthLabel(props.options.month))
+const calendarMonthsList = computed(() => resolveCalendarMonths(props.options))
+const calendarLabel = computed(() => calendarMonthsLabel(calendarMonthsList.value))
+const calendarScopeSummary = computed(() => {
+  const selected = new Set(calendarMonthsList.value)
+  return computeCalendarSummary(props.data.series.filter((item) => selected.has(item.period.slice(0, 7))))
+})
+const monthTitle = calendarLabel
 const heroTitle = computed(
-  () => props.options.title.trim() || defaultPosterTitle(props.options.kind, props.options.blocks, monthTitle.value)
+  () =>
+    props.options.title.trim() ||
+    defaultPosterTitle(props.options.kind, props.options.blocks, calendarLabel.value, calendarMonthsList.value.length)
 )
-const monthSeries = computed(() => props.data.series.filter((item) => item.period.startsWith(props.options.month)))
-const monthSummary = computed(() => computeCalendarSummary(monthSeries.value))
-
 const heroScopeLabel = computed(() =>
-  selectedBlocks.value.includes('calendar') && !selectedBlocks.value.includes('equity') ? '本月净盈亏' : '区间净盈亏'
+  selectedBlocks.value.includes('calendar') && !selectedBlocks.value.includes('equity')
+    ? calendarMonthsList.value.length > 1
+      ? '所选月份合计净盈亏'
+      : '本月净盈亏'
+    : '区间净盈亏'
 )
 const heroAmount = computed(() =>
   selectedBlocks.value.includes('calendar') && !selectedBlocks.value.includes('equity')
-    ? monthSummary.value.net
+    ? calendarScopeSummary.value.net
     : summary.value.net
 )
 
@@ -61,24 +71,24 @@ const capitalRate = computed(() => {
   if (!Number.isFinite(cap) || cap <= 0) return null
   const base =
     selectedBlocks.value.includes('calendar') && !selectedBlocks.value.includes('equity')
-      ? monthSummary.value.net
+      ? calendarScopeSummary.value.net
       : summary.value.net
   return (base / cap) * 100
 })
 const isCalendarOnly = computed(
   () => selectedBlocks.value.includes('calendar') && !selectedBlocks.value.includes('equity')
 )
-const isWinOnlyHero = computed(() => !isCalendarOnly.value && props.options.hideAmounts && capitalRate.value === null)
+const isWinOnlyHero = computed(() => props.options.hideAmounts && capitalRate.value === null)
 const heroKicker = computed(() => {
-  if (isWinOnlyHero.value) return isCalendarOnly.value ? '本月胜率（金额已隐藏）' : '区间胜率（金额已隐藏）'
+  if (isWinOnlyHero.value) return isCalendarOnly.value ? '盈利日占比（金额已隐藏）' : '区间胜率（金额已隐藏）'
   if (props.options.hideAmounts && capitalRate.value !== null) {
-    return `${isCalendarOnly.value ? '本月' : '区间'}收益率（金额已隐藏）`
+    return `${isCalendarOnly.value ? (calendarMonthsList.value.length > 1 ? '所选月份' : '本月') : '区间'}收益率（金额已隐藏）`
   }
   return heroScopeLabel.value
 })
 const heroBigText = computed(() => {
   if (isWinOnlyHero.value) {
-    const rate = isCalendarOnly.value ? monthSummary.value.dayWinRate : summary.value.winRate
+    const rate = isCalendarOnly.value ? calendarScopeSummary.value.dayWinRate : summary.value.winRate
     return `${rate.toFixed(1)}%`
   }
   if (props.options.hideAmounts && capitalRate.value !== null) return signedPercent(capitalRate.value, 2)
@@ -91,8 +101,13 @@ const heroBigColor = computed(() => {
 })
 const heroSubText = computed(() => {
   if (isWinOnlyHero.value)
-    return `${summary.value.count} 笔交易 · 胜 ${summary.value.wins} / 负 ${summary.value.losses}`
-  if (isCalendarOnly.value) return `${monthSummary.value.totalTrades} 笔 · 交易 ${monthSummary.value.tradedDays} 天`
+    return isCalendarOnly.value
+      ? `${calendarScopeSummary.value.totalTrades} 笔交易 · 共 ${calendarScopeSummary.value.tradedDays} 个交易日`
+      : `${summary.value.count} 笔交易 · 胜 ${summary.value.wins} / 负 ${summary.value.losses}`
+  if (isCalendarOnly.value)
+    return calendarMonthsList.value.length > 1
+      ? `${calendarScopeSummary.value.totalTrades} 笔 · ${calendarMonthsList.value.length} 个月共 ${calendarScopeSummary.value.tradedDays} 天`
+      : `${calendarScopeSummary.value.totalTrades} 笔 · 交易 ${calendarScopeSummary.value.tradedDays} 天`
   return `${summary.value.count} 笔 · 胜率 ${summary.value.winRate.toFixed(1)}%`
 })
 
@@ -120,13 +135,6 @@ function ratioText(value: number | null): string {
 }
 function shortDate(key: string | null | undefined): string {
   return key ? key.slice(5) : '—'
-}
-function fullDate(key: string): string {
-  return key.slice(5)
-}
-function weekdayLabel(key: string) {
-  const [y, m, d] = key.split('-').map(Number)
-  return '周' + ['一', '二', '三', '四', '五', '六', '日'][(new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7]
 }
 function toneColor(value: number | null | undefined): string {
   const n = Number(value || 0)
@@ -280,36 +288,6 @@ const chart = computed(() => {
     pillX,
     pillY
   }
-})
-
-// ---------- 日历 ----------
-const weekdays = ['一', '二', '三', '四', '五', '六', '日']
-const legendColors = computed(() => legendSwatches(props.options.theme))
-
-const calendarCells = computed(() => {
-  const [year, month] = props.options.month.split('-').map(Number)
-  const first = new Date(Date.UTC(year, month - 1, 1))
-  const offset = (first.getUTCDay() + 6) % 7
-  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate()
-  const cellCount = Math.ceil((offset + daysInMonth) / 7) * 7
-  const items = new Map(monthSeries.value.map((item) => [item.period, item]))
-  const maxAbs = monthSummary.value.maxAbs
-  return Array.from({ length: cellCount }, (_, index) => {
-    const date = new Date(Date.UTC(year, month - 1, index - offset + 1))
-    const key = date.toISOString().slice(0, 10)
-    const item = items.get(key)
-    const inMonth = date.getUTCMonth() === month - 1
-    const amount = item ? Number(item.total_return || 0) : null
-    return {
-      key,
-      day: date.getUTCDate(),
-      inMonth,
-      isToday: props.options.markToday && key === todayKey,
-      item,
-      amount,
-      colors: calendarCellPalette(inMonth ? amount : null, maxAbs, props.options.theme)
-    }
-  })
 })
 
 // ---------- 洞察卡片辅助 ----------
@@ -472,95 +450,6 @@ const overviewKpis = computed(() => {
       value: summary.value.totalLots.toFixed(2),
       sub: `${RANGE_LABELS[props.options.range]}`,
       color: t.value.text
-    }
-  ]
-})
-
-const monthSummaryTiles = computed(() => {
-  if (props.options.hideAmounts) {
-    return [
-      capitalRate.value !== null
-        ? {
-            label: '本月收益率',
-            value: pctLabel(capitalRate.value),
-            sub: '金额已隐藏',
-            color: toneColor(capitalRate.value)
-          }
-        : {
-            label: '盈利日占比',
-            value: `${monthSummary.value.dayWinRate.toFixed(1)}%`,
-            sub: '金额已隐藏',
-            color: t.value.text
-          },
-      {
-        label: '交易天数',
-        value: `${monthSummary.value.tradedDays} 天`,
-        sub: `共 ${monthSummary.value.totalTrades} 笔`,
-        color: t.value.text
-      },
-      {
-        label: '盈利天数',
-        value: `${monthSummary.value.winDays} 天`,
-        sub: '净收益为正',
-        color: t.value.profitText
-      },
-      {
-        label: '亏损天数',
-        value: `${monthSummary.value.lossDays} 天`,
-        sub: '净收益为负',
-        color: t.value.lossText
-      },
-      {
-        label: '胜率（按笔）',
-        value: `${monthSummary.value.totalTrades ? ((monthSummary.value.wins / monthSummary.value.totalTrades) * 100).toFixed(1) : '0.0'}%`,
-        sub: `胜 ${monthSummary.value.wins} / 负 ${monthSummary.value.losses}`,
-        color: t.value.text
-      }
-    ]
-  }
-  return [
-    {
-      label: '本月净盈亏',
-      value: moneyText(monthSummary.value.net),
-      sub: capitalRate.value !== null ? pctLabel(capitalRate.value) : `共 ${monthSummary.value.totalTrades} 笔`,
-      color: toneColor(monthSummary.value.net),
-      rateBadge: capitalRate.value !== null
-    },
-    {
-      label: '交易天数',
-      value: `${monthSummary.value.tradedDays} 天`,
-      sub: `日均 ${moneyText(monthSummary.value.avgDaily)}`,
-      color: t.value.text
-    },
-    {
-      label: '盈 / 亏天数',
-      value: `${monthSummary.value.winDays} 盈 / ${monthSummary.value.lossDays} 亏`,
-      sub: `盈利日占比 ${monthSummary.value.dayWinRate.toFixed(0)}%`,
-      color: t.value.text
-    },
-    {
-      label: '最佳交易日',
-      value:
-        monthSummary.value.bestDay && monthSummary.value.bestDay.value > 0
-          ? moneyText(monthSummary.value.bestDay.value)
-          : '—',
-      sub:
-        monthSummary.value.bestDay && monthSummary.value.bestDay.value > 0
-          ? `${fullDate(monthSummary.value.bestDay.date)} ${weekdayLabel(monthSummary.value.bestDay.date)}`
-          : '本月暂无盈利日',
-      color: t.value.profitText
-    },
-    {
-      label: '最差交易日',
-      value:
-        monthSummary.value.worstDay && monthSummary.value.worstDay.value < 0
-          ? moneyText(monthSummary.value.worstDay.value)
-          : '—',
-      sub:
-        monthSummary.value.worstDay && monthSummary.value.worstDay.value < 0
-          ? `${fullDate(monthSummary.value.worstDay.date)} ${weekdayLabel(monthSummary.value.worstDay.date)}`
-          : '本月无亏损日',
-      color: t.value.lossText
     }
   ]
 })
@@ -855,82 +744,17 @@ const monthSummaryTiles = computed(() => {
       </div>
     </section>
 
-    <!-- 盈亏日历 -->
-    <section
-      v-if="selectedBlocks.includes('calendar')"
-      class="poster-card"
-      :style="{ background: t.cardBg, borderColor: t.border }"
-    >
-      <div class="poster-card-head">
-        <div>
-          <h3 :style="{ color: t.text }">{{ monthTitle }} · 盈亏日历</h3>
-          <p :style="{ color: t.muted }">按开仓日期汇总（北京时间），色阶越深代表当日盈亏幅度越大</p>
-        </div>
-        <div class="poster-scale-legend">
-          <span :style="{ color: t.muted }">亏</span>
-          <i
-            v-for="(color, index) in legendColors"
-            :key="index"
-            :style="{ background: color, borderColor: t.border }"
-          ></i>
-          <span :style="{ color: t.muted }">盈</span>
-        </div>
-      </div>
-
-      <div class="poster-month-summary" :style="{ background: t.softBg }">
-        <div v-for="tile in monthSummaryTiles" :key="tile.label">
-          <span :style="{ color: t.muted }">{{ tile.label }}</span>
-          <strong class="poster-mono" :style="{ color: tile.color }">{{ tile.value }}</strong>
-          <small :style="{ color: (tile as any).rateBadge ? t.accent : t.muted }">
-            {{ (tile as any).rateBadge ? `收益率 ${tile.sub}` : tile.sub }}
-          </small>
-        </div>
-      </div>
-
-      <div class="poster-weekdays">
-        <span v-for="(w, index) in weekdays" :key="w" :style="{ color: index >= 5 ? t.accent : t.muted }"
-          >周{{ w }}</span
-        >
-      </div>
-      <div class="poster-cal-grid">
-        <div
-          v-for="cell in calendarCells"
-          :key="cell.key"
-          class="poster-cal-cell"
-          :style="{
-            background: cell.inMonth ? cell.colors.bg : 'transparent',
-            borderColor: cell.inMonth ? cell.colors.border : 'transparent'
-          }"
-        >
-          <template v-if="cell.inMonth">
-            <div class="poster-cal-top">
-              <span class="poster-mono" :style="{ color: cell.colors.day }">{{ cell.day }}</span>
-              <b v-if="cell.isToday" class="poster-today-pill" :style="{ color: cell.colors.day }">今天</b>
-            </div>
-            <template v-if="cell.item">
-              <strong class="poster-cal-value poster-mono" :style="{ color: cell.colors.value }">
-                {{ options.hideAmounts ? (Number(cell.amount) >= 0 ? '盈利' : '亏损') : moneyText(cell.amount) }}
-              </strong>
-              <span class="poster-cal-trades" :style="{ color: cell.colors.sub }">{{ cell.item.trades }} 笔</span>
-            </template>
-            <span v-else class="poster-cal-none" :style="{ color: t.muted }">—</span>
-          </template>
-          <span v-else class="poster-mono poster-cal-out" :style="{ color: t.outCellText }">{{ cell.day }}</span>
-        </div>
-      </div>
-
-      <div class="poster-card-foot" :style="{ color: t.muted, borderColor: t.borderSoft }">
-        <span
-          >盈利日 {{ monthSummary.winDays }} 天 · 亏损日 {{ monthSummary.lossDays }} 天 · 交易日胜率
-          {{ monthSummary.dayWinRate.toFixed(1) }}%</span
-        >
-        <span>{{
-          options.hideAmounts
-            ? '金额已隐藏，色阶仅反映当日相对盈亏大小'
-            : `单日最大盈亏幅度参考：${plainMoney(monthSummary.maxAbs)}`
-        }}</span>
-      </div>
-    </section>
+    <!-- 盈亏日历（支持多月份，每月一张独立月卡） -->
+    <PosterCalendarCard
+      v-for="m in calendarMonthsList"
+      :key="m"
+      :month="m"
+      :series="data.series"
+      :theme="options.theme"
+      :hide-amounts="options.hideAmounts"
+      :capital="options.capital"
+      :mark-today="options.markToday"
+    />
 
     <!-- 品种统计 -->
     <section
@@ -1153,7 +977,6 @@ const monthSummaryTiles = computed(() => {
           ? '交易日志系统 · 已开启金额脱敏（仅展示相对走势、胜率与笔数）'
           : '交易日志系统 · 个人复盘记录，不构成投资建议'
       }}</span>
-      <span>{{ options.title.trim() ? '个人定制报告' : '数据口径：北京时间 · 已出结果交易' }}</span>
     </footer>
   </div>
 </template>

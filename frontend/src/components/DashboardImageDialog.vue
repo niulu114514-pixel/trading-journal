@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import {
   DASHBOARD_EXPORT_BLOCKS,
@@ -8,9 +8,15 @@ import {
   type DashboardExportBlock,
   type DashboardImageKind
 } from '../lib/dashboard-export'
-import { defaultPosterTitle, type PosterData, type PosterExportOptions, type PosterThemeName } from '../lib/poster'
+import {
+  calendarMonthsLabel,
+  defaultPosterTitle,
+  resolveCalendarMonths,
+  type PosterData,
+  type PosterExportOptions,
+  type PosterThemeName
+} from '../lib/poster'
 import { downloadPosterPng, fetchPrivatePosterData, renderPosterBlob } from '../lib/poster-exporter'
-import { saveBlobAsFile } from '../lib/download-image'
 import type { EquityGranularity, EquityRange } from '../lib/equity'
 
 const props = withDefaults(
@@ -52,7 +58,7 @@ const granularityOptions: Array<{ label: string; value: EquityGranularity }> = [
 const form = reactive({
   range: 'all' as EquityRange,
   granularity: 'day' as EquityGranularity,
-  month: currentMonthKey(),
+  selectedMonths: [] as string[],
   blocks: [] as DashboardExportBlock[],
   theme: 'light' as PosterThemeName,
   title: '',
@@ -65,11 +71,16 @@ const visible = computed({ get: () => props.show, set: (value: boolean) => emit(
 const title = computed(() => (props.kind === 'all' ? '下载全部看板' : '下载复盘报告图片'))
 const showEquityOptions = computed(() => form.blocks.includes('equity') || form.blocks.includes('overview'))
 const showCalendarOptions = computed(() => form.blocks.includes('calendar'))
-const canSubmit = computed(() => form.blocks.length > 0)
+const canSubmit = computed(
+  () => form.blocks.length > 0 && (!form.blocks.includes('calendar') || form.selectedMonths.length > 0)
+)
 
 const monthOptions = computed(() => {
   const keys = props.months?.length ? [...props.months] : [currentMonthKey()]
-  if (form.month && !keys.includes(form.month)) keys.unshift(form.month)
+  for (const m of form.selectedMonths) {
+    if (m && !keys.includes(m)) keys.push(m)
+  }
+  keys.sort((a, b) => b.localeCompare(a))
   return keys.map((key) => ({ label: monthLabel(key), value: key }))
 })
 
@@ -79,64 +90,214 @@ function defaultBlocksFor(kind: DashboardImageKind | null): DashboardExportBlock
   return [...DASHBOARD_EXPORT_BLOCKS.map((b) => b.key)]
 }
 
-const currentOptions = computed<PosterExportOptions>(() => ({
-  kind: props.kind || 'custom',
-  range: form.range,
-  granularity: form.granularity,
-  month: form.month,
-  blocks: [...form.blocks],
-  theme: form.theme,
-  title: form.title,
-  hideAmounts: form.hideAmounts,
-  capital: form.capital && form.capital > 0 ? form.capital : null,
-  markToday: form.markToday
-}))
+const currentOptions = computed<PosterExportOptions>(() => {
+  const sorted = resolveCalendarMonths({ calendarMonths: form.selectedMonths })
+  return {
+    kind: props.kind || 'custom',
+    range: form.range,
+    granularity: form.granularity,
+    month: sorted[0] || currentMonthKey(),
+    calendarMonths: sorted,
+    blocks: [...form.blocks],
+    theme: form.theme,
+    title: form.title,
+    hideAmounts: form.hideAmounts,
+    capital: form.capital && form.capital > 0 ? form.capital : null,
+    markToday: form.markToday
+  }
+})
 
 const placeholderTitle = computed(() =>
   defaultPosterTitle(
     props.kind || 'custom',
     form.blocks,
-    monthLabel(form.month).replace(/年0?/, '年').replace(/月$/, '月')
+    calendarMonthsLabel(form.selectedMonths),
+    resolveCalendarMonths({ calendarMonths: form.selectedMonths }).length
   )
 )
+
+function selectQuickMonths(range: '3m' | '6m' | 'ytd' | 'all' | 'none') {
+  const keys = monthOptions.value.map((item) => item.value)
+  if (range === 'none') {
+    form.selectedMonths = []
+    return
+  }
+  if (range === '3m') form.selectedMonths = keys.slice(0, 3)
+  else if (range === '6m') form.selectedMonths = keys.slice(0, 6)
+  else if (range === 'ytd') {
+    const year = currentMonthKey().slice(0, 4)
+    const yearKeys = keys.filter((key) => key.startsWith(`${year}-`))
+    form.selectedMonths = yearKeys.length ? yearKeys : keys.slice(0, 1)
+  } else form.selectedMonths = [...keys]
+}
 
 function resolveDataLoader(options: PosterExportOptions): Promise<PosterData> {
   return props.loadData ? props.loadData(options) : fetchPrivatePosterData(options)
 }
 
-// ---------- 实时预览（串行渲染，参数变化防抖自动刷新） ----------
+// ---------- 实时预览（预解码 + 双层交叉淡化动画，彻底消除切换 src 时的闪白/闪烁） ----------
 const previewUrl = ref('')
+const fadingOutUrl = ref('')
+const fadeOutActive = ref(false)
+const baseVisible = ref(false)
 const previewLoading = ref(false)
 const previewError = ref('')
 const previewSettledKey = ref('')
-const previewInputsKey = computed(() =>
-  JSON.stringify([
-    form.range,
-    form.granularity,
-    form.month,
-    form.blocks,
-    form.theme,
-    form.title,
-    form.hideAmounts,
-    form.capital,
-    form.markToday
+function optionsSnapshotKey(opts: PosterExportOptions): string {
+  return JSON.stringify([
+    opts.range,
+    opts.granularity,
+    opts.calendarMonths,
+    opts.blocks,
+    opts.theme,
+    opts.title,
+    opts.hideAmounts,
+    opts.capital,
+    opts.markToday
   ])
+}
+const previewInputsKey = computed(() => optionsSnapshotKey(currentOptions.value))
+
+// 多选标签与预览统一按时间升序展示（去重防重复）
+watch(
+  () => [...form.selectedMonths],
+  (list) => {
+    const sorted = [...new Set(list)].sort()
+    if (sorted.join(',') !== list.join(',')) form.selectedMonths = sorted
+  },
+  { deep: true }
 )
 const previewSyncing = computed(() => previewLoading.value || previewSettledKey.value !== previewInputsKey.value)
+
 let previewSeq = 0
 let previewTimer: number | undefined
+let fadeTimer: number | undefined
+let fadeResolver: (() => void) | null = null
 let previewRunning = false
 let previewQueued = false
 
-function clearPreviewUrl() {
-  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
-  previewUrl.value = ''
+function revokeFadeResources() {
+  if (fadeTimer !== undefined) {
+    window.clearTimeout(fadeTimer)
+    fadeTimer = undefined
+  }
+  if (fadeResolver) {
+    const resolve = fadeResolver
+    fadeResolver = null
+    resolve()
+  }
+}
+
+function clearPreviewResources() {
+  revokeFadeResources()
+  if (fadingOutUrl.value) {
+    URL.revokeObjectURL(fadingOutUrl.value)
+    fadingOutUrl.value = ''
+  }
+  if (previewUrl.value) {
+    URL.revokeObjectURL(previewUrl.value)
+    previewUrl.value = ''
+  }
+  fadeOutActive.value = false
+  baseVisible.value = false
+  previewSettledKey.value = ''
+}
+
+/** 预加载并完成解码后再交给 DOM，杜绝浏览器边解码边显示导致的白闪。 */
+function preloadAndDecode(url: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => {
+      if (typeof img.decode === 'function')
+        img.decode().then(
+          () => resolve(),
+          () => resolve()
+        )
+      else resolve()
+    }
+    img.onerror = () => reject(new Error('预览图片解码失败'))
+    img.src = url
+  })
+}
+
+function nextFrames(count = 2): Promise<void> {
+  return new Promise((resolve) => {
+    const step = () => {
+      if (count <= 0) resolve()
+      else {
+        count -= 1
+        requestAnimationFrame(step)
+      }
+    }
+    requestAnimationFrame(step)
+  })
+}
+
+async function applyPreviewBlob(blob: Blob, keySnapshot: string) {
+  const url = URL.createObjectURL(blob)
+  try {
+    await preloadAndDecode(url)
+  } catch (error) {
+    URL.revokeObjectURL(url)
+    throw error
+  }
+  if (!props.show) {
+    URL.revokeObjectURL(url)
+    return
+  }
+
+  // 清理上一轮可能尚未结束的淡出层资源。
+  revokeFadeResources()
+  if (fadingOutUrl.value) {
+    URL.revokeObjectURL(fadingOutUrl.value)
+    fadingOutUrl.value = ''
+  }
+
+  const hadPrevious = Boolean(previewUrl.value) && baseVisible.value
+  if (hadPrevious) {
+    // 新图在底层全不透明就绪，旧图盖在上层做淡出动画：全程没有任何空白帧或白屏。
+    fadingOutUrl.value = previewUrl.value
+    previewUrl.value = url
+    baseVisible.value = true
+    fadeOutActive.value = false
+    await nextTick()
+    await nextFrames(2)
+  } else {
+    // 首次生成：从柔和底色淡入，避免突兀弹出。
+    previewUrl.value = url
+    baseVisible.value = false
+    await nextTick()
+    await nextFrames(2)
+  }
+
+  await new Promise<void>((resolve) => {
+    fadeResolver = resolve
+    // 双保险兜底：即使切到后台 rAF/定时器节流，最长 900ms 也一定会结束本次过渡状态。
+    fadeTimer = window.setTimeout(() => {
+      fadeTimer = undefined
+      fadeResolver = null
+      if (fadingOutUrl.value) {
+        URL.revokeObjectURL(fadingOutUrl.value)
+        fadingOutUrl.value = ''
+      }
+      fadeOutActive.value = false
+      baseVisible.value = true
+      previewSettledKey.value = keySnapshot
+      resolve()
+    }, 380)
+    // 触发 CSS transition（若 rAF 因后台标签暂停，上面的定时器兜底直接收尾为可见）。
+    requestAnimationFrame(() => {
+      if (!props.show) return
+      if (hadPrevious) fadeOutActive.value = true
+      else baseVisible.value = true
+    })
+  })
 }
 
 async function runPreviewOnce() {
   const seq = ++previewSeq
   if (!canSubmit.value) {
-    clearPreviewUrl()
+    clearPreviewResources()
     previewLoading.value = false
     return
   }
@@ -146,23 +307,10 @@ async function runPreviewOnce() {
     const opts = currentOptions.value
     const data = await resolveDataLoader(opts)
     if (seq !== previewSeq) return
-    // 预览用 1x 像素比，速度快、清晰度高；正式下载用 3x 超清。
     const blob = await renderPosterBlob(opts, data, 1)
     if (seq !== previewSeq) return
-    const url = URL.createObjectURL(blob)
-    clearPreviewUrl()
-    previewUrl.value = url
-    previewSettledKey.value = JSON.stringify([
-      opts.range,
-      opts.granularity,
-      opts.month,
-      opts.blocks,
-      opts.theme,
-      opts.title,
-      opts.hideAmounts,
-      opts.capital,
-      opts.markToday
-    ])
+    const keySnapshot = optionsSnapshotKey(opts)
+    await applyPreviewBlob(blob, keySnapshot)
   } catch (error) {
     if (seq === previewSeq) previewError.value = error instanceof Error ? error.message : '预览生成失败'
   } finally {
@@ -187,7 +335,7 @@ async function requestPreviewNow() {
   }
 }
 
-function schedulePreview(delay = 480) {
+function schedulePreview(delay = 460) {
   window.clearTimeout(previewTimer)
   if (!props.show) return
   previewTimer = window.setTimeout(() => {
@@ -195,21 +343,7 @@ function schedulePreview(delay = 480) {
   }, delay)
 }
 
-watch(
-  () =>
-    JSON.stringify([
-      form.range,
-      form.granularity,
-      form.month,
-      form.blocks,
-      form.theme,
-      form.title,
-      form.hideAmounts,
-      form.capital,
-      form.markToday
-    ]),
-  () => schedulePreview()
-)
+watch(previewInputsKey, () => schedulePreview())
 
 watch(
   () => props.show,
@@ -217,14 +351,17 @@ watch(
     window.clearTimeout(previewTimer)
     previewSeq += 1
     if (!show) {
+      clearPreviewResources()
       previewLoading.value = false
       return
     }
     form.range = props.range || 'all'
     form.granularity = props.granularity || 'day'
-    form.month = props.month || props.months?.[0] || currentMonthKey()
+    form.selectedMonths = [props.month || props.months?.[0] || currentMonthKey()]
     form.blocks = defaultBlocksFor(props.kind)
     form.title = ''
+    clearPreviewResources()
+    previewError.value = ''
     // 主题、隐藏金额、本金、标注今天记忆上次偏好，方便连续导出不同样式
     try {
       const saved = JSON.parse(localStorage.getItem('trading-journal:poster-prefs') || '{}')
@@ -305,7 +442,7 @@ async function copyToClipboard() {
 
 onBeforeUnmount(() => {
   window.clearTimeout(previewTimer)
-  clearPreviewUrl()
+  clearPreviewResources()
 })
 </script>
 
@@ -374,8 +511,34 @@ onBeforeUnmount(() => {
               </n-form-item-gi>
             </n-grid>
           </template>
-          <n-form-item v-if="showCalendarOptions" label="盈亏日历月份">
-            <n-select v-model:value="form.month" filterable :options="monthOptions" />
+
+          <n-form-item v-if="showCalendarOptions" label="盈亏日历月份（可多选）">
+            <div class="month-multi-wrap">
+              <n-select
+                v-model:value="form.selectedMonths"
+                multiple
+                filterable
+                clearable
+                :max-tag-count="2"
+                :options="monthOptions"
+                placeholder="选择一个或多个月份"
+                class="month-multi-select"
+              />
+              <div class="month-quick-picks">
+                <button type="button" @click="selectQuickMonths('3m')">近 3 个月</button>
+                <button type="button" @click="selectQuickMonths('6m')">近 6 个月</button>
+                <button type="button" @click="selectQuickMonths('ytd')">今年</button>
+                <button type="button" @click="selectQuickMonths('none')">清空</button>
+              </div>
+              <p class="month-multi-tip">
+                {{
+                  form.selectedMonths.length > 1
+                    ? `已选 ${form.selectedMonths.length} 个月，每张月份独立成卡按时间顺序排列`
+                    : '点下拉框可继续加选多个月份，每个选中的月份生成一张独立月卡'
+                }}
+              </p>
+              <p v-if="!form.selectedMonths.length" class="image-block-error">请至少选择一个日历月份</p>
+            </div>
           </n-form-item>
 
           <n-form-item label="自定义报告标题（可选）">
@@ -418,7 +581,7 @@ onBeforeUnmount(() => {
             <span>{{ form.theme === 'light' ? '浅色纸感' : '深色专业' }} · 高清 3x 导出（预览为快速缩略）</span>
           </div>
           <button type="button" class="poster-refresh-btn" :disabled="previewLoading" @click="requestPreviewNow">
-            {{ previewLoading ? '生成中…' : '刷新预览' }}
+            {{ previewLoading ? '平滑更新中…' : '刷新预览' }}
           </button>
         </div>
         <div
@@ -426,14 +589,31 @@ onBeforeUnmount(() => {
           :class="{ dark: form.theme === 'dark' }"
           :data-syncing="previewSyncing ? '1' : '0'"
         >
-          <img v-if="previewUrl" :src="previewUrl" alt="导出报告预览图" class="export-preview-img" />
+          <div v-if="previewUrl" class="preview-img-wrap">
+            <img
+              :src="previewUrl"
+              alt="导出报告预览图"
+              class="export-preview-img preview-base-img"
+              :style="{ opacity: baseVisible ? 1 : 0 }"
+            />
+            <img
+              v-if="fadingOutUrl"
+              :src="fadingOutUrl"
+              alt=""
+              aria-hidden="true"
+              class="preview-fade-img"
+              :class="{ 'is-fading': fadeOutActive }"
+            />
+          </div>
           <div v-else class="poster-preview-placeholder">
-            <n-spin v-if="previewLoading && !previewError" size="medium" />
+            <n-spin v-if="(previewLoading || previewSyncing) && !previewError" size="medium" />
             <p v-if="!form.blocks.length">勾选导出内容后将自动生成预览</p>
             <p v-else-if="previewError" class="poster-preview-error">{{ previewError }}</p>
             <p v-else>正在准备预览…</p>
           </div>
-          <div v-if="previewUrl && previewLoading" class="poster-preview-updating">正在按最新选项更新预览…</div>
+          <div v-if="previewUrl && previewSyncing" class="poster-preview-updating">
+            <i class="pulse-dot"></i>平滑更新预览中…
+          </div>
           <p v-if="previewError && previewUrl" class="poster-preview-error float">{{ previewError }}</p>
         </div>
         <p class="poster-preview-hint">
@@ -470,6 +650,7 @@ onBeforeUnmount(() => {
   max-height: 72vh;
   overflow-y: auto;
   padding-right: 4px;
+  scrollbar-gutter: stable;
 }
 .poster-theme-picker {
   width: 100%;
@@ -520,6 +701,39 @@ onBeforeUnmount(() => {
   margin-top: 2px;
   line-height: 1.3;
 }
+
+.month-multi-wrap {
+  width: 100%;
+}
+.month-quick-picks {
+  margin-top: 7px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.month-quick-picks button {
+  border: 1px solid var(--line, #dfe6e1);
+  background: var(--panel, #fff);
+  color: var(--text-2, #526059);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    color 0.15s;
+}
+.month-quick-picks button:hover {
+  border-color: var(--accent, #2f5d8a);
+  color: var(--accent, #2f5d8a);
+}
+.month-multi-tip {
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: var(--muted, #87928b);
+  line-height: 1.45;
+}
+
 .poster-privacy-box {
   border: 1px solid var(--line, #e6e3d9);
   border-radius: 10px;
@@ -583,7 +797,9 @@ onBeforeUnmount(() => {
 .poster-preview-stage {
   position: relative;
   height: min(66vh, 640px);
-  overflow: auto;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
   border-radius: 12px;
   border: 1px solid var(--line, #dfe6e1);
   background: #eceae3;
@@ -592,17 +808,45 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   padding: 12px;
   box-sizing: border-box;
+  transition: background-color 0.25s ease;
 }
 .poster-preview-stage.dark {
   background: #1a2029;
 }
-.export-preview-img {
+
+/* 交叉淡化容器：新图始终在底层全不透明，旧图作为顶层绝对定位覆盖淡出 */
+.preview-img-wrap {
+  position: relative;
   width: 100%;
   max-width: 560px;
+  flex: none;
+}
+.preview-base-img {
+  width: 100%;
   height: auto;
   display: block;
   border-radius: 8px;
   box-shadow: 0 4px 20px rgba(15, 23, 42, 0.12);
+  transition: opacity 0.32s ease;
+}
+.preview-fade-img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 8px;
+  pointer-events: none;
+  opacity: 1;
+  transition: opacity 0.34s ease-in-out;
+}
+.preview-fade-img.is-fading {
+  opacity: 0;
+}
+
+.export-preview-img {
+  display: block;
 }
 .poster-preview-placeholder {
   margin: auto;
@@ -619,16 +863,38 @@ onBeforeUnmount(() => {
   margin: 0;
 }
 .poster-preview-updating {
-  position: sticky;
-  top: 8px;
-  margin-left: -100%;
-  align-self: flex-start;
-  background: rgba(47, 93, 138, 0.9);
+  position: absolute;
+  top: 18px;
+  left: 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(47, 93, 138, 0.88);
   color: #fff;
   font-size: 11.5px;
-  padding: 5px 10px;
+  padding: 5px 11px;
   border-radius: 999px;
   pointer-events: none;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.14);
+  z-index: 3;
+}
+.pulse-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ffffff;
+  animation: pulse-breath 1s ease-in-out infinite;
+}
+@keyframes pulse-breath {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
 }
 .poster-preview-error {
   color: #dc2626 !important;

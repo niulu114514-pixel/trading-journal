@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
   POSTER_THEMES,
   buildSmoothPath,
+  calendarMonthsLabel,
+  defaultPosterTitle,
+  monthSpanBounds,
+  nextMonthKeyOf,
+  resolveCalendarMonths,
   calendarCellPalette,
   computeCalendarSummary,
   computeEquitySummary,
@@ -130,5 +135,39 @@ describe('poster export palette & pure helpers', () => {
     const rows = computeSymbolRows(trades, 1)
     expect(rows).toHaveLength(1)
     expect(rows[0].symbol).toBe('NAS100')
+  })
+})
+
+describe('multi-month calendar selection helpers', () => {
+  it('dedupes, validates and sorts calendar months with fallback to single month', () => {
+    expect(resolveCalendarMonths({ calendarMonths: ['2026-12', 'bad', '2026-10', '2026-12'] })).toEqual([
+      '2026-10',
+      '2026-12'
+    ])
+    expect(resolveCalendarMonths({ month: '2026-11', calendarMonths: [] })).toEqual(['2026-11'])
+    expect(nextMonthKeyOf('2026-12')).toBe('2027-01')
+    expect(nextMonthKeyOf('2026-02')).toBe('2026-03')
+  })
+
+  it('groups contiguous months into spans and keeps non-contiguous months separate', () => {
+    expect(monthSpanBounds(['2026-12', '2026-10', '2026-11', '2026-05'])).toEqual([
+      { from: '2026-05-01', to: '2026-06-01', limit: 31 },
+      { from: '2026-10-01', to: '2027-01-01', limit: 92 }
+    ])
+    // 跨年连续：2025年12月 + 2026年1月 合并成一段，天数 62
+    const cross = monthSpanBounds(['2025-12', '2026-01'])
+    expect(cross).toEqual([{ from: '2025-12-01', to: '2026-02-01', limit: 62 }])
+  })
+
+  it('formats multi-month labels and calendar default titles cleanly', () => {
+    expect(calendarMonthsLabel(['2026-12'])).toBe('2026年12月')
+    expect(calendarMonthsLabel(['2026-12', '2026-10', '2026-11'])).toBe('2026年10、11、12月')
+    expect(calendarMonthsLabel(['2025-12', '2026-01'])).toBe('2025年12月、2026年1月')
+    expect(calendarMonthsLabel(['2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07'])).toBe(
+      '2026年1–7月（共7个月）'
+    )
+    expect(defaultPosterTitle('calendar', ['calendar'], calendarMonthsLabel(['2026-10', '2026-11']), 2)).toBe(
+      '2026年10、11月 盈亏日历'
+    )
   })
 })

@@ -46,6 +46,22 @@ async function selectInDialog(dialog: import('@playwright/test').Locator, fieldL
   await item.page().locator('.n-base-select-option').filter({ hasText: optionText }).last().click()
 }
 
+async function selectCalendarMonths(dialog: import('@playwright/test').Locator, labels: string[]) {
+  // 先清空默认已选月份，防止点击已选标签触发反选
+  await dialog
+    .locator('.month-quick-picks button')
+    .filter({ hasText: /^清空$/ })
+    .click()
+  const item = dialog.locator('.n-form-item').filter({ hasText: '盈亏日历月份' }).first()
+  await item.locator('.n-base-selection').click()
+  for (const text of labels) {
+    await dialog.page().locator('.n-base-select-option:visible').filter({ hasText: text }).last().click()
+  }
+  // 点弹窗标题区域关闭多选下拉（避免 Esc 直接关掉整个导出弹窗）
+  await dialog.locator('.n-card-header').first().click()
+  await expect(dialog.page().locator('.n-base-select-menu:visible')).toHaveCount(0)
+}
+
 test.beforeAll(async ({ request, baseURL }) => {
   baseUrl = baseURL || 'http://127.0.0.1:8793'
   const status = await (await request.get(`${baseUrl}/api/auth/status`)).json<{ initialized: boolean }>()
@@ -143,20 +159,29 @@ test('交易日志下载图片原地实时预览、应用选项并导出高清�
   await expect(page.locator('.poster-offscreen-host')).toHaveCount(0)
   await closeImageDialog(dialog)
 
-  // 2. 盈亏日历：选上个月，导出的文件名与预览均按所选月份生成，页面留在日志页。
+  // 2. 盈亏日历：多选两个月，按时间升序生成两张独立月卡并合并为一张 PNG；快捷选近 3 个月也可生效。
   const prev = previousMonthLabel()
+  const [cy, cm] = beijingDateKey().slice(0, 7).split('-').map(Number)
+  const currLabel = `${cy}年${cm}月`
   await page.getByRole('button', { name: '下载图片' }).click()
   await page.locator('.n-dropdown-option').filter({ hasText: '盈亏日历（PNG）' }).click()
   dialog = page.locator('.dashboard-image-dialog')
   await expect(dialog).toBeVisible()
-  await selectInDialog(dialog, '盈亏日历月份', prev.label)
+  await selectCalendarMonths(dialog, [currLabel, prev.label])
+  await expect(dialog.locator('.month-multi-tip')).toContainText('已选 2 个月')
   await waitPreviewSynced(dialog)
   const calendarDownload = page.waitForEvent('download')
   await dialog.getByRole('button', { name: '下载高清 PNG' }).click()
   const calName = (await calendarDownload).suggestedFilename()
-  expect(calName).toMatch(/^盈亏日历-.*\.png$/)
-  expect(calName).toContain(prev.key)
+  expect(calName).toMatch(/^盈亏日历-.*等2个月.*\.png$/)
+  // 反序点击也按时间升序排列：首月应为更早的上个月
+  expect(calName.startsWith(`盈亏日历-${prev.key}等2个月`)).toBe(true)
   await expect(page).toHaveURL(/\/journal$/)
+
+  // 快捷选择「近 3 个月」更新预览与选项数量
+  await dialog.locator('.month-quick-picks button').filter({ hasText: '近 3 个月' }).click()
+  await expect(dialog.locator('.month-multi-tip')).toContainText('已选 3 个月')
+  await waitPreviewSynced(dialog)
   await closeImageDialog(dialog)
 
   // 3. 自选组合 + 隐藏金额开关：只保留收益曲线与盈亏日历，导出成功且原地完成。
@@ -241,7 +266,7 @@ test('公开分享页免登录可查看、分页加载日志、查看当天详�
     await page.locator('.n-dropdown-option').filter({ hasText: '盈亏日历（PNG）' }).click()
     const dialog = page.locator('.dashboard-image-dialog')
     await expect(dialog).toBeVisible()
-    await selectInDialog(dialog, '盈亏日历月份', prev.label)
+    await selectCalendarMonths(dialog, [prev.label])
     await dialog.locator('.poster-preview-stage[data-syncing="0"]').waitFor({ state: 'attached', timeout: 30_000 })
     const download = page.waitForEvent('download')
     await dialog.getByRole('button', { name: '下载高清 PNG' }).click()

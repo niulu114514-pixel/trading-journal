@@ -1,7 +1,14 @@
 import { createApp, nextTick, type App } from 'vue'
 import ExportPoster from '../components/ExportPoster.vue'
 import { api } from '../services/api'
-import { POSTER_THEMES, type PosterData, type PosterExportOptions, type PosterSeriesItem } from './poster'
+import {
+  POSTER_THEMES,
+  monthSpanBounds,
+  resolveCalendarMonths,
+  type PosterData,
+  type PosterExportOptions,
+  type PosterSeriesItem
+} from './poster'
 import { captureNodeToBlob, exportPixelRatio, saveBlobAsFile, timestampForFile } from './download-image'
 import { waitForPaint } from './dashboard-export'
 import type { EquityTrade } from './equity'
@@ -19,23 +26,25 @@ export function normalizePosterBlocks(
   return [...ALL_EXPORT_BLOCKS]
 }
 
-/** 私有看板导出数据：只请求统计接口，不依赖当前页面 DOM，也不切换页面状态。 */
+/** 私有看板导出数据：按连续月份段并行拉取所选日历月份序列，不依赖当前页面 DOM。 */
 export async function fetchPrivatePosterData(options: PosterExportOptions): Promise<PosterData> {
   const needCalendar = options.blocks.includes('calendar')
   const tradesReq = api.get<{ trades?: EquityTrade[] }>('/stats/equity')
-  const [y, m] = options.month.split('-').map(Number)
-  const nextMonth = m === 12 ? 1 : m + 1
-  const nextYear = m === 12 ? y + 1 : y
-  const from = `${options.month}-01`
-  const to = `${nextYear}-${String(nextMonth).padStart(2, '0')}-01`
-  const seriesReq = needCalendar
-    ? api.get<{ series?: PosterSeriesItem[] }>(`/stats/series?granularity=day&from=${from}&to=${to}&limit=31`)
-    : Promise.resolve({ series: [] as PosterSeriesItem[] })
+  const spans = needCalendar ? monthSpanBounds(resolveCalendarMonths(options)) : []
+  const seriesReqs = spans.map((span) =>
+    api.get<{ series?: PosterSeriesItem[] }>(
+      `/stats/series?granularity=day&from=${span.from}&to=${span.to}&limit=${span.limit}`
+    )
+  )
 
-  const [tradesRes, seriesRes] = await Promise.all([tradesReq, seriesReq])
+  const [tradesRes, ...seriesResults] = await Promise.all([tradesReq, ...seriesReqs])
+  const seriesMap = new Map<string, PosterSeriesItem>()
+  for (const res of seriesResults) {
+    for (const item of res.series || []) seriesMap.set(item.period, item)
+  }
   return {
     trades: (tradesRes.trades || []).filter((t) => t.return_amount !== null && t.return_amount !== undefined),
-    series: seriesRes.series || []
+    series: [...seriesMap.values()].sort((a, b) => a.period.localeCompare(b.period))
   }
 }
 
@@ -49,7 +58,7 @@ export function buildPublicPosterData(
     | undefined,
   options: PosterExportOptions
 ): PosterData {
-  const month = options.month
+  const selectedMonths = new Set(resolveCalendarMonths(options))
   return {
     trades: (payloadData?.equity_trades || [])
       .filter((t) => t.return_amount !== null && t.return_amount !== undefined)
@@ -67,7 +76,7 @@ export function buildPublicPosterData(
         patterns: t.patterns ?? null,
         exit_type: t.exit_type ?? null
       })),
-    series: (payloadData?.days || []).filter((item) => item.period.startsWith(month))
+    series: (payloadData?.days || []).filter((item) => selectedMonths.has(item.period.slice(0, 7)))
   }
 }
 
@@ -140,8 +149,11 @@ export function buildPosterFilename(options: PosterExportOptions): string {
   let base = '交易绩效报告'
   if (blocks.length === 1) {
     if (blocks[0] === 'equity') base = '收益曲线'
-    else if (blocks[0] === 'calendar') base = `盈亏日历-${options.month}`
-    else if (blocks[0] === 'overview') base = '指标概览'
+    else if (blocks[0] === 'calendar') {
+      const months = resolveCalendarMonths(options)
+      base =
+        months.length > 1 ? `盈亏日历-${months[0]}等${months.length}个月` : `盈亏日历-${months[0] || options.month}`
+    } else if (blocks[0] === 'overview') base = '指标概览'
     else if (blocks[0] === 'symbols') base = '品种统计'
     else base = '复盘洞察'
   }
