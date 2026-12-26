@@ -8,6 +8,7 @@ export type CurrencyMode = 'latest' | 'daily' | 'fixed'
 
 export interface CurrencySettings {
   display_currency: DisplayCurrency
+  dual_currency_enabled: boolean
   mode: CurrencyMode
   fixed_rate: number | null
 }
@@ -90,6 +91,7 @@ export interface CurrencyDayTrade {
   lots: number
   entry_time: string
   return_amount: number | null
+  usd_amount: number | null
   risk_reward_ratio: number | null
   effective_rr: number | null
   result: string | null
@@ -107,6 +109,13 @@ export interface CurrencyConvertedTrade extends Omit<CurrencyDayTrade, 'return_a
   patterns: string | null
 }
 
+export interface CurrencyAmountAggregates {
+  overview: CurrencyOverviewMetrics
+  symbols: CurrencySymbolStat[]
+  daily_series: CurrencySeriesItem[]
+  day_summaries: Record<string, CurrencyDaySummary>
+}
+
 export interface CurrencyOverviewResponse {
   settings: CurrencySettings
   rate_info: CurrencyRateInfo
@@ -114,6 +123,8 @@ export interface CurrencyOverviewResponse {
   symbols: CurrencySymbolStat[]
   daily_series: CurrencySeriesItem[]
   day_summaries: Record<string, CurrencyDaySummary>
+  /** 同一批交易、同一分组的原始 USD 汇总（供双币模式与 USD 主币直接使用）。 */
+  usd: CurrencyAmountAggregates
   day_trades: CurrencyDayTrade[]
   trades: CurrencyConvertedTrade[]
   daily_reconcile: DailyReconcileItem[]
@@ -291,6 +302,7 @@ export function computeCnySymbolRows(trades: CnyTradeInput[], limit = 8): CnySym
 }
 
 export const DISPLAY_CURRENCY_CACHE_KEY = 'trading-journal:display-currency'
+export const DUAL_CURRENCY_CACHE_KEY = 'trading-journal:dual-currency'
 
 // ---------- 汇率对账日历（设置页使用） ----------
 
@@ -303,6 +315,8 @@ export interface ReconcileCalendarCell {
   cnyFull: string
   cnyCompact: string
   usdText: string
+  usdLine: string
+  usdCompact: string
   rateText: string
   countText: string
   tooltip: string
@@ -375,6 +389,8 @@ export function buildReconcileCalendarCells(
         cnyFull: '',
         cnyCompact: '',
         usdText: '',
+        usdLine: '',
+        usdCompact: '',
         rateText: '',
         countText: '',
         tooltip: `${key} · 无已出结果交易`
@@ -392,9 +408,11 @@ export function buildReconcileCalendarCells(
       cnyFull,
       cnyCompact: formatReconcileCnyCompact(item.cny_net),
       usdText,
+      usdLine: `USD ${usdText}`,
+      usdCompact: formatSymbolCompact(item.usd_net, '$'),
       rateText,
       countText: `${item.trade_count}笔`,
-      tooltip: `${key} · ${item.trade_count} 笔 · USD ${usdText} · CNY ${cnyFull} · 汇率 ${rateText}${item.mixed ? '（混合）' : ''}`
+      tooltip: `${key} · ${item.trade_count} 笔 · USD ${usdText} · CNY ${cnyFull}`
     }
   })
 }
@@ -429,6 +447,33 @@ export function summarizeReconcileMonth(month: string, rows: DailyReconcileItem[
     minRate: Number.isFinite(minRate) ? minRate : 0,
     maxRate
   }
+}
+
+/** 带货币符号的精确金额（格子/小胶囊使用，不带千分位以便等宽对齐）：+¥444.56 / +$66.50 / -$18.26。 */
+export function formatSignedSymbol(value: number | null | undefined, symbol: string): string {
+  const n = Number(value || 0)
+  if (!Number.isFinite(n)) return '—'
+  return `${n >= 0 ? '+' : '-'}${symbol}${Math.abs(n).toFixed(2)}`
+}
+
+/** 带货币符号的紧凑金额（窄屏双行格使用）：+$67 / +¥445；≥1 万用万缩写。 */
+export function formatSymbolCompact(value: number | null | undefined, symbol: string): string {
+  const n = Number(value || 0)
+  if (!Number.isFinite(n)) return '—'
+  const sign = n >= 0 ? '+' : '-'
+  const abs = Math.abs(n)
+  if (abs >= 100000) return `${sign}${symbol}${(abs / 10000).toFixed(0)}万`
+  if (abs >= 10000) return `${sign}${symbol}${(abs / 10000).toFixed(1)}万`
+  return `${sign}${symbol}${Math.round(abs)}`
+}
+
+/** 双币附注胶囊/小字：≈ +¥3,083.69 或 ≈ +$461.31（带千分位，便于阅读）。 */
+export function formatDualCurrencyRef(value: number | null | undefined, currency: DisplayCurrency): string {
+  const n = Number(value || 0)
+  if (!Number.isFinite(n)) return '—'
+  const symbol = currency === 'CNY' ? '¥' : '$'
+  const abs = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  return `≈ ${n >= 0 ? '+' : '-'}${symbol}${abs}`
 }
 
 /**

@@ -7,7 +7,12 @@ import EquityChart from '../components/EquityChart.vue'
 import DashboardAnalysis from '../components/DashboardAnalysis.vue'
 import {
   DISPLAY_CURRENCY_CACHE_KEY,
+  DUAL_CURRENCY_CACHE_KEY,
   formatDashboardCalendarAmount,
+  formatDualCurrencyRef,
+  formatSignedSymbol,
+  formatSymbolCompact,
+  type CurrencyAmountAggregates,
   type CurrencyOverviewResponse,
   type DisplayCurrency
 } from '../lib/currency'
@@ -86,7 +91,10 @@ const message = useMessage()
 // 看板显示币种由「设置 → 币种与汇率」决定，页面本身不提供 Tab，版式始终是同一套原版看板。
 const displayCurrency = ref<DisplayCurrency>('USD')
 const isCny = computed(() => displayCurrency.value === 'CNY')
+const dualCurrencyEnabled = ref(false)
 const cnyData = ref<CurrencyOverviewResponse | null>(null)
+// 双币开关开启且汇率数据就绪时生效；关闭时完全回到单币逻辑。
+const dualActive = computed(() => dualCurrencyEnabled.value && Boolean(cnyData.value))
 const today = new Date()
 const exporting = ref(false)
 const showAllMetrics = ref(window.innerWidth >= 1024)
@@ -118,6 +126,8 @@ const showDay = ref(false)
 const dayLoading = ref(false)
 const dayDate = ref('')
 const daySummary = ref<DaySummary | null>(null)
+const dayOtherSummary = ref<DaySummary | null>(null)
+const dayOtherAmounts = ref<Map<number, number | null>>(new Map())
 const dayTrades = ref<DayTrade[]>([])
 const showTradeDetail = ref(false)
 const detailTradeId = ref<number | null>(null)
@@ -184,8 +194,85 @@ const calendarTitle = computed(() => {
 })
 const dayTitle = computed(() => {
   if (!dayDate.value) return '当日详情'
-  return `${dayDate.value} ${weekdayLabel(dayDate.value)}${isCny.value ? ' · CNY' : ''}`
+  const suffix = dualActive.value ? ' · USD/CNY' : isCny.value ? ' · CNY' : ''
+  return `${dayDate.value} ${weekdayLabel(dayDate.value)}${suffix}`
 })
+const dashboardSubtitle = computed(() => {
+  if (dualActive.value) return '交易绩效、收益曲线、盈亏日历与复盘洞察 · USD/CNY 双币'
+  return isCny.value ? '交易绩效、收益曲线、盈亏日历与复盘洞察 · 人民币 CNY' : '交易绩效、收益曲线、盈亏日历与复盘洞察'
+})
+
+// ---------- 双币数据对照：与主币同一批交易、同一自然日严格配对 ----------
+const cnyAggregates = computed<CurrencyAmountAggregates | null>(() =>
+  cnyData.value
+    ? {
+        overview: cnyData.value.overview,
+        symbols: cnyData.value.symbols,
+        daily_series: cnyData.value.daily_series,
+        day_summaries: cnyData.value.day_summaries
+      }
+    : null
+)
+const usdAggregates = computed<CurrencyAmountAggregates | null>(() => cnyData.value?.usd || null)
+const primaryAggregates = computed(() => (isCny.value ? cnyAggregates.value : usdAggregates.value))
+const secondaryAggregates = computed(() => (isCny.value ? usdAggregates.value : cnyAggregates.value))
+const secondaryCurrency = computed<DisplayCurrency>(() => (isCny.value ? 'USD' : 'CNY'))
+const secondarySymbol = computed(() => (secondaryCurrency.value === 'CNY' ? '¥' : '$'))
+const otherOverview = computed(() => secondaryAggregates.value?.overview || null)
+const otherSymbolReturnMap = computed(
+  () => new Map((secondaryAggregates.value?.symbols || []).map((s) => [s.symbol, Number(s.total_return)]))
+)
+const otherDayReturnMap = computed(
+  () => new Map((secondaryAggregates.value?.daily_series || []).map((d) => [d.period, Number(d.total_return)]))
+)
+const monthOtherReturn = computed(() =>
+  (secondaryAggregates.value?.daily_series || [])
+    .filter((d) => d.period.startsWith(calendarMonth.value))
+    .reduce((sum, d) => sum + Number(d.total_return || 0), 0)
+)
+const otherEquityTrades = computed<EquityTrade[]>(() =>
+  (cnyData.value?.trades || []).map((t) => ({
+    id: t.id,
+    symbol: t.symbol,
+    direction: t.direction,
+    lots: Number(t.lots || 0),
+    entry_time: t.entry_time,
+    return_amount: isCny.value ? Number(t.usd_amount) : Number(t.return_amount),
+    result: t.result,
+    timeframe: t.timeframe,
+    trade_type: t.trade_type,
+    market_cycle: t.market_cycle,
+    patterns: t.patterns,
+    exit_type: t.exit_type
+  }))
+)
+const otherEquityScoped = computed(() => filterTradesInRange(otherEquityTrades.value, equityRange.value))
+const otherEquityPoints = computed(() => buildEquityPoints(otherEquityScoped.value, equityGranularity.value))
+const otherEquityValues = computed(() => otherEquityPoints.value.map((p) => p.value))
+const otherEquityNet = computed(() =>
+  otherEquityPoints.value.length ? otherEquityPoints.value[otherEquityPoints.value.length - 1].value : 0
+)
+const otherEquityDrawdown = computed(() => computeDrawdownStats(otherEquityPoints.value))
+
+function dualRef(value: number | null | undefined) {
+  return formatDualCurrencyRef(value, secondaryCurrency.value)
+}
+function dualPlain(value: number | null | undefined) {
+  return formatSignedSymbol(value, secondarySymbol.value)
+}
+function otherSymbolReturn(symbol: string) {
+  return otherSymbolReturnMap.value.get(symbol) ?? 0
+}
+function tradeOtherRef(id: number): string {
+  if (!dayOtherAmounts.value.has(id)) return '—'
+  return dualPlain(dayOtherAmounts.value.get(id))
+}
+function symbolRowTitle(item: SymbolStat) {
+  const base = `${item.symbol} · ${item.trades} 笔 · 胜率 ${symbolWinRate(item).toFixed(0)}%`
+  return dualActive.value
+    ? `${base} · 主币 ${money(item.total_return)} / 副币 ${dualPlain(otherSymbolReturn(item.symbol))}`
+    : base
+}
 const calendarDays = computed(() => {
   const [year, month] = calendarMonth.value.split('-').map(Number)
   const first = new Date(year, month - 1, 1)
@@ -198,6 +285,7 @@ const calendarDays = computed(() => {
     const date = new Date(year, month - 1, index - offset + 1)
     const key = toDateKey(date)
     const item = items.get(key)
+    const otherAmount = item && dualActive.value ? (otherDayReturnMap.value.get(key) ?? 0) : 0
     return {
       key,
       day: date.getDate(),
@@ -205,6 +293,9 @@ const calendarDays = computed(() => {
       isToday: key === toDateKey(today),
       item,
       cellText: item ? formatDashboardCalendarAmount(item.total_return) : '',
+      otherAmount,
+      otherFull: item ? formatSignedSymbol(otherAmount, secondarySymbol.value) : '',
+      otherCompact: item ? formatSymbolCompact(otherAmount, secondarySymbol.value) : '',
       intensity: item ? Math.max(0.16, (Math.abs(Number(item.total_return)) / maxDailyReturn.value) * 0.72) : 0
     }
   })
@@ -278,11 +369,11 @@ function changeMonth(offset: number) {
   const [year, month] = calendarMonth.value.split('-').map(Number)
   calendarMonth.value = toMonthKey(new Date(year, month - 1 + offset, 1))
 }
-function dayHint(day: { key: string; item?: SeriesItem }) {
+function dayHint(day: { key: string; item?: SeriesItem; otherAmount?: number }) {
   const unit = isCny.value ? 'CNY ' : ''
-  return day.item
-    ? `${day.key} · ${day.item.trades} 笔 · ${unit}${money(day.item.total_return)}，点击查看详情`
-    : `${day.key} · 无交易`
+  if (!day.item) return `${day.key} · 无交易`
+  const base = `${day.key} · ${day.item.trades} 笔 · ${unit}${money(day.item.total_return)}`
+  return dualActive.value ? `${base} / ${dualPlain(day.otherAmount ?? 0)}，点击查看双币详情` : `${base}，点击查看详情`
 }
 function dayStyle(day: { item?: SeriesItem; intensity: number }) {
   if (!day.item) return undefined
@@ -295,11 +386,19 @@ async function openDay(key: string) {
   showDay.value = true
   dayLoading.value = true
   daySummary.value = null
+  dayOtherSummary.value = null
+  dayOtherAmounts.value = new Map()
   dayTrades.value = []
   const request = ++dayRequest
-  if (isCny.value && cnyData.value) {
-    daySummary.value = cnyData.value.day_summaries?.[key] || null
+  if (cnyData.value) {
+    daySummary.value = primaryAggregates.value?.day_summaries?.[key] || null
     dayTrades.value = (cnyData.value.day_trades || []).filter((t) => String(t.entry_time || '').slice(0, 10) === key)
+    if (dualActive.value) {
+      dayOtherSummary.value = secondaryAggregates.value?.day_summaries?.[key] || null
+      dayOtherAmounts.value = new Map(
+        (cnyData.value.day_trades || []).map((t) => [t.id, isCny.value ? t.usd_amount : t.return_amount])
+      )
+    }
     dayLoading.value = false
     return
   }
@@ -324,9 +423,9 @@ async function loadCalendar() {
   const request = ++calendarRequest
   calendarLoading.value = true
   const from = `${calendarMonth.value}-01`
-  if (isCny.value && cnyData.value) {
+  if (cnyData.value) {
     const to = `${nextMonthKey(calendarMonth.value)}-01`
-    series.value = (cnyData.value.daily_series || [])
+    series.value = (primaryAggregates.value?.daily_series || [])
       .filter((item) => item.period >= from && item.period < to)
       .sort((a, b) => b.period.localeCompare(a.period))
     calendarLoading.value = false
@@ -351,10 +450,12 @@ async function loadEquity() {
     equityFailed.value = true
   }
 }
-function applyCnyOverview(data: CurrencyOverviewResponse) {
+function applyCurrencyOverview(data: CurrencyOverviewResponse, main: DisplayCurrency) {
+  displayCurrency.value = main
   cnyData.value = data
-  overview.value = { ...overview.value, ...data.overview }
-  symbols.value = data.symbols || []
+  const agg = main === 'CNY' ? { overview: data.overview, symbols: data.symbols } : data.usd
+  overview.value = { ...overview.value, ...agg.overview }
+  symbols.value = agg.symbols || []
   equityFailed.value = false
   equityTrades.value = (data.trades || []).map((t) => ({
     id: t.id,
@@ -362,7 +463,7 @@ function applyCnyOverview(data: CurrencyOverviewResponse) {
     direction: t.direction,
     lots: Number(t.lots || 0),
     entry_time: t.entry_time,
-    return_amount: t.return_amount,
+    return_amount: main === 'CNY' ? Number(t.return_amount) : Number(t.usd_amount),
     result: t.result,
     timeframe: t.timeframe,
     trade_type: t.trade_type,
@@ -373,19 +474,33 @@ function applyCnyOverview(data: CurrencyOverviewResponse) {
   void loadCalendar()
 }
 
-function saveCachedCurrency(value: DisplayCurrency) {
+function saveCachedPrefs(currency: DisplayCurrency, dual: boolean) {
   try {
-    localStorage.setItem(DISPLAY_CURRENCY_CACHE_KEY, value)
+    localStorage.setItem(DISPLAY_CURRENCY_CACHE_KEY, currency)
+    localStorage.setItem(DUAL_CURRENCY_CACHE_KEY, dual ? '1' : '0')
   } catch {
     /* ignore */
   }
 }
 
-function readCachedCurrency(): DisplayCurrency {
+function readCachedPrefs(): { currency: DisplayCurrency; dual: boolean } {
   try {
-    return localStorage.getItem(DISPLAY_CURRENCY_CACHE_KEY) === 'CNY' ? 'CNY' : 'USD'
+    return {
+      currency: localStorage.getItem(DISPLAY_CURRENCY_CACHE_KEY) === 'CNY' ? 'CNY' : 'USD',
+      dual: localStorage.getItem(DUAL_CURRENCY_CACHE_KEY) === '1'
+    }
   } catch {
-    return 'USD'
+    return { currency: 'USD', dual: false }
+  }
+}
+
+async function loadOverviewMode(main: DisplayCurrency, data?: CurrencyOverviewResponse) {
+  try {
+    const payload = data || (await api.get<CurrencyOverviewResponse>('/currency/overview'))
+    applyCurrencyOverview(payload, main)
+  } catch (error) {
+    cnyData.value = null
+    message.error(error instanceof Error ? error.message : '折算数据加载失败')
   }
 }
 
@@ -404,46 +519,47 @@ async function loadUsd() {
 async function load() {
   loading.value = true
   try {
-    if (readCachedCurrency() === 'CNY') {
-      // 本地缓存提示为 CNY 时并行预取设置与折算数据，避免串行往返造成整页长转圈；最终以服务端设置为准。
+    const hint = readCachedPrefs()
+    if (hint.currency === 'CNY' || hint.dual) {
+      // 本地提示需要人民币或双币时并行预取设置与折算数据，避免串行往返造成整页长转圈；最终以服务端设置为准。
       const [settingsResult, overviewResult] = await Promise.allSettled([
-        api.get<{ settings: { display_currency?: string } }>('/currency/settings'),
+        api.get<{ settings: { display_currency?: string; dual_currency_enabled?: boolean } }>('/currency/settings'),
         api.get<CurrencyOverviewResponse>('/currency/overview')
       ])
-      const serverCurrency =
-        settingsResult.status === 'fulfilled' && settingsResult.value.settings?.display_currency === 'CNY'
-          ? 'CNY'
-          : 'USD'
-      displayCurrency.value = serverCurrency
-      saveCachedCurrency(serverCurrency)
-      if (serverCurrency === 'CNY') {
-        if (overviewResult.status === 'fulfilled') {
-          applyCnyOverview(overviewResult.value)
-        } else {
-          message.error(
-            overviewResult.reason instanceof Error ? overviewResult.reason.message : '人民币折算数据加载失败'
-          )
+      if (settingsResult.status === 'fulfilled') {
+        const s = settingsResult.value.settings || {}
+        const main: DisplayCurrency = s.display_currency === 'CNY' ? 'CNY' : 'USD'
+        const dual = s.dual_currency_enabled === true
+        displayCurrency.value = main
+        dualCurrencyEnabled.value = dual
+        saveCachedPrefs(main, dual)
+        if (main === 'CNY' || dual) {
+          if (overviewResult.status === 'fulfilled') {
+            applyCurrencyOverview(overviewResult.value, main)
+          } else {
+            await loadOverviewMode(main)
+          }
+          return
         }
-        return
       }
     } else {
       try {
-        const settingRes = await api.get<{ settings: { display_currency?: string } }>('/currency/settings')
-        const nextCurrency: DisplayCurrency = settingRes.settings?.display_currency === 'CNY' ? 'CNY' : 'USD'
-        displayCurrency.value = nextCurrency
-        saveCachedCurrency(nextCurrency)
-        if (nextCurrency === 'CNY') {
-          try {
-            const data = await api.get<CurrencyOverviewResponse>('/currency/overview')
-            applyCnyOverview(data)
-          } catch (error) {
-            cnyData.value = null
-            message.error(error instanceof Error ? error.message : '人民币折算数据加载失败')
-          }
+        const settingRes = await api.get<{
+          settings: { display_currency?: string; dual_currency_enabled?: boolean }
+        }>('/currency/settings')
+        const s = settingRes.settings || {}
+        const main: DisplayCurrency = s.display_currency === 'CNY' ? 'CNY' : 'USD'
+        const dual = s.dual_currency_enabled === true
+        displayCurrency.value = main
+        dualCurrencyEnabled.value = dual
+        saveCachedPrefs(main, dual)
+        if (main === 'CNY' || dual) {
+          await loadOverviewMode(main)
           return
         }
       } catch {
         displayCurrency.value = 'USD'
+        dualCurrencyEnabled.value = false
       }
     }
 
@@ -453,10 +569,12 @@ async function load() {
   }
 }
 
-// 多标签页/跨页同步：若设置页已在同一浏览器改了币种，回到本标签页时自动按新币种刷新。
+// 多标签页/跨页同步：若设置页已在同一浏览器改了币种或双币开关，回到本标签页时自动刷新。
 function syncCurrencyFromCache() {
-  const cached = readCachedCurrency()
-  if (cached !== displayCurrency.value && !loading.value) void load()
+  const cached = readCachedPrefs()
+  if ((cached.currency !== displayCurrency.value || cached.dual !== dualCurrencyEnabled.value) && !loading.value) {
+    void load()
+  }
 }
 
 watch(calendarMonth, loadCalendar)
@@ -474,20 +592,21 @@ onBeforeUnmount(() => {
     <header class="page-head">
       <div>
         <h1>数据看板</h1>
-        <p>
-          {{ isCny ? '交易绩效、收益曲线、盈亏日历与复盘洞察 · 人民币 CNY' : '交易绩效、收益曲线、盈亏日历与复盘洞察' }}
-        </p>
+        <p>{{ dashboardSubtitle }}</p>
       </div>
     </header>
     <div v-if="loading" class="loading-center"><n-spin size="large" /></div>
     <template v-else>
-      <div class="dashboard-export" :class="{ 'is-exporting': exporting }">
+      <div class="dashboard-export" :class="{ 'is-exporting': exporting, 'dashboard-dual': dualActive }">
         <div class="metrics-overview">
           <div class="metric-grid" :class="{ 'show-all': showAllMetrics }">
             <div class="panel metric-card core">
               <div class="metric-label">总盈亏</div>
               <div class="metric-value" :class="signClass(overview.total_return)">
                 {{ money(overview.total_return) }}
+              </div>
+              <div v-if="dualActive && otherOverview" class="dual-amount-chip">
+                {{ dualRef(otherOverview.total_return) }}
               </div>
               <div class="metric-note">共 {{ overview.total || 0 }} 笔交易</div>
             </div>
@@ -506,6 +625,9 @@ onBeforeUnmount(() => {
             <div class="panel metric-card core">
               <div class="metric-label">单笔期望</div>
               <div class="metric-value" :class="signClass(overview.expectancy)">{{ money(overview.expectancy) }}</div>
+              <div v-if="dualActive && otherOverview" class="dual-amount-chip">
+                {{ dualRef(otherOverview.expectancy) }}
+              </div>
               <div class="metric-note">平均每笔交易结果</div>
             </div>
             <div class="panel metric-card extra">
@@ -545,18 +667,26 @@ onBeforeUnmount(() => {
           <div class="dashboard-insights panel">
             <div>
               <span>最佳单笔</span><strong class="positive">{{ money(overview.best_trade) }}</strong>
+              <small v-if="dualActive && otherOverview" class="dual-sub">{{ dualRef(otherOverview.best_trade) }}</small>
             </div>
             <div>
               <span>最差单笔</span><strong class="negative">{{ money(overview.worst_trade) }}</strong>
+              <small v-if="dualActive && otherOverview" class="dual-sub">{{
+                dualRef(otherOverview.worst_trade)
+              }}</small>
             </div>
             <div>
               <span>{{ calendarTitle }}盈亏</span
               ><strong :class="signClass(monthReturn)">{{ money(monthReturn) }}</strong
               ><small>{{ monthTrades }} 笔交易</small>
+              <small v-if="dualActive" class="dual-sub">{{ dualRef(monthOtherReturn) }}</small>
             </div>
             <div>
               <span>表现最佳品种</span><strong>{{ bestSymbol?.symbol || '—' }}</strong
               ><small v-if="bestSymbol">{{ money(bestSymbol.total_return) }}</small>
+              <small v-if="dualActive && bestSymbol" class="dual-sub">
+                {{ dualRef(otherSymbolReturn(bestSymbol.symbol)) }}
+              </small>
             </div>
           </div>
         </div>
@@ -597,6 +727,7 @@ onBeforeUnmount(() => {
             <div class="equity-stats">
               <div class="equity-stat">
                 <span>区间净盈亏</span><strong :class="signClass(equityNet)">{{ money(equityNet) }}</strong
+                ><small v-if="dualActive" class="dual-sub">{{ dualRef(otherEquityNet) }}</small
                 ><small
                   >{{ equityScoped.length }} 笔 · 胜 {{ equityOutcome.wins }} / 败 {{ equityOutcome.losses }}</small
                 >
@@ -606,7 +737,10 @@ onBeforeUnmount(() => {
                 ><strong :class="equityDrawdown.maxAmount > 0 ? 'negative' : ''">{{
                   equityDrawdown.maxAmount > 0 ? money(-equityDrawdown.maxAmount) : '0.00'
                 }}</strong
-                ><small v-if="equityDrawdown.maxAmount > 0"
+                ><small v-if="dualActive" class="dual-sub">
+                  副币 {{ dualPlain(equityDrawdown.maxAmount > 0 ? -otherEquityDrawdown.maxAmount : 0) }}
+                </small>
+                <small v-if="equityDrawdown.maxAmount > 0"
                   >{{ shortDate(equityDrawdown.peakDate) }} → {{ shortDate(equityDrawdown.troughDate) }} · 高点
                   {{ money(equityDrawdown.maxPeak) }}</small
                 ><small v-else>区间内没有出现回撤</small>
@@ -629,7 +763,13 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div class="equity-body">
-              <EquityChart :points="equityPoints" :granularity="equityGranularity" :positive="equityNet >= 0" />
+              <EquityChart
+                :points="equityPoints"
+                :granularity="equityGranularity"
+                :positive="equityNet >= 0"
+                :secondary-values="dualActive ? otherEquityValues : []"
+                :secondary-label="dualActive ? secondaryCurrency : ''"
+              />
             </div>
           </template>
           <div v-else class="empty-box equity-empty">
@@ -652,7 +792,10 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="content-grid">
-          <div class="panel calendar-panel" :class="{ 'calendar-cny': isCny }">
+          <div
+            class="panel calendar-panel"
+            :class="{ 'calendar-cny': isCny && !dualActive, 'calendar-dual': dualActive }"
+          >
             <div class="panel-head calendar-head">
               <div>
                 <h3>盈亏日历</h3>
@@ -687,8 +830,20 @@ onBeforeUnmount(() => {
                   :title="dayHint(day)"
                   @click="openDay(day.key)"
                 >
-                  <span>{{ day.day }}</span><strong v-if="day.item">{{ day.cellText }}</strong
-                  ><small v-if="day.item">{{ day.item.trades }} 笔</small>
+                  <template v-if="dualActive && day.item">
+                    <div class="dual-cell-head">
+                      <span>{{ day.day }}</span><small>{{ day.item.trades }}笔</small>
+                    </div>
+                    <strong class="dual-cell-main">{{ day.cellText }}</strong>
+                    <small class="dual-cell-other">
+                      <span class="other-full">{{ day.otherFull }}</span>
+                      <span class="other-compact">{{ day.otherCompact }}</span>
+                    </small>
+                  </template>
+                  <template v-else>
+                    <span>{{ day.day }}</span><strong v-if="day.item">{{ day.cellText }}</strong
+                    ><small v-if="day.item">{{ day.item.trades }} 笔</small>
+                  </template>
                 </button>
               </div>
               <div class="calendar-legend">
@@ -703,15 +858,14 @@ onBeforeUnmount(() => {
               <span class="subtle">按交易次数</span>
             </div>
             <div class="symbol-list">
-              <div
-                v-for="item in symbols"
-                :key="item.symbol"
-                class="symbol-row"
-                :title="`${item.symbol} · ${item.trades} 笔 · 胜率 ${symbolWinRate(item).toFixed(0)}%`"
-              >
+              <div v-for="item in symbols" :key="item.symbol" class="symbol-row" :title="symbolRowTitle(item)">
                 <strong>{{ item.symbol }}</strong><span>{{ item.trades }} 笔</span
                 ><span class="symbol-win">{{ symbolWinRate(item).toFixed(0) }}%</span
-                ><b :class="signClass(item.total_return)">{{ money(item.total_return) }}</b
+                ><b :class="signClass(item.total_return)"
+                  ><span>{{ money(item.total_return) }}</span
+                  ><small v-if="dualActive" class="symbol-dual-sub">{{
+                    formatSymbolCompact(otherSymbolReturn(item.symbol), secondarySymbol)
+                  }}</small></b
                 ><small>RR {{ ratio(item.avg_rr) }}</small>
               </div>
               <div v-if="!symbols.length" class="empty-box"><strong>暂无品种数据</strong></div>
@@ -741,6 +895,9 @@ onBeforeUnmount(() => {
           <div>
             <span>净盈亏</span
             ><strong :class="signClass(daySummary.total_return)">{{ money(daySummary.total_return) }}</strong>
+            <small v-if="dualActive && dayOtherSummary" class="dual-modal-sub">
+              {{ dualPlain(dayOtherSummary.total_return) }}
+            </small>
           </div>
           <div>
             <span>总手数</span><strong>{{ Number(daySummary.total_lots || 0).toFixed(2) }}</strong>
@@ -748,6 +905,9 @@ onBeforeUnmount(() => {
           <div>
             <span>平均每笔</span
             ><strong :class="signClass(daySummary.expectancy)">{{ money(daySummary.expectancy) }}</strong>
+            <small v-if="dualActive && dayOtherSummary" class="dual-modal-sub">
+              {{ dualPlain(dayOtherSummary.expectancy) }}
+            </small>
           </div>
           <div>
             <span>平均风险/回报比</span><strong>{{ ratio(daySummary.avg_rr) }}</strong>
@@ -758,6 +918,9 @@ onBeforeUnmount(() => {
               ><b class="positive">{{ money(daySummary.best_trade) }}</b> /
               <b class="negative">{{ money(daySummary.worst_trade) }}</b></strong
             >
+            <small v-if="dualActive && dayOtherSummary" class="dual-modal-sub">
+              {{ dualPlain(dayOtherSummary.best_trade) }} / {{ dualPlain(dayOtherSummary.worst_trade) }}
+            </small>
           </div>
         </div>
         <div class="day-trade-list">
@@ -783,6 +946,7 @@ onBeforeUnmount(() => {
               }}</b>
             </div>
             <div class="day-trade-meta">
+              <span v-if="dualActive" class="dual-trade-ref">{{ tradeOtherRef(trade.id) }}</span>
               <span>{{ splitTimeframes(trade.timeframe).join(' / ') || '—' }}</span>
               <span v-if="trade.exit_type">出场：{{ trade.exit_type }}</span>
               <span>RR {{ ratio(trade.effective_rr ?? trade.risk_reward_ratio) }}</span>
@@ -791,7 +955,8 @@ onBeforeUnmount(() => {
           <div v-if="!dayTrades.length" class="empty-box compact"><strong>当天没有交易</strong></div>
         </div>
         <p v-if="dayTrades.length" class="day-hint">点击任意一笔在当前页查看完整详情与 AI 指正</p>
-        <p v-if="isCny" class="day-hint">金额已折算为人民币（CNY）；单笔详情显示原始 USD 金额。</p>
+        <p v-if="dualActive" class="day-hint">双币对照（副币带 ¥ / $ 符号）；单笔详情显示原始 USD 金额。</p>
+        <p v-else-if="isCny" class="day-hint">金额已折算为人民币（CNY）；单笔详情显示原始 USD 金额。</p>
       </template>
     </n-modal>
     <TradeDetailDialog v-model:show="showTradeDetail" :trade-id="detailTradeId" />
@@ -814,6 +979,131 @@ onBeforeUnmount(() => {
   .calendar-cny .calendar-day > strong {
     font-size: 8px;
     letter-spacing: -0.15px;
+  }
+}
+
+/* ---------- 双币种展示（仅在开关开启时渲染与生效） ---------- */
+.dual-amount-chip {
+  display: inline-block;
+  align-self: flex-start;
+  margin: 4px 0 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent, #2f5d8a) 10%, transparent);
+  color: var(--accent, #2f5d8a);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dashboard-dual .dashboard-insights small.dual-sub,
+.dashboard-dual .equity-stat > small.dual-sub {
+  color: var(--accent, #2f5d8a);
+  font-size: 11px;
+  font-weight: 600;
+}
+.dual-modal-sub {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent, #2f5d8a);
+  font-variant-numeric: tabular-nums;
+}
+.day-trade-meta .dual-trade-ref {
+  color: var(--accent, #2f5d8a);
+  font-weight: 600;
+}
+
+/* 双币日历小格：日期+笔数、主币金额、副币金额三行分布 */
+.calendar-dual .calendar-day {
+  min-height: 78px;
+  justify-content: space-between;
+}
+.dual-cell-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+.dual-cell-head > span {
+  font:
+    600 10px ui-monospace,
+    monospace;
+  color: var(--text-2);
+}
+.dual-cell-head > small {
+  font-size: 9px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.calendar-dual .calendar-day > strong.dual-cell-main {
+  margin-top: 4px;
+  font:
+    700 12px ui-monospace,
+    monospace;
+  line-height: 1.2;
+  letter-spacing: -0.1px;
+}
+.dual-cell-other {
+  display: block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dual-cell-other .other-compact {
+  display: none;
+}
+
+/* 品种行桌面附副币小字 */
+@media (min-width: 721px) {
+  .dashboard-dual .symbol-row b {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    line-height: 1.2;
+  }
+  .symbol-dual-sub {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--accent, #2f5d8a);
+  }
+}
+@media (max-width: 720px) {
+  .symbol-dual-sub {
+    display: none;
+  }
+  .calendar-dual .calendar-day {
+    min-height: 70px;
+    padding: 5px 2.5px;
+    gap: 2px;
+  }
+  .dual-cell-head > small {
+    display: none;
+  }
+  .dual-cell-head > span {
+    font-size: 11px;
+  }
+  .calendar-dual .calendar-day > strong.dual-cell-main {
+    margin-top: 2px;
+    font-size: 7.5px;
+    letter-spacing: -0.2px;
+  }
+  .dual-cell-other {
+    margin-top: 1px;
+    font-size: 8.5px;
+  }
+  .dual-cell-other .other-full {
+    display: none;
+  }
+  .dual-cell-other .other-compact {
+    display: inline;
   }
 }
 </style>
