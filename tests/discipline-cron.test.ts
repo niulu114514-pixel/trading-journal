@@ -1,9 +1,8 @@
-import { applyD1Migrations, env } from 'cloudflare:test'
+import { applyD1Migrations, env, SELF } from 'cloudflare:test'
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   AUTO_REVIEW_NEURON_GUARD,
   autoReviewTargetDate,
-  cronToAutoTimeSlot,
   maybeRunScheduledDisciplineReview
 } from '../src/services/discipline-cron'
 import { recordAiUsage } from '../src/services/ai-usage'
@@ -18,11 +17,8 @@ declare module 'cloudflare:test' {
 }
 
 function fakeCtx(): ExecutionContext {
-  const pending: Promise<unknown>[] = []
   return {
-    waitUntil(p: Promise<unknown>) {
-      pending.push(p)
-    },
+    waitUntil() {},
     passThroughOnException() {},
     props: {}
   } as unknown as ExecutionContext
@@ -36,7 +32,7 @@ async function insertTradeOn(date: string) {
     .run()
 }
 
-describe('scheduled auto discipline review', () => {
+describe('scheduled auto discipline review (reuses existing 02:00 Beijing backup cron)', () => {
   beforeEach(async () => {
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS)
     await env.DB.batch([
@@ -48,49 +44,41 @@ describe('scheduled auto discipline review', () => {
     ])
   })
 
-  it('maps cron slots and computes Beijing target date correctly across midnight boundaries', () => {
-    expect(cronToAutoTimeSlot('30 22 * * *')).toBe('06:30')
-    expect(cronToAutoTimeSlot('30 15 * * *')).toBe('23:30')
-    expect(cronToAutoTimeSlot('0 18 * * *')).toBeNull()
-    // UTC 2026-12-26 22:30 = 北京 2026-12-27 06:30 → 复盘昨日 2026-12-26
-    expect(autoReviewTargetDate(new Date('2026-12-26T22:30:00Z'), '06:30')).toBe('2026-12-26')
-    // UTC 2026-12-26 15:30 = 北京 2026-12-26 23:30 → 复盘当天 2026-12-26
-    expect(autoReviewTargetDate(new Date('2026-12-26T15:30:00Z'), '23:30')).toBe('2026-12-26')
+  it('computes previous trading day in Beijing for 02:00 cron across UTC midnight boundaries', () => {
+    // UTC 2026-12-26 18:00 = 北京 2026-12-27 02:00 → 复盘刚结束的昨日 2026-12-26
+    expect(autoReviewTargetDate(new Date('2026-12-26T18:00:00Z'))).toBe('2026-12-26')
+    // UTC 2026-12-31 18:00 = 北京 2027-01-01 02:00 → 跨年昨日 2026-12-31
+    expect(autoReviewTargetDate(new Date('2026-12-31T18:00:00Z'))).toBe('2026-12-31')
   })
 
-  it('defaults auto_daily_review_enabled to false and respects time slot, existing review and empty-day skips', async () => {
+  it('defaults auto_daily_review_enabled to false and skips empty days and days that already have a review', async () => {
     expect(DEFAULT_DISCIPLINE_SETTINGS.auto_daily_review_enabled).toBe(false)
     expect(DEFAULT_DISCIPLINE_SETTINGS.auto_mistake_tags_enabled).toBe(true)
     expect(DEFAULT_DISCIPLINE_SETTINGS.rule_check_enabled).toBe(true)
     expect(DEFAULT_DISCIPLINE_SETTINGS.trade_reminder_enabled).toBe(true)
 
-    const cron = '30 22 * * *'
-    const at = new Date('2026-12-26T22:30:00Z') // 目标日 2026-12-26
+    const at = new Date('2026-12-26T18:00:00Z') // 目标日 2026-12-26
 
     // 1. 默认关闭
-    const disabled = await maybeRunScheduledDisciplineReview(env as never, fakeCtx(), cron, at)
+    const disabled = await maybeRunScheduledDisciplineReview(env as never, fakeCtx(), at)
     expect(disabled).toEqual({ started: false, reason: 'disabled' })
 
-    // 2. 开启自动复盘后，不匹配的时间槽不触发
-    await saveDisciplineSettings(env.DB, { auto_daily_review_enabled: true, auto_daily_review_time: '06:30' })
-    const mismatch = await maybeRunScheduledDisciplineReview(env as never, fakeCtx(), '30 15 * * *', at)
-    expect(mismatch).toEqual({ started: false, reason: 'slot_mismatch' })
-
-    // 3. 目标日没有交易
-    const noTrade = await maybeRunScheduledDisciplineReview(env as never, fakeCtx(), cron, at)
+    // 2. 开启自动复盘，目标日没有交易
+    await saveDisciplineSettings(env.DB, { auto_daily_review_enabled: true })
+    const noTrade = await maybeRunScheduledDisciplineReview(env as never, fakeCtx(), at)
     expect(noTrade).toMatchObject({ started: false, reason: 'no_trades', date: '2026-12-26' })
 
-    // 4. 目标日已有复盘则跳过（不覆盖已有复盘和笔记）
+    // 3. 目标日已有复盘则跳过（不覆盖已有复盘和笔记）
     await insertTradeOn('2026-12-26')
     await env.DB.prepare(
       "INSERT INTO discipline_reviews (trade_date,status,summary,verdict,review_json,markdown) VALUES ('2026-12-26','completed','已有复盘','合规','{}','# 已有')"
     ).run()
-    const exists = await maybeRunScheduledDisciplineReview(env as never, fakeCtx(), cron, at)
+    const exists = await maybeRunScheduledDisciplineReview(env as never, fakeCtx(), at)
     expect(exists).toMatchObject({ started: false, reason: 'already_exists' })
   })
 
-  it('skips when daily Neurons usage hits quota guard and persists new settings via HTTP routes', async () => {
-    await saveDisciplineSettings(env.DB, { auto_daily_review_enabled: true, auto_daily_review_time: '06:30' })
+  it('skips when daily Neurons usage hits quota guard', async () => {
+    await saveDisciplineSettings(env.DB, { auto_daily_review_enabled: true })
     await insertTradeOn('2026-12-26')
     await recordAiUsage(env.DB, {
       model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
@@ -100,18 +88,11 @@ describe('scheduled auto discipline review', () => {
       success: true,
       estimated: false
     })
-    const guarded = await maybeRunScheduledDisciplineReview(
-      env as never,
-      fakeCtx(),
-      '30 22 * * *',
-      new Date('2026-12-26T22:30:00Z')
-    )
+    const guarded = await maybeRunScheduledDisciplineReview(env as never, fakeCtx(), new Date('2026-12-26T18:00:00Z'))
     expect(guarded).toMatchObject({ started: false, reason: 'quota_guard' })
   })
 
   it('reads/writes reminder and new discipline settings via authenticated HTTP endpoints', async () => {
-    // 直接验证路由逻辑（通过 SELF 需登录 cookie，这里先 setup owner）
-    const { SELF } = await import('cloudflare:test')
     const setup = await SELF.fetch('https://example.com/api/auth/setup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -120,7 +101,6 @@ describe('scheduled auto discipline review', () => {
     const cookie = setup.headers.get('set-cookie')?.split(';')[0] || ''
     const headers = { 'Content-Type': 'application/json', Cookie: cookie }
 
-    // 初始提醒为空但开关开启
     const r0 = await SELF.fetch('https://example.com/api/discipline/reminder', { headers })
     expect(r0.status).toBe(200)
     expect(await r0.json()).toMatchObject({ enabled: true, rules: [] })
@@ -148,24 +128,18 @@ describe('scheduled auto discipline review', () => {
     expect(r1.rules).toEqual(['每10分钟最多开2笔，超过暂停20分钟'])
     expect(r1.commitments).toContain('单笔止损后先深呼吸60秒')
 
-    // 关闭提醒开关后 reminder 返回 enabled=false
     const put = await SELF.fetch('https://example.com/api/discipline/settings', {
       method: 'PUT',
       headers,
-      body: JSON.stringify({
-        trade_reminder_enabled: false,
-        auto_daily_review_enabled: true,
-        auto_daily_review_time: '23:30'
-      })
+      body: JSON.stringify({ trade_reminder_enabled: false, auto_daily_review_enabled: true })
     })
     expect(put.status).toBe(200)
     const putBody = (await put.json()) as any
-    expect(putBody.auto_daily_review_time).toBe('23:30')
     expect(putBody.settings.auto_daily_review_enabled).toBe(true)
-    expect(putBody.settings.auto_daily_review_time).toBeUndefined() // settings 保持纯布尔
+    expect(typeof putBody.settings).toBe('object')
 
     const get = await (await SELF.fetch('https://example.com/api/discipline/settings', { headers })).json<any>()
-    expect(get.auto_daily_review_time).toBe('23:30')
+    expect(get.settings.auto_daily_review_enabled).toBe(true)
     expect(get.settings.trade_reminder_enabled).toBe(false)
 
     const r2 = await (await SELF.fetch('https://example.com/api/discipline/reminder', { headers })).json<any>()

@@ -36,8 +36,7 @@ export const disciplineSettingsPatchSchema = z
     auto_mistake_tags_enabled: z.boolean().optional(),
     rule_check_enabled: z.boolean().optional(),
     trade_reminder_enabled: z.boolean().optional(),
-    auto_daily_review_enabled: z.boolean().optional(),
-    auto_daily_review_time: z.enum(['06:30', '23:30']).optional()
+    auto_daily_review_enabled: z.boolean().optional()
   })
   .strict()
 
@@ -60,31 +59,15 @@ export async function readDisciplineSettings(db: D1Database): Promise<Discipline
   return merged as unknown as DisciplineSettings
 }
 
-export type AutoDailyReviewTime = '06:30' | '23:30'
-
-export async function readAutoDailyReviewTime(db: D1Database): Promise<AutoDailyReviewTime> {
-  try {
-    const row = await db
-      .prepare('SELECT config_value FROM app_config WHERE config_key=?')
-      .bind(SETTINGS_CONFIG_KEY)
-      .first<{ config_value: string }>()
-    const parsed = row?.config_value ? (JSON.parse(row.config_value) as Record<string, unknown>) : {}
-    return parsed.auto_daily_review_time === '23:30' ? '23:30' : '06:30'
-  } catch {
-    return '06:30'
-  }
-}
-
 export async function saveDisciplineSettings(db: D1Database, patch: unknown): Promise<DisciplineSettings> {
   const parsed = disciplineSettingsPatchSchema.parse(patch || {})
   const currentBooleans = await readDisciplineSettings(db)
-  const nextTime: AutoDailyReviewTime = parsed.auto_daily_review_time ?? (await readAutoDailyReviewTime(db))
   const next: DisciplineSettings = { ...currentBooleans }
   for (const key of Object.keys(DEFAULT_DISCIPLINE_SETTINGS) as Array<keyof DisciplineSettings>) {
     const val = (parsed as Record<string, unknown>)[key]
     if (typeof val === 'boolean') next[key] = val
   }
-  const stored = { ...next, auto_daily_review_time: nextTime }
+  const stored = next
   await db
     .prepare(
       `INSERT INTO app_config (config_key, config_value, description) VALUES (?, ?, '纪律复盘功能开关设置')
