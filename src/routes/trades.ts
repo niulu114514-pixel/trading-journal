@@ -54,8 +54,104 @@ export const tradeFieldsSchema = z.object({
 })
 
 const dailyChartSchema = z.object({
-  image_id: z.number().int().positive()
+  image_id: z.number().int().positive(),
+  label: z.string().trim().max(40).nullable().optional()
 })
+
+export interface DailyChartLink {
+  id: number
+  trade_date: string
+  image_id: number
+  image_url: string
+  sort_order: number
+  label: string | null
+}
+
+const DAILY_CHART_SELECT = 'SELECT id,trade_date,image_id,image_url,sort_order,label FROM daily_chart_images'
+
+export async function listDailyChartLinks(db: D1Database, date: string): Promise<DailyChartLink[]> {
+  const rows = await db
+    .prepare(`${DAILY_CHART_SELECT} WHERE trade_date=? ORDER BY id ASC`)
+    .bind(date)
+    .all<DailyChartLink>()
+  return rows.results || []
+}
+
+export async function listDailyChartLinksForDates(
+  db: D1Database,
+  dates: string[]
+): Promise<Record<string, DailyChartLink[]>> {
+  const unique = [...new Set(dates.filter(Boolean))]
+  if (!unique.length) return {}
+  const placeholders = unique.map(() => '?').join(',')
+  const rows = await db
+    .prepare(`${DAILY_CHART_SELECT} WHERE trade_date IN (${placeholders}) ORDER BY id ASC`)
+    .bind(...unique)
+    .all<DailyChartLink>()
+  const grouped: Record<string, DailyChartLink[]> = {}
+  for (const row of rows.results || []) (grouped[row.trade_date] ||= []).push(row)
+  return grouped
+}
+
+type ImageRow = { id: number; key: string; storage: string; tg_file_id: string | null; public_id: string | null }
+
+function imageDisplayUrl(image: ImageRow): string {
+  return image.public_id
+    ? `/i/${image.public_id}`
+    : image.storage === 'r2'
+      ? `/api/image/r2/${encodeURIComponent(image.key)}`
+      : `/api/image/tg/${encodeURIComponent(image.tg_file_id || image.key)}`
+}
+
+async function readImageById(db: D1Database, imageId: number): Promise<ImageRow | null> {
+  return db.prepare('SELECT id,key,storage,tg_file_id,public_id FROM images WHERE id=?').bind(imageId).first<ImageRow>()
+}
+
+/** 向某天追加一张 K 线关联（同一图片重复添加时直接忽略，不重复插入）。 */
+export async function appendDailyChartLink(
+  db: D1Database,
+  date: string,
+  imageId: number,
+  label?: string | null
+): Promise<{ ok: true; added: boolean; charts: DailyChartLink[] } | { ok: false; status: 404; error: string }> {
+  const image = await readImageById(db, imageId)
+  if (!image) return { ok: false, status: 404, error: '图片不存在或已删除' }
+  const cleanLabel = label ? String(label).trim().slice(0, 40) || null : null
+  const existing = await db
+    .prepare('SELECT id FROM daily_chart_images WHERE trade_date=? AND image_id=?')
+    .bind(date, image.id)
+    .first<{ id: number }>()
+  if (existing) return { ok: true, added: false, charts: await listDailyChartLinks(db, date) }
+  const maxRow = await db
+    .prepare('SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM daily_chart_images WHERE trade_date=?')
+    .bind(date)
+    .first<{ max_order: number }>()
+  const nextOrder = Number(maxRow?.max_order ?? -1) + 1
+  await db
+    .prepare('INSERT INTO daily_chart_images (trade_date,image_id,image_url,sort_order,label) VALUES (?,?,?,?,?)')
+    .bind(date, image.id, imageDisplayUrl(image), nextOrder, cleanLabel)
+    .run()
+  return { ok: true, added: true, charts: await listDailyChartLinks(db, date) }
+}
+
+/** 清空某天原有关联后写入一张（旧版客户端覆盖语义）。先校验图片存在再删旧关联。 */
+export async function replaceDailyChartLinks(
+  db: D1Database,
+  date: string,
+  imageId: number,
+  label?: string | null
+): Promise<{ ok: true; charts: DailyChartLink[] } | { ok: false; status: 404; error: string }> {
+  const image = await readImageById(db, imageId)
+  if (!image) return { ok: false, status: 404, error: '图片不存在或已删除' }
+  const cleanLabel = label ? String(label).trim().slice(0, 40) || null : null
+  await db.batch([
+    db.prepare('DELETE FROM daily_chart_images WHERE trade_date=?').bind(date),
+    db
+      .prepare('INSERT INTO daily_chart_images (trade_date,image_id,image_url,sort_order,label) VALUES (?,?,?,0,?)')
+      .bind(date, image.id, imageDisplayUrl(image), cleanLabel)
+  ])
+  return { ok: true, charts: await listDailyChartLinks(db, date) }
+}
 
 type TradeRouteDependencies = {
   updateMonthlyStats(db: D1Database, entryTime: string | null): Promise<void>
@@ -85,46 +181,52 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
 
   app.get('/api/daily-charts/:date', async (context) => {
     const tradeDate = context.req.param('date')
-    if (!isCalendarDate(tradeDate)) return context.json({ error: '日期必须使用有效的 YYYY-MM-DD 格式' }, 400)
-    const chart = await context.env.DB.prepare(
-      'SELECT id,trade_date,image_id,image_url,created_at,updated_at FROM daily_chart_images WHERE trade_date=?'
-    )
-      .bind(tradeDate)
-      .first<Record<string, unknown>>()
-    return context.json({ chart: chart || null })
+    if (!isCalendarDate(tradeDate)) return context.json({ error: '日期必须使用有效的 YYYY-MM-DD 日期' }, 400)
+    const charts = await listDailyChartLinks(context.env.DB, tradeDate)
+    return context.json({ charts, chart: charts[0] || null })
   })
 
-  app.put('/api/daily-charts/:date', async (context) => {
+  // 追加一张关联（多图模式默认入口）。
+  app.post('/api/daily-charts/:date', async (context) => {
     const tradeDate = context.req.param('date')
-    if (!isCalendarDate(tradeDate)) return context.json({ error: '日期必须使用有效的 YYYY-MM-DD 格式' }, 400)
+    if (!isCalendarDate(tradeDate)) return context.json({ error: '日期必须使用有效的 YYYY-MM-DD 日期' }, 400)
     const parsed = dailyChartSchema.safeParse(await context.req.json().catch(() => null))
     if (!parsed.success) return context.json({ error: '请选择已上传的图片' }, 400)
-    const image = await context.env.DB.prepare('SELECT id,key,storage,tg_file_id,public_id FROM images WHERE id=?')
-      .bind(parsed.data.image_id)
-      .first<{ id: number; key: string; storage: string; tg_file_id: string | null; public_id: string | null }>()
-    if (!image) return context.json({ error: '图片不存在或已删除' }, 404)
-    const imageUrl = image.public_id
-      ? `/i/${image.public_id}`
-      : image.storage === 'r2'
-        ? `/api/image/r2/${encodeURIComponent(image.key)}`
-        : `/api/image/tg/${encodeURIComponent(image.tg_file_id || image.key)}`
-    await context.env.DB.prepare(
-      `INSERT INTO daily_chart_images (trade_date,image_id,image_url) VALUES (?,?,?)
-       ON CONFLICT(trade_date) DO UPDATE SET image_id=excluded.image_id,image_url=excluded.image_url,updated_at=datetime('now')`
+    const result = await appendDailyChartLink(context.env.DB, tradeDate, parsed.data.image_id, parsed.data.label)
+    if (!result.ok) return context.json({ error: result.error }, result.status)
+    return context.json(
+      { success: true, added: result.added, charts: result.charts, chart: result.charts[0] || null },
+      result.added ? 201 : 200
     )
-      .bind(tradeDate, image.id, imageUrl)
+  })
+
+  // 兼容旧前端：PUT 仍是替换当日全部关联。
+  app.put('/api/daily-charts/:date', async (context) => {
+    const tradeDate = context.req.param('date')
+    if (!isCalendarDate(tradeDate)) return context.json({ error: '日期必须使用有效的 YYYY-MM-DD 日期' }, 400)
+    const parsed = dailyChartSchema.safeParse(await context.req.json().catch(() => null))
+    if (!parsed.success) return context.json({ error: '请选择已上传的图片' }, 400)
+    const result = await replaceDailyChartLinks(context.env.DB, tradeDate, parsed.data.image_id, parsed.data.label)
+    if (!result.ok) return context.json({ error: result.error }, result.status)
+    return context.json({ success: true, chart: result.charts[0] || null, charts: result.charts })
+  })
+
+  // 只移除某一张关联，图片仍保留在图床中。
+  app.delete('/api/daily-charts/:date/items/:itemId', async (context) => {
+    const tradeDate = context.req.param('date')
+    const itemId = Number(context.req.param('itemId'))
+    if (!isCalendarDate(tradeDate) || !Number.isInteger(itemId) || itemId <= 0) {
+      return context.json({ error: '参数无效' }, 400)
+    }
+    await context.env.DB.prepare('DELETE FROM daily_chart_images WHERE id=? AND trade_date=?')
+      .bind(itemId, tradeDate)
       .run()
-    const chart = await context.env.DB.prepare(
-      'SELECT id,trade_date,image_id,image_url,created_at,updated_at FROM daily_chart_images WHERE trade_date=?'
-    )
-      .bind(tradeDate)
-      .first<Record<string, unknown>>()
-    return context.json({ success: true, chart })
+    return context.json({ success: true, charts: await listDailyChartLinks(context.env.DB, tradeDate) })
   })
 
   app.delete('/api/daily-charts/:date', async (context) => {
     const tradeDate = context.req.param('date')
-    if (!isCalendarDate(tradeDate)) return context.json({ error: '日期必须使用有效的 YYYY-MM-DD 格式' }, 400)
+    if (!isCalendarDate(tradeDate)) return context.json({ error: '日期必须使用有效的 YYYY-MM-DD 日期' }, 400)
     await context.env.DB.prepare('DELETE FROM daily_chart_images WHERE trade_date=?').bind(tradeDate).run()
     return context.json({ success: true })
   })
@@ -173,14 +275,23 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
     const trades = await context.env.DB.prepare(
       `SELECT t.*,
         ${effectiveRiskRewardSql('t')} AS effective_rr,
-        dc.id AS daily_chart_id,dc.image_url AS daily_chart_image
+        (SELECT id FROM daily_chart_images WHERE trade_date=substr(t.entry_time,1,10) ORDER BY id ASC LIMIT 1) AS daily_chart_id,
+        (SELECT image_url FROM daily_chart_images WHERE trade_date=substr(t.entry_time,1,10) ORDER BY id ASC LIMIT 1) AS daily_chart_image
        FROM trades t
-       LEFT JOIN daily_chart_images dc ON dc.trade_date=substr(t.entry_time,1,10)
        ${whereSql} ORDER BY t.entry_time DESC LIMIT ? OFFSET ?`
     )
       .bind(...parameters, limit, (page - 1) * limit)
-      .all()
-    return context.json({ trades: trades.results, total: count?.total || 0, page, limit })
+      .all<Record<string, any>>()
+    // 一天多张 K 线不能用 LEFT JOIN（会把每笔交易重复成行）；按本页日期一次查出分组挂回。
+    const linksByDate = await listDailyChartLinksForDates(
+      context.env.DB,
+      trades.results.map((row) => String(row.entry_time || '').slice(0, 10))
+    )
+    const items = trades.results.map((row) => {
+      const links = linksByDate[String(row.entry_time || '').slice(0, 10)] || []
+      return { ...row, daily_chart_images: links, daily_chart_count: links.length }
+    })
+    return context.json({ trades: items, total: count?.total || 0, page, limit })
   })
 
   app.get('/api/trades/:id', async (context) => {
@@ -188,14 +299,15 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
     const trade = await context.env.DB.prepare(
       `SELECT t.*,
        ${effectiveRiskRewardSql('t')} AS effective_rr,
-       dc.id AS daily_chart_id,dc.image_url AS daily_chart_image
-       FROM trades t
-       LEFT JOIN daily_chart_images dc ON dc.trade_date=substr(t.entry_time,1,10) WHERE t.id=?`
+       (SELECT id FROM daily_chart_images WHERE trade_date=substr(t.entry_time,1,10) ORDER BY id ASC LIMIT 1) AS daily_chart_id,
+       (SELECT image_url FROM daily_chart_images WHERE trade_date=substr(t.entry_time,1,10) ORDER BY id ASC LIMIT 1) AS daily_chart_image
+       FROM trades t WHERE t.id=?`
     )
       .bind(id)
       .first<Record<string, unknown>>()
     if (!trade) return context.json({ error: 'Not found' }, 404)
-    return context.json(trade)
+    const links = await listDailyChartLinks(context.env.DB, String(trade.entry_time || '').slice(0, 10))
+    return context.json({ ...trade, daily_chart_images: links, daily_chart_count: links.length })
   })
 
   app.post('/api/trades', async (context) => {

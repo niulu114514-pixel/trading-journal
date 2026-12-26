@@ -21,7 +21,7 @@ import {
   storeImageBuffer
 } from '../routes/images'
 import { normalizeMistakeTags } from '../lib/trades'
-import { tradeFieldsSchema } from '../routes/trades'
+import { appendDailyChartLink, replaceDailyChartLinks, tradeFieldsSchema } from '../routes/trades'
 import { queryDisciplineReview } from '../routes/discipline'
 import { queryDisciplineOverview } from '../services/discipline-overview'
 import { rebuildMonth, updateMonthlyStats } from '../services/monthly-stats'
@@ -583,13 +583,20 @@ async function executeMcpMethod(
         if (!stored.ok) {
           return c.json(jsonRpcError(-32000, `Upload failed: ${stored.error}`, id), 400)
         }
-        await db
-          .prepare(
-            `INSERT INTO daily_chart_images (trade_date,image_id,image_url) VALUES (?,?,?)
-         ON CONFLICT(trade_date) DO UPDATE SET image_id=excluded.image_id,image_url=excluded.image_url,updated_at=datetime('now')`
-          )
-          .bind(tradeDate, stored.id, stored.url)
-          .run()
+        const label = params.label ? String(params.label).slice(0, 40) : null
+        const linked =
+          params.append === true
+            ? await appendDailyChartLink(db, tradeDate, Number(stored.id), label)
+            : await replaceDailyChartLinks(db, tradeDate, Number(stored.id), label)
+        if (!linked.ok) {
+          return c.json(jsonRpcError(-32000, linked.error, id), 400)
+        }
+        const charts = linked.charts.map((item) => ({
+          id: item.id,
+          image_id: item.image_id,
+          image_url: item.image_url,
+          label: item.label
+        }))
 
         return c.json(
           jsonRpcResult(
@@ -603,7 +610,13 @@ async function executeMcpMethod(
               tg_uploaded: stored.tg_uploaded || false,
               tg_error: stored.tg_error || null,
               trade_date: tradeDate,
-              note: '该日期的全部交易会共用此图；url 可在线查看、分享或嵌入'
+              append: params.append === true,
+              count: charts.length,
+              charts,
+              note:
+                params.append === true
+                  ? `已追加为 ${tradeDate} 的第 ${charts.length} 张关联 K 线图；当日全部交易共用这些图`
+                  : `已覆盖关联到 ${tradeDate}；如需保留多张请传 append: true`
             },
             id
           )

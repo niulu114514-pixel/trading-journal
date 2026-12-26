@@ -149,13 +149,15 @@ CREATE TABLE images (
   folder_id INTEGER REFERENCES image_folders(id) ON DELETE SET NULL);
 CREATE TABLE daily_chart_images (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  trade_date TEXT NOT NULL UNIQUE,
+  trade_date TEXT NOT NULL,
   image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
   image_url TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  label TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
-CREATE INDEX idx_daily_chart_images_date ON daily_chart_images(trade_date);
+CREATE INDEX idx_daily_chart_images_date ON daily_chart_images(trade_date, sort_order, id);
 CREATE TABLE share_links (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   token TEXT NOT NULL UNIQUE,

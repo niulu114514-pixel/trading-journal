@@ -50,12 +50,21 @@ async function uploadToTelegram(
     return form
   }
 
-  const photoResp = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
-    method: 'POST',
-    body: makeForm('photo')
-  })
-  const photoData = (await photoResp.json()) as any
-  if (photoData.ok) {
+  const sendPhotoOnce = async () => {
+    const resp = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
+      method: 'POST',
+      body: makeForm('photo')
+    })
+    return (await resp.json().catch(() => null)) as any
+  }
+  let photoData = await sendPhotoOnce()
+  // Telegram 限流（429）时按 retry_after 等待后重试一次，避免连续多张上传直接失败。
+  if (photoData && !photoData.ok && photoData.error_code === 429) {
+    const waitSec = Math.min(8, Math.max(1, Number(photoData.parameters?.retry_after || 2)))
+    await new Promise((resolve) => setTimeout(resolve, waitSec * 1000))
+    photoData = await sendPhotoOnce()
+  }
+  if (photoData?.ok) {
     const photos = photoData.result?.photo
     if (photos?.length) {
       return {
@@ -70,9 +79,9 @@ async function uploadToTelegram(
     method: 'POST',
     body: makeForm('document')
   })
-  const documentData = (await documentResp.json()) as any
+  const documentData = (await documentResp.json().catch(() => null)) as any
   if (!documentData.ok || !documentData.result?.document?.file_id) {
-    throw new Error(documentData.description || photoData.description || 'Telegram 上传失败')
+    throw new Error(documentData?.description || photoData?.description || 'Telegram 上传失败')
   }
   return {
     fileId: documentData.result.document.file_id,

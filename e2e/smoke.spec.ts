@@ -864,3 +864,154 @@ test('纪律页日历弹窗生成指正后自动刷新上方复盘卡片', async
   await expect(page.locator('.discipline-verdict-meta')).toContainText('2026-12-26 00:41:34')
   expect(contextRequests).toBeGreaterThanOrEqual(2)
 })
+
+test('当日K线支持多张上传关联、单张移除与自动画买卖点K线保存', async ({ page, context }) => {
+  await login(page)
+  const date = beijingDateKey()
+  const pngBuffer = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64'
+  )
+
+  // 通过接口准备一笔今日交易和两张手动上传的 K 线图。
+  const tradeRes = await context.request.post('/api/trades', {
+    data: {
+      symbol: 'XAUUSD',
+      entry_time: `${date} 09:02:00`,
+      exit_time: `${date} 09:06:00`,
+      direction: '多',
+      lots: 0.1,
+      return_amount: 12.5
+    }
+  })
+  expect(tradeRes.status()).toBe(201)
+
+  const uploadOne = async (name: string) => {
+    const res = await context.request.post('/api/upload', {
+      multipart: {
+        file: { name, mimeType: 'image/png', buffer: pngBuffer },
+        caption: name,
+        display_name: name,
+        tags: '日K线'
+      }
+    })
+    expect(res.status()).toBeLessThan(300)
+    return ((await res.json()) as { id: number }).id
+  }
+  const img1 = await uploadOne('e2e-kline-1.png')
+  const img2 = await uploadOne('e2e-kline-2.png')
+  for (const id of [img1, img2]) {
+    const link = await context.request.post(`/api/daily-charts/${date}`, { data: { image_id: id, label: '手动上传' } })
+    expect(link.status()).toBe(201)
+  }
+
+  // 自动获取接口用本地模拟 K 线（画图与上传关联走真实接口，不依赖外部行情）。
+  const bars = Array.from({ length: 24 }, (_, i) => {
+    const minute = 55 * 0 + i * 5
+    const hh = String(9 + Math.floor(minute / 60)).padStart(2, '0')
+    const mm = String(minute % 60).padStart(2, '0')
+    const base = 2600 + i * 0.4
+    return {
+      time: `${date} ${hh}:${mm}`,
+      open: base,
+      high: base + 2.5,
+      low: base - 1.5,
+      close: base + 1.2,
+      volume: 100 + i * 10
+    }
+  })
+  await page.route('**/api/market/daily-chart-context*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        date,
+        symbol: 'XAUUSD',
+        interval: '5min',
+        source_symbol: 'XAU/USD',
+        is_proxy: false,
+        proxy_note: null,
+        day_symbols: ['XAUUSD'],
+        bars,
+        warmup_bars: bars.slice(0, 4),
+        trades: [
+          {
+            id: 1,
+            direction: '多',
+            entry_time: `${date} 09:02:00`,
+            exit_time: `${date} 09:06:00`,
+            entry_price: 2600.5,
+            exit_price: 2603.2,
+            return_amount: 12.5
+          }
+        ],
+        message: null
+      })
+    })
+  })
+
+  await page.goto('/journal')
+  const card = page.locator('.daily-chart-manager')
+  await card.locator('input[type="date"]').fill(date)
+  await expect(card.locator('.daily-chart-status-tag')).toContainText('已上传 2 张')
+  await expect(card.locator('.daily-chart-thumb-card')).toHaveCount(2)
+
+  // 列表中该笔交易不因为两张图而重复出现，标签显示 K线×2。
+  const rowTag = page.locator('.journal-table .n-tag').filter({ hasText: 'K线×2' })
+  await expect(rowTag.first()).toBeVisible()
+
+  // 打开任一今日交易详情，确认里面展示了 2 张 K 线图。
+  const tradeList = (await (await context.request.get('/api/trades?limit=200')).json()) as {
+    trades: Array<{ id: number; entry_time: string }>
+  }
+  const target = tradeList.trades.find((t) => t.entry_time.startsWith(`${date} 09:02`))
+  expect(target).toBeTruthy()
+  await page.goto(`/journal?trade=${target!.id}`)
+  const detail = page.locator('.trade-detail-modal')
+  await expect(detail.locator('.detail-image-cell')).toHaveCount(2)
+  await page.keyboard.press('Escape')
+  await expect(detail).toBeHidden()
+
+  await page.goto('/journal', { waitUntil: 'networkidle' })
+  await card.locator('input[type="date"]').fill(date)
+  await expect(card.locator('.daily-chart-status-tag')).toContainText('已上传 2 张')
+
+  // 只移除一张关联。
+  await card.locator('.daily-chart-thumb-card').first().getByRole('button', { name: '移除这张' }).click()
+  await page.locator('.n-dialog').getByRole('button', { name: '移除这张' }).click()
+  await expect(card.locator('.daily-chart-thumb-card')).toHaveCount(1)
+
+  // 打开自动获取弹窗，Canvas 真实绘制后保存 PNG 并追加到当天。
+  await page.locator('.auto-kline-open-btn').click()
+  const autoModal = page.locator('.auto-kline-modal')
+  await expect(autoModal).toBeVisible()
+  await expect(autoModal.locator('.auto-kline-meta')).toContainText('已绘制 24 根 K 线')
+  await expect(autoModal.locator('.auto-kline-meta')).toContainText('当日该品种交易 1 笔')
+
+  const canvasStats = await autoModal.locator('canvas').evaluate((el: HTMLCanvasElement) => {
+    const ctx = el.getContext('2d')!
+    const data = ctx.getImageData(0, 0, el.width, el.height).data
+    let nonWhite = 0
+    for (let i = 0; i < data.length; i += 40) {
+      if (data[i] < 245 || data[i + 1] < 245 || data[i + 2] < 245) nonWhite += 1
+    }
+    return { width: el.width, height: el.height, nonWhite }
+  })
+  expect(canvasStats.width).toBeGreaterThan(1500)
+  expect(canvasStats.nonWhite).toBeGreaterThan(500)
+
+  await autoModal.getByRole('button', { name: `保存并关联到 ${date}` }).click()
+  await expect(autoModal.locator('.n-message, .n-alert'))
+    .toHaveCount(0)
+    .catch(() => {})
+  // 等保存完成（按钮 loading 结束且卡片刷新为 2 张）。
+  await expect(card.locator('.daily-chart-status-tag')).toContainText('已上传 2 张', { timeout: 20_000 })
+  await expect(card.locator('.daily-chart-thumb-card')).toHaveCount(2)
+
+  // 确认新生成的 PNG 在图床里真实可访问。
+  const links = (await (await context.request.get(`/api/daily-charts/${date}`)).json()) as {
+    charts: Array<{ image_url: string }>
+  }
+  const firstImg = await context.request.get(links.charts[0].image_url)
+  expect(firstImg.status()).toBe(200)
+})

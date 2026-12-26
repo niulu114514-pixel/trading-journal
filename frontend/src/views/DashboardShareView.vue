@@ -853,7 +853,7 @@ onMounted(load)
         <p v-if="dayTrades.length" class="day-hint">点击任意一笔在当前页弹出详情</p>
       </template>
     </n-modal>
-    <TradeDetailDialog v-model:show="showTradeDetail" :public-trade="selectedTrade" />
+    <TradeDetailDialog v-model:show="showTradeDetail" :public-trade="selectedTrade" :public-share-token="token" />
 
     <DashboardImageDialog
       v-model:show="showImageDialog"

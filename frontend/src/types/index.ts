@@ -21,6 +21,7 @@ export interface Trade {
   review?: string | null
   daily_chart_id?: number | null
   daily_chart_image?: string | null
+  daily_chart_count?: number
   created_at: string
   updated_at: string
 }

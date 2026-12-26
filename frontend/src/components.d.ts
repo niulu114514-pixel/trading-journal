@@ -12,6 +12,7 @@ export {}
 declare module 'vue' {
   export interface GlobalComponents {
     BreakdownList: typeof import('./components/BreakdownList.vue')['default']
+    DailyChartAutoModal: typeof import('./components/DailyChartAutoModal.vue')['default']
     DashboardAnalysis: typeof import('./components/DashboardAnalysis.vue')['default']
     DashboardImageDialog: typeof import('./components/DashboardImageDialog.vue')['default']
     DashboardShareDialog: typeof import('./components/DashboardShareDialog.vue')['default']
@@ -33,11 +34,13 @@ declare module 'vue' {
     NFormItemGi: typeof import('naive-ui')['NFormItemGi']
     NGrid: typeof import('naive-ui')['NGrid']
     NImage: typeof import('naive-ui')['NImage']
+    NImageGroup: typeof import('naive-ui')['NImageGroup']
     NInput: typeof import('naive-ui')['NInput']
     NInputNumber: typeof import('naive-ui')['NInputNumber']
     NModal: typeof import('naive-ui')['NModal']
     NPagination: typeof import('naive-ui')['NPagination']
     NRadio: typeof import('naive-ui')['NRadio']
+    NRadioButton: typeof import('naive-ui')['NRadioButton']
     NRadioGroup: typeof import('naive-ui')['NRadioGroup']
     NSelect: typeof import('naive-ui')['NSelect']
     NSpace: typeof import('naive-ui')['NSpace']

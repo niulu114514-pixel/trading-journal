@@ -23,6 +23,8 @@ const props = defineProps<{
   tradeId?: number | null
   /** 公开只读看板直接传入已加载的交易数据，不请求需要登录的详情/复盘接口。 */
   publicTrade?: TradeDetailData | null
+  /** 公开看板 token：提供后自动拉取当日全部 K 线关联图（一天多张）。 */
+  publicShareToken?: string
 }>()
 const emit = defineEmits<{
   (event: 'update:show', value: boolean): void
@@ -42,13 +44,33 @@ const visible = computed({
   set: (value: boolean) => emit('update:show', value)
 })
 const isPublic = computed(() => Boolean(props.publicTrade))
-const imageUrl = computed(() => {
-  const url = detail.value?.daily_chart_image
-  if (!url) return ''
-  // 公开页只展示无需登录的 /i/ 公开图或完整外链，避免匿名访问 /api/image/* 出现裂图。
-  if (isPublic.value && !url.startsWith('/i/') && !/^https?:\/\//.test(url)) return ''
-  return url
+const publicCharts = ref<string[]>([])
+const chartImages = computed<string[]>(() => {
+  const detailItem = detail.value
+  if (!detailItem) return []
+  let urls: string[] = []
+  if (isPublic.value) {
+    if (publicCharts.value.length) urls = [...publicCharts.value]
+    else if (detailItem.daily_chart_image) urls = [detailItem.daily_chart_image]
+    // 公开页只展示无需登录的 /i/ 公开图或完整外链，避免匿名访问 /api/image/* 出现裂图。
+    return urls.filter((url) => url.startsWith('/i/') || /^https?:\/\//.test(url))
+  }
+  const links = detailItem.daily_chart_images
+  if (Array.isArray(links) && links.length) {
+    urls = links.map((item) => (typeof item === 'string' ? item : String(item?.image_url || ''))).filter(Boolean)
+  } else if (detailItem.daily_chart_image) {
+    urls = [detailItem.daily_chart_image]
+  }
+  return urls
 })
+function imageLabel(index: number): string {
+  const links = detail.value?.daily_chart_images
+  if (Array.isArray(links) && links[index] && typeof links[index] !== 'string') {
+    const label = (links[index] as { label?: string | null }).label
+    if (label) return label
+  }
+  return chartImages.value.length > 1 ? `K线 ${index + 1}` : ''
+}
 const critique = computed<CritiqueItem | null>(() => {
   const id = detail.value?.id
   const list = dayReview.value?.review?.trades
@@ -110,11 +132,25 @@ async function loadDetail() {
   const seq = ++requestSeq
   detail.value = null
   dayReview.value = null
+  publicCharts.value = []
   failure.value = ''
   if (!props.show) return
   if (props.publicTrade) {
     detail.value = { ...props.publicTrade }
     loading.value = false
+    if (props.publicShareToken) {
+      try {
+        const date = props.publicTrade.entry_time.slice(0, 10)
+        const data = await api.get<{ charts?: Array<{ image_url: string }> }>(
+          `/public/dashboard-shares/${encodeURIComponent(props.publicShareToken)}/daily-charts?date=${encodeURIComponent(date)}`
+        )
+        if (seq === requestSeq && data.charts) {
+          publicCharts.value = data.charts.map((item) => item.image_url).filter(Boolean)
+        }
+      } catch {
+        /* 拉取失败回退到交易行上的单图字段 */
+      }
+    }
     return
   }
   const id = props.tradeId
@@ -150,7 +186,7 @@ async function analyzeDay() {
 }
 
 watch(
-  () => [props.show, props.tradeId, props.publicTrade],
+  () => [props.show, props.tradeId, props.publicTrade, props.publicShareToken],
   () => void loadDetail(),
   { immediate: true }
 )
@@ -224,15 +260,23 @@ watch(
         <span>复盘反馈</span>
         <p>{{ detail.review || '—' }}</p>
       </div>
-      <div v-if="imageUrl" class="detail-image">
-        <n-image
-          :src="imageUrl"
-          :preview-src="imageUrl"
-          width="100%"
-          object-fit="contain"
-          show-toolbar-tooltip
-          :img-props="{ alt: `${detail.entry_time?.slice(0, 10)} 全天K线走势` }"
-        /><span class="detail-image-hint">当日全部交易共用 · 点击图片放大查看</span>
+      <div v-if="chartImages.length" class="detail-image detail-image-multi">
+        <n-image-group>
+          <div class="detail-image-grid" :class="{ single: chartImages.length === 1 }">
+            <div v-for="(url, index) in chartImages" :key="`${url}-${index}`" class="detail-image-cell">
+              <n-image
+                :src="url"
+                :preview-src="url"
+                width="100%"
+                object-fit="contain"
+                show-toolbar-tooltip
+                :img-props="{ alt: `${detail.entry_time?.slice(0, 10)} K线走势 ${index + 1}` }"
+              />
+              <small v-if="imageLabel(index)" class="detail-image-caption">{{ imageLabel(index) }}</small>
+            </div>
+          </div>
+        </n-image-group>
+        <span class="detail-image-hint">当日 K 线 · 共 {{ chartImages.length }} 张 · 点击放大可左右切换</span>
       </div>
     </div>
   </n-modal>

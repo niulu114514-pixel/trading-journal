@@ -20,4 +20,6 @@ export interface TradeDetailData {
   trade_logic?: string | null
   review?: string | null
   daily_chart_image?: string | null
+  daily_chart_count?: number
+  daily_chart_images?: Array<{ id?: number; image_url?: string; label?: string | null } | string> | null
 }

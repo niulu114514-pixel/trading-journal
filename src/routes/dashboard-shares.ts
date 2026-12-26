@@ -137,7 +137,8 @@ export function registerDashboardShareRoutes(app: Hono<AppEnv>): void {
   const PUBLIC_TRADE_COLUMNS = `id,symbol,code,entry_time,exit_time,lots,entry_price,exit_price,direction,timeframe,
     trade_type,market_cycle,patterns,trade_logic,exit_type,return_amount,risk_reward_ratio,
     ${effectiveRiskRewardSql()} as effective_rr,result,review,created_at,updated_at,
-    (SELECT image_url FROM daily_chart_images WHERE trade_date=substr(entry_time,1,10) LIMIT 1) as daily_chart_image`
+    (SELECT image_url FROM daily_chart_images WHERE trade_date=substr(entry_time,1,10) ORDER BY id ASC LIMIT 1) as daily_chart_image,
+    (SELECT COUNT(*) FROM daily_chart_images WHERE trade_date=substr(entry_time,1,10)) as daily_chart_count`
   const NO_STORE = { 'Cache-Control': 'no-store' }
 
   // 新的公开页先取汇总（不含大段复盘日志），交易日志按页单独拉取。
@@ -243,6 +244,20 @@ export function registerDashboardShareRoutes(app: Hono<AppEnv>): void {
         .all()
     ])
     return context.json({ date, summary, trades: trades.results }, 200, NO_STORE)
+  })
+
+  // 公开只读当日全部 K 线关联图（支持一天多张），供分享看板详情弹窗翻页查看。
+  app.get('/api/public/dashboard-shares/:token/daily-charts', async (context) => {
+    const resolved = await resolvePublicShare(context.env.DB, context.req.param('token'))
+    if ('error' in resolved) return context.json({ error: resolved.error }, resolved.status)
+    const date = context.req.query('date')
+    if (!isValidDateKey(date)) return context.json({ error: 'date 必须是有效的 YYYY-MM-DD 日期' }, 400)
+    const rows = await context.env.DB.prepare(
+      'SELECT id,trade_date,image_id,image_url,label FROM daily_chart_images WHERE trade_date=? ORDER BY id ASC'
+    )
+      .bind(date)
+      .all()
+    return context.json({ date, charts: rows.results }, 200, NO_STORE)
   })
 
   // 旧版公开页依赖一次性返回全部交易与日志；保留给部署瞬间的旧页面缓存，新页面已改用 summary + trades 分页。

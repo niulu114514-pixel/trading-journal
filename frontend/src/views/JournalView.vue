@@ -8,6 +8,8 @@ import type { Trade } from '../types'
 import DashboardShareDialog from '../components/DashboardShareDialog.vue'
 import DashboardImageDialog from '../components/DashboardImageDialog.vue'
 import TradeDetailDialog from '../components/TradeDetailDialog.vue'
+import DailyChartAutoModal from '../components/DailyChartAutoModal.vue'
+import { uploadImageWithRetry } from '../lib/upload-image'
 import {
   DASHBOARD_IMAGE_OPTIONS,
   buildMonthList,
@@ -20,8 +22,10 @@ interface DailyChart {
   trade_date: string
   image_id: number
   image_url: string
-  created_at: string
-  updated_at: string
+  sort_order?: number
+  label?: string | null
+  created_at?: string
+  updated_at?: string
 }
 function localDateKey(date: Date) {
   const year = date.getFullYear(),
@@ -102,7 +106,8 @@ function exportImage(options: DashboardImageOptions) {
   })
 }
 const dailyChartDate = ref(localDateKey(yesterday)),
-  dailyChart = ref<DailyChart | null>(null),
+  dailyCharts = ref<DailyChart[]>([]),
+  showAutoChart = ref(false),
   loadingDailyChart = ref(false),
   uploadingDailyChart = ref(false),
   missingChartDates = ref<string[]>([])
@@ -320,67 +325,103 @@ function remove(row: Trade) {
     }
   })
 }
+const dailyChart = computed(() => dailyCharts.value[0] || null)
 async function loadDailyChart() {
   loadingDailyChart.value = true
   try {
-    const data = await api.get<{ chart: DailyChart | null }>(`/daily-charts/${dailyChartDate.value}`)
-    dailyChart.value = data.chart
+    const data = await api.get<{ charts?: DailyChart[]; chart: DailyChart | null }>(
+      `/daily-charts/${dailyChartDate.value}`
+    )
+    dailyCharts.value = data.charts || (data.chart ? [data.chart] : [])
+  } catch {
+    dailyCharts.value = []
   } finally {
     loadingDailyChart.value = false
   }
 }
-async function loadMissingChartDates() {
+async function loadMissingChartDates(jumpToFirst = false) {
   try {
     const data = await api.get<{ dates: string[] }>('/daily-charts/missing-dates')
     missingChartDates.value = data.dates || []
-    if (missingChartDates.value.length) dailyChartDate.value = missingChartDates.value[0]
+    // 只在首次进入页面时跳到第一个待补日期；上传/删除刷新列表时不打断用户正在操作的日期。
+    if (jumpToFirst && missingChartDates.value.length) dailyChartDate.value = missingChartDates.value[0]
   } catch {
     /* 接口不可用时保留默认日期 */
   }
 }
+async function refreshDailyChartState() {
+  await Promise.all([loadDailyChart(), loadMissingChartDates(), load()])
+}
 async function uploadDailyChart(event: Event) {
-  const input = event.target as HTMLInputElement,
-    file = input.files?.[0]
-  if (!file) return
-  if (file.size > 10 * 1024 * 1024) {
-    message.error('图片不能超过 10MB')
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  if (!files.length) return
+  const oversize = files.find((file) => file.size > 10 * 1024 * 1024)
+  if (oversize) {
+    message.error(`图片 ${oversize.name} 超过 10MB`)
     input.value = ''
     return
   }
   uploadingDailyChart.value = true
   try {
-    const body = new FormData()
-    body.append('file', file)
-    body.append('caption', `${dailyChartDate.value} 全天K线走势`)
-    body.append('display_name', `${dailyChartDate.value} 全天K线走势`)
-    body.append('tags', `日K线,${dailyChartDate.value}`)
-    const result = await api.upload<{ id: number }>('/upload', body)
-    await api.put(`/daily-charts/${dailyChartDate.value}`, { image_id: result.id })
-    await Promise.all([loadDailyChart(), loadMissingChartDates(), load()])
-    message.success(`${dailyChartDate.value} 的全天K线已关联到当日全部交易`)
+    for (const file of files) {
+      const body = new FormData()
+      body.append('file', file)
+      body.append('caption', `${dailyChartDate.value} 全天K线走势`)
+      body.append('display_name', `${dailyChartDate.value} 全天K线走势`)
+      body.append('tags', `日K线,${dailyChartDate.value}`)
+      // Telegram 图床连续多张上传容易触发限流：自动重试并在多张之间留 1.1 秒间隔。
+      const result = await uploadImageWithRetry(body)
+      await api.post(`/daily-charts/${dailyChartDate.value}`, { image_id: result.id })
+      await new Promise((resolve) => setTimeout(resolve, 1100))
+    }
+    await refreshDailyChartState()
+    message.success(`${dailyChartDate.value} 已添加 ${files.length} 张 K 线（当天共 ${dailyCharts.value.length} 张）`)
   } catch (error) {
     message.error(error instanceof Error ? error.message : '全天K线上传失败')
+    await refreshDailyChartState()
   } finally {
     uploadingDailyChart.value = false
     input.value = ''
   }
 }
-function removeDailyChart() {
+function removeOneDailyChart(item: DailyChart) {
   dialog.warning({
-    title: '移除每日K线',
-    content: `移除 ${dailyChartDate.value} 的K线关联吗？图片仍会保留在图床中。`,
-    positiveText: '移除关联',
+    title: '移除这张 K 线关联',
+    content: `只移除 ${dailyChartDate.value} 的这一张 K 线关联吗？图片仍会保留在图床中。`,
+    positiveText: '移除这张',
     negativeText: '取消',
     async onPositiveClick() {
       try {
-        await api.del(`/daily-charts/${dailyChartDate.value}`)
-        await Promise.all([loadDailyChart(), loadMissingChartDates(), load()])
-        message.success('日期关联已移除')
+        await api.del(`/daily-charts/${dailyChartDate.value}/items/${item.id}`)
+        await refreshDailyChartState()
+        message.success('已移除该张 K 线关联')
       } catch (error) {
         message.error(error instanceof Error ? error.message : '移除失败')
       }
     }
   })
+}
+function removeDailyChart() {
+  dialog.warning({
+    title: '清空当日 K 线关联',
+    content: `移除 ${dailyChartDate.value} 的全部 ${dailyCharts.value.length} 张K线关联吗？图片仍会保留在图床中。`,
+    positiveText: '全部移除',
+    negativeText: '取消',
+    async onPositiveClick() {
+      try {
+        await api.del(`/daily-charts/${dailyChartDate.value}`)
+        await refreshDailyChartState()
+        message.success('当日 K 线关联已清空')
+      } catch (error) {
+        message.error(error instanceof Error ? error.message : '移除失败')
+      }
+    }
+  })
+}
+function onAutoChartSaved(payload: { date: string; count: number }) {
+  if (payload.date !== dailyChartDate.value) dailyChartDate.value = payload.date
+  void refreshDailyChartState()
 }
 // 从看板「当日详情」跳转过来时（?trade=ID），直接打开这笔交易的详情。
 function openTradeFromQuery() {
@@ -436,7 +477,14 @@ const columns: DataTableColumns<Trade> = [
       h(
         NTag,
         { size: 'small', type: r.daily_chart_image ? 'success' : 'default', bordered: false },
-        { default: () => (r.daily_chart_image ? '已上传' : '待上传') }
+        {
+          default: () =>
+            Number(r.daily_chart_count || (r.daily_chart_image ? 1 : 0)) > 1
+              ? `K线×${r.daily_chart_count}`
+              : r.daily_chart_image
+                ? '已上传'
+                : '待上传'
+        }
       )
   },
   {
@@ -490,7 +538,7 @@ watch(
 watch(page, load)
 watch(dailyChartDate, loadDailyChart)
 onMounted(async () => {
-  await Promise.all([settings.load(true), load(), loadDailyChart(), loadMissingChartDates()])
+  await Promise.all([settings.load(true), load(), loadDailyChart(), loadMissingChartDates(true)])
   await openTradeFromQuery()
 })
 </script>
@@ -518,7 +566,7 @@ onMounted(async () => {
       <div class="daily-chart-copy">
         <strong>每日K线复盘</strong
         ><span
-          >每天只上传一张全天走势，自动关联该日期的全部交易；可以在次日补传。{{
+          >每天可上传多张不同品种/周期的 K 线图，自动关联到当日全部交易；也可一键自动获取带买卖点的 K 线图。{{
             missingChartDates.length ? `当前有 ${missingChartDates.length} 个交易日待补K线，日期输入框已列出。` : ''
           }}</span
         >
@@ -533,30 +581,44 @@ onMounted(async () => {
           aria-label="选择每日K线日期"
         /><datalist id="daily-chart-dates">
           <option v-for="date in missingChartDates" :key="date" :value="date" /></datalist
-        ><n-tag :type="dailyChart ? 'success' : 'default'" :bordered="false">{{
-          loadingDailyChart ? '读取中' : dailyChart ? '已上传' : '待上传'
+        ><n-tag class="daily-chart-status-tag" :type="dailyCharts.length ? 'success' : 'default'" :bordered="false">{{
+          loadingDailyChart ? '读取中' : dailyCharts.length ? `已上传 ${dailyCharts.length} 张` : '待上传'
         }}</n-tag
+        ><n-button type="primary" class="auto-kline-open-btn" @click="showAutoChart = true">自动获取K线</n-button
         ><label class="daily-chart-upload"
-          ><input type="file" accept="image/png,image/jpeg,image/gif,image/webp" @change="uploadDailyChart" /><n-button
-            tag="span"
-            type="primary"
-            secondary
-            :loading="uploadingDailyChart"
-            >{{ dailyChart ? '替换当日K线' : '上传当日K线' }}</n-button
-          ></label
-        ><n-button v-if="dailyChart" text type="error" @click="removeDailyChart">移除关联</n-button>
+          ><input
+            type="file"
+            multiple
+            accept="image/png,image/jpeg,image/gif,image/webp"
+            @change="uploadDailyChart"
+          /><n-button tag="span" secondary :loading="uploadingDailyChart">{{
+            uploadingDailyChart ? '上传中…' : '上传K线图（可多选）'
+          }}</n-button></label
+        ><n-button v-if="dailyCharts.length" text type="error" @click="removeDailyChart">清空关联</n-button>
       </div>
-      <div v-if="dailyChart" class="daily-chart-preview">
-        <n-image
-          :src="dailyChart.image_url"
-          :preview-src="dailyChart.image_url"
-          object-fit="cover"
-          :img-props="{ alt: `${dailyChartDate} 全天K线走势` }"
-        />
-        <div>
-          <strong>{{ dailyChartDate }} 全天走势</strong><span>同一天的每笔交易都会显示这张图</span>
+      <n-image-group v-if="dailyCharts.length">
+        <div class="daily-chart-preview-grid">
+          <div v-for="item in dailyCharts" :key="item.id" class="daily-chart-thumb-card">
+            <n-image
+              :src="item.image_url"
+              :preview-src="item.image_url"
+              object-fit="cover"
+              :img-props="{ alt: `${dailyChartDate} K线走势图` }"
+            />
+            <div class="daily-chart-thumb-foot">
+              <span>{{ item.label || '全天走势' }}</span>
+              <n-button size="tiny" text type="error" @click="removeOneDailyChart(item)">移除这张</n-button>
+            </div>
+          </div>
         </div>
-      </div>
+      </n-image-group>
+      <p class="daily-chart-hint" style="margin: 10px 0 0; color: var(--muted); font-size: 12px">
+        {{
+          dailyChart
+            ? '同一天的所有交易详情都会展示上述图片，可左右翻页预览。'
+            : '这一天还没有关联 K 线图，可上传多张或点「自动获取K线」生成。'
+        }}
+      </p>
     </div>
     <div class="panel table-panel">
       <div class="table-tools">
@@ -627,7 +689,13 @@ onMounted(async () => {
                 >{{ t.result || '待定' }}</n-tag><span>{{ displayTimeframes(t.timeframe) }}</span
               ><span v-if="t.exit_time">平 {{ formatTradeTime(t.exit_time) }}</span
               ><span>RR {{ formatRatio(t.effective_rr ?? t.risk_reward_ratio) }}</span
-              ><span>{{ t.daily_chart_image ? '日K线已传' : '日K线待传' }}</span>
+              ><span>{{
+                Number(t.daily_chart_count || (t.daily_chart_image ? 1 : 0)) > 1
+                  ? `日K线×${t.daily_chart_count}`
+                  : t.daily_chart_image
+                    ? '日K线已传'
+                    : '日K线待传'
+              }}</span>
             </div>
             <p v-if="t.review">{{ t.review }}</p>
             <div class="trade-card-actions">
@@ -761,5 +829,6 @@ onMounted(async () => {
       :month="calendarMonths[0]"
       @confirm="exportImage"
     />
+    <DailyChartAutoModal v-model:show="showAutoChart" :default-date="dailyChartDate" @saved="onAutoChartSaved" />
   </section>
 </template>

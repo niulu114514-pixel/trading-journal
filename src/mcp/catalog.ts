@@ -192,7 +192,7 @@ export const MCP_TOOLS: McpToolDef[] = [
     title: '上传 K 线图',
     group: 'images',
     write: true,
-    desc: '按日期上传一张全天 K 线图（base64），该日期的全部交易共用此图；同一日期重复上传会覆盖。',
+    desc: '按日期上传一张 K 线图（base64），关联到该日期全部交易。默认覆盖当日原有关联（与旧版一致）；传 append=true 时追加为当日多张 K 线之一、不覆盖已有图片。返回当日关联图片列表与总数 count。',
     inputSchema: objectSchema(
       {
         image_base64: { type: 'string', description: '图片内容的 base64，可带 data: 前缀' },
@@ -203,7 +203,12 @@ export const MCP_TOOLS: McpToolDef[] = [
         tags: { type: 'string' },
         resource_url: { type: 'string' },
         caption: { type: 'string' },
-        trade_date: { type: 'string', description: '交易日 YYYY-MM-DD' }
+        trade_date: { type: 'string', description: '交易日 YYYY-MM-DD' },
+        append: {
+          type: 'boolean',
+          description: '默认 false 覆盖当日原有关联；true 追加为当日多张 K 线之一'
+        },
+        label: { type: 'string', maxLength: 40, description: '可选图片标签，如 5M / XAUUSD' }
       },
       ['image_base64', 'trade_date']
     )

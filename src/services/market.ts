@@ -303,3 +303,70 @@ export async function checkFxMarketConnection(
     return { ok: false, configured: true, detail: message.slice(0, 200), latency_ms: latency }
   }
 }
+
+export const CHART_INTERVALS = ['1min', '5min', '15min', '30min', '1h'] as const
+export type ChartInterval = (typeof CHART_INTERVALS)[number]
+
+const CHART_OUTPUTSIZE: Record<ChartInterval, number> = {
+  '1min': 5000,
+  '5min': 1500,
+  '15min': 1500,
+  '30min': 1500,
+  '1h': 2000
+}
+
+export interface ChartKlineWindow {
+  symbol: string
+  sourceSymbol: string
+  interval: ChartInterval
+  /** 目标交易日内的 K 线（按时间升序）。 */
+  bars: KlineBar[]
+  /** 目标日之前最近的若干根 K 线，仅用于 MA 均线预热计算，展示时可不参与绘制。 */
+  warmupBars: KlineBar[]
+  isProxy: boolean
+  proxyNote: string | null
+}
+
+/**
+ * 拉取指定日期、指定周期的 K 线窗口（供网页自动画当日 K 线图使用）。
+ * 数据只在内存返回，不写入任何 D1 表。
+ */
+export async function fetchChartKlines(
+  symbolInput: string,
+  dateKey: string,
+  interval: ChartInterval,
+  options: { auth?: string; url?: string; timeoutMs?: number } = {}
+): Promise<ChartKlineWindow> {
+  const symbol = normalizeSymbol(symbolInput)
+  const sourceSymbol = fxMcpSymbol(symbol)
+  if (!sourceSymbol) throw new Error(`${symbol} 没有配置行情映射（支持黄金/外汇/原油及 NAS100、US30、SPX500）`)
+  const payload = await callFxMcpTool(
+    'forex_get_timeseries',
+    {
+      symbol: sourceSymbol,
+      interval,
+      outputsize: CHART_OUTPUTSIZE[interval] || 1500,
+      timezone: 'Asia/Shanghai',
+      order: 'asc',
+      dp: 5
+    },
+    { ...options, timeoutMs: options.timeoutMs ?? 20_000 }
+  )
+  if (payload?.status === 'error') {
+    throw new Error(String(payload.message || payload?.meta?.message || '行情 MCP 返回错误'))
+  }
+  const from = shiftDateKey(dateKey, -40)
+  const all = parseFxKlines(payload, from, dateKey)
+  const bars = all.filter((bar) => bar.time.slice(0, 10) === dateKey)
+  const warmupBars = all.filter((bar) => bar.time.slice(0, 10) < dateKey).slice(-100)
+  const proxyNote = PROXY_NOTES[symbol] || null
+  return {
+    symbol,
+    sourceSymbol,
+    interval,
+    bars,
+    warmupBars,
+    isProxy: Boolean(proxyNote),
+    proxyNote
+  }
+}
