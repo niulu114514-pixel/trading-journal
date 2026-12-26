@@ -221,6 +221,23 @@ describe('currency service (USD -> CNY conversion & caching)', () => {
       body: JSON.stringify({ display_currency: 'EUR' })
     })
     expect(badCurrency.status).toBe(400)
+
+    const dualOn = await SELF.fetch('https://example.com/api/currency/settings', {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ dual_currency_enabled: true })
+    })
+    expect(dualOn.status).toBe(200)
+    const dualSaved = (await dualOn.json<any>()).settings
+    expect(dualSaved.dual_currency_enabled).toBe(true)
+    expect(dualSaved.display_currency).toBe('CNY')
+
+    const dualBad = await SELF.fetch('https://example.com/api/currency/settings', {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ dual_currency_enabled: 'yes' })
+    })
+    expect(dualBad.status).toBe(400)
   })
 
   it('produces original-dashboard-compatible CNY overview, symbols, daily series and day summaries', async () => {
@@ -264,6 +281,13 @@ describe('currency service (USD -> CNY conversion & caching)', () => {
       expectancy: 420,
       total_lots: 0.3
     })
+    // 同批数据同时返回原始 USD 汇总，与 CNY 逐日严格对应
+    expect(res.usd.overview.total_return).toBe(120)
+    expect(res.usd.day_summaries['2026-12-25']).toMatchObject({ total: 2, total_return: 60, expectancy: 60 })
+    expect(res.usd.daily_series.map((d) => [d.period, d.total_return])).toEqual([
+      ['2026-12-25', 60],
+      ['2026-12-24', 60]
+    ])
     expect(res.day_trades).toHaveLength(4)
     expect(res.day_trades[0].return_amount).toBeNull() // 12-25 12:00 未出结果单排在最新
     expect(res.day_trades.some((t) => t.return_amount !== null)).toBe(true)
@@ -277,8 +301,11 @@ import {
   currencyRateSummaryLabel,
   formatCny,
   formatDashboardCalendarAmount,
+  formatDualCurrencyRef,
   formatReconcileCnyCompact,
   formatReconcileCnyPlain,
+  formatSignedSymbol,
+  formatSymbolCompact,
   shiftReconcileMonth,
   summarizeReconcileMonth
 } from '../frontend/src/lib/currency'
@@ -402,9 +429,21 @@ describe('currency frontend pure helpers', () => {
     expect(cells[0]).toMatchObject({ key: '2026-11-30', day: 30, inMonth: false })
     expect(cells[0].item).toBeUndefined()
     const c24 = cells.find((c) => c.key === '2026-12-24')!
-    expect(c24).toMatchObject({ day: 24, inMonth: true, cnyFull: '+¥444.56', cnyCompact: '+¥445', countText: '26笔' })
-    expect(c24.tooltip).toContain('USD +66.50')
-    expect(c24.tooltip).toContain('汇率 6.6847')
+    expect(c24).toMatchObject({
+      day: 24,
+      inMonth: true,
+      cnyFull: '+¥444.56',
+      cnyCompact: '+¥445',
+      usdLine: 'USD +66.50',
+      usdCompact: '+$67',
+      rateText: '6.6847'
+    })
+    expect(c24.tooltip).toBe('2026-12-24 · 26 笔 · USD +66.50 · CNY +¥444.56')
+    expect(c24.tooltip).not.toContain('汇率')
+    expect(formatSymbolCompact(-18.26, '$')).toBe('-$18')
+    expect(formatSignedSymbol(-18.26, '$')).toBe('-$18.26')
+    expect(formatDualCurrencyRef(3083.69, 'CNY')).toBe('≈ +¥3,083.69')
+    expect(formatDualCurrencyRef(461.31, 'USD')).toBe('≈ +$461.31')
     expect(cells.find((c) => c.key === '2026-12-26')?.isToday).toBe(true)
 
     const summary = summarizeReconcileMonth('2026-12', rows)

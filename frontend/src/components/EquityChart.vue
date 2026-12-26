@@ -20,8 +20,11 @@ const props = withDefaults(
     granularity?: EquityGranularity
     /** 区间整体是否盈利，决定曲线用盈利色还是亏损色 */
     positive?: boolean
+    /** 可选：与 points 下标对齐的副币累计净值数组，仅在双币模式传入。 */
+    secondaryValues?: number[]
+    secondaryLabel?: string
   }>(),
-  { granularity: 'day', positive: true }
+  { granularity: 'day', positive: true, secondaryValues: () => [], secondaryLabel: '' }
 )
 
 const DAY_MS = 86400000
@@ -207,6 +210,8 @@ const tooltip = computed(() => {
     y,
     title,
     detail,
+    secondaryValue: props.secondaryValues?.[index],
+    secondaryLabel: props.secondaryLabel || '',
     style: {
       left: `${x}px`,
       top: `${Math.min(Math.max(y, layout.padT + 2), height.value - 128)}px`,
@@ -302,6 +307,15 @@ const tooltip = computed(() => {
       </div>
       <div class="equity-tooltip-row">
         <span>累计</span><b :class="signClass(tooltip.point.value)">{{ formatSigned(tooltip.point.value) }}</b>
+      </div>
+      <div
+        v-if="tooltip.secondaryLabel && tooltip.secondaryValue !== undefined"
+        class="equity-tooltip-row"
+        style="opacity: 0.85; border-top: 1px dashed var(--line); padding-top: 3px"
+      >
+        <span>{{ tooltip.secondaryLabel }}</span><b :class="signClass(tooltip.secondaryValue)">{{
+          formatSigned(tooltip.secondaryValue)
+        }}</b>
       </div>
       <div class="equity-tooltip-row">
         <span>距高点</span

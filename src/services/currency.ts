@@ -24,8 +24,10 @@ export type CurrencyMode = 'latest' | 'daily' | 'fixed'
 export type DisplayCurrency = 'USD' | 'CNY'
 
 export interface CurrencySettings {
-  /** 数据看板显示币种：在「设置 → 币种与汇率」中切换，默认 USD。 */
+  /** 数据看板主显示币种：在「设置 → 币种与汇率」中切换，默认 USD。 */
   display_currency: DisplayCurrency
+  /** 是否在数据看板开启双币种展示（主币金额旁/下方同时附注副币）。 */
+  dual_currency_enabled: boolean
   mode: CurrencyMode
   fixed_rate: number | null
 }
@@ -42,6 +44,7 @@ export interface FxCnyCache {
 export const currencySettingsPatchSchema = z
   .object({
     display_currency: z.enum(['USD', 'CNY']).optional(),
+    dual_currency_enabled: z.boolean().optional(),
     mode: z.enum(['latest', 'daily', 'fixed']).optional(),
     fixed_rate: z.union([z.number().min(1, '汇率需在 1–50 之间').max(50, '汇率需在 1–50 之间'), z.null()]).optional()
   })
@@ -77,7 +80,12 @@ export async function readCurrencySettings(db: D1Database): Promise<CurrencySett
     typeof stored?.fixed_rate === 'number' && Number.isFinite(stored.fixed_rate) && stored.fixed_rate > 0
       ? stored.fixed_rate
       : null
-  return { display_currency: displayCurrency, mode, fixed_rate: fixedRate }
+  return {
+    display_currency: displayCurrency,
+    dual_currency_enabled: stored?.dual_currency_enabled === true,
+    mode,
+    fixed_rate: fixedRate
+  }
 }
 
 export async function saveCurrencySettings(db: D1Database, patch: unknown): Promise<CurrencySettings> {
@@ -85,6 +93,7 @@ export async function saveCurrencySettings(db: D1Database, patch: unknown): Prom
   const current = await readCurrencySettings(db)
   const next: CurrencySettings = {
     display_currency: parsed.display_currency ?? current.display_currency,
+    dual_currency_enabled: parsed.dual_currency_enabled ?? current.dual_currency_enabled,
     mode: parsed.mode ?? current.mode,
     fixed_rate: parsed.fixed_rate !== undefined ? parsed.fixed_rate : current.fixed_rate
   }
@@ -429,45 +438,7 @@ export async function getCurrencyOverview(
     warnings.push('当前未获取到可用汇率，人民币金额暂显示为 0，请点击「刷新汇率」或在设置中填写固定汇率。')
   }
 
-  // 1) 原看板 overview：非金额字段直接用原 SQL 汇总（含未平仓单计数），金额字段用折算后金额汇总。
-  const settledCnyValues = trades.map((t) => t.return_amount)
-  const money = summarizeMoney(settledCnyValues)
-  const overview = {
-    total: Number(baseOverview?.total || 0),
-    wins: Number(baseOverview?.wins || 0),
-    losses: Number(baseOverview?.losses || 0),
-    breakevens: Number(baseOverview?.breakevens || 0),
-    avg_rr: baseOverview?.avg_rr === null || baseOverview?.avg_rr === undefined ? null : Number(baseOverview.avg_rr),
-    total_lots: Number(baseOverview?.total_lots || 0),
-    rr_count: Number(baseOverview?.rr_count || 0),
-    total_return: money.total_return,
-    expectancy: money.expectancy,
-    gross_profit: money.gross_profit,
-    gross_loss: money.gross_loss,
-    best_trade: money.best_trade,
-    worst_trade: money.worst_trade,
-    avg_win: money.avg_win,
-    avg_loss: money.avg_loss
-  }
-
-  // 2) 品种统计：笔数/胜数/avg_rr/排序沿用 querySymbolStats，合计盈亏替换为 CNY。
-  const symbolCnyCents = new Map<string, number>()
-  for (const t of allTrades) {
-    if (t.return_amount === null) continue
-    symbolCnyCents.set(t.symbol, (symbolCnyCents.get(t.symbol) || 0) + Math.round(t.return_amount * 100))
-  }
-  const symbols = (baseSymbols.results || []).map((row) => {
-    const item = row as Record<string, unknown>
-    return {
-      symbol: String(item.symbol || ''),
-      trades: Number(item.trades || 0),
-      wins: Number(item.wins || 0),
-      total_return: (symbolCnyCents.get(String(item.symbol || '')) || 0) / 100,
-      avg_rr: item.avg_rr === null || item.avg_rr === undefined ? null : Number(item.avg_rr)
-    }
-  })
-
-  // 3) 自然日聚合：与原 /stats/series、/stats/day 一样按 strftime('%Y-%m-%d', entry_time) 归组并包含当日全部交易。
+  // 自然日分组与 RR 只算一次，CNY 与 USD 两套金额汇总共用同一批行与同一份非金额口径，保证主副币严格一一对应。
   const avgRrByDay = new Map<string, number | null>()
   for (const row of dailyAvgRrRows.results || []) {
     avgRrByDay.set(row.period, row.avg_rr === null || row.avg_rr === undefined ? null : Number(row.avg_rr))
@@ -481,55 +452,101 @@ export async function getCurrencyOverview(
     else rowsByDay.set(day, [t])
   }
 
-  const day_summaries: Record<
-    string,
-    {
-      total: number
-      wins: number
-      losses: number
-      breakevens: number
-      total_return: number
-      total_lots: number
-      expectancy: number
-      avg_win: number
-      avg_loss: number
-      best_trade: number
-      worst_trade: number
-      avg_rr: number | null
+  type ConvertedRow = (typeof allTrades)[number]
+  const buildAmountAggregates = (pickAmount: (t: ConvertedRow) => number | null) => {
+    const settledValues = allTrades.map(pickAmount).filter((v): v is number => v !== null)
+    const money = summarizeMoney(settledValues)
+    const overview = {
+      total: Number(baseOverview?.total || 0),
+      wins: Number(baseOverview?.wins || 0),
+      losses: Number(baseOverview?.losses || 0),
+      breakevens: Number(baseOverview?.breakevens || 0),
+      avg_rr: baseOverview?.avg_rr === null || baseOverview?.avg_rr === undefined ? null : Number(baseOverview.avg_rr),
+      total_lots: Number(baseOverview?.total_lots || 0),
+      rr_count: Number(baseOverview?.rr_count || 0),
+      total_return: money.total_return,
+      expectancy: money.expectancy,
+      gross_profit: money.gross_profit,
+      gross_loss: money.gross_loss,
+      best_trade: money.best_trade,
+      worst_trade: money.worst_trade,
+      avg_win: money.avg_win,
+      avg_loss: money.avg_loss
     }
-  > = {}
-  for (const [day, list] of rowsByDay) {
-    const amounts = list.filter((t) => t.return_amount !== null).map((t) => Number(t.return_amount))
-    const m = summarizeMoney(amounts)
-    const totalLots = Math.round(list.reduce((sum, t) => sum + Number(t.lots || 0), 0) * 100) / 100
-    day_summaries[day] = {
-      total: list.length,
-      wins: list.filter((t) => t.result === '胜').length,
-      losses: list.filter((t) => t.result === '败').length,
-      breakevens: list.filter((t) => t.result === '平').length,
-      total_return: m.total_return,
-      total_lots: totalLots,
-      expectancy: m.expectancy,
-      avg_win: m.avg_win,
-      avg_loss: m.avg_loss,
-      best_trade: m.best_trade,
-      worst_trade: m.worst_trade,
-      avg_rr: avgRrByDay.get(day) ?? null
-    }
-  }
 
-  const daily_series = Object.keys(day_summaries)
-    .sort((a, b) => b.localeCompare(a))
-    .map((day) => {
-      const summary = day_summaries[day]
+    const symbolCents = new Map<string, number>()
+    for (const t of allTrades) {
+      const amount = pickAmount(t)
+      if (amount === null) continue
+      symbolCents.set(t.symbol, (symbolCents.get(t.symbol) || 0) + Math.round(amount * 100))
+    }
+    const symbols = (baseSymbols.results || []).map((row) => {
+      const item = row as Record<string, unknown>
       return {
-        period: day,
-        trades: summary.total,
-        wins: summary.wins,
-        losses: summary.losses,
-        total_return: summary.total_return
+        symbol: String(item.symbol || ''),
+        trades: Number(item.trades || 0),
+        wins: Number(item.wins || 0),
+        total_return: (symbolCents.get(String(item.symbol || '')) || 0) / 100,
+        avg_rr: item.avg_rr === null || item.avg_rr === undefined ? null : Number(item.avg_rr)
       }
     })
+
+    const day_summaries: Record<
+      string,
+      {
+        total: number
+        wins: number
+        losses: number
+        breakevens: number
+        total_return: number
+        total_lots: number
+        expectancy: number
+        avg_win: number
+        avg_loss: number
+        best_trade: number
+        worst_trade: number
+        avg_rr: number | null
+      }
+    > = {}
+    for (const [day, list] of rowsByDay) {
+      const amounts = list.map(pickAmount).filter((v): v is number => v !== null)
+      const m = summarizeMoney(amounts)
+      const totalLots = Math.round(list.reduce((sum, t) => sum + Number(t.lots || 0), 0) * 100) / 100
+      day_summaries[day] = {
+        total: list.length,
+        wins: list.filter((t) => t.result === '胜').length,
+        losses: list.filter((t) => t.result === '败').length,
+        breakevens: list.filter((t) => t.result === '平').length,
+        total_return: m.total_return,
+        total_lots: totalLots,
+        expectancy: m.expectancy,
+        avg_win: m.avg_win,
+        avg_loss: m.avg_loss,
+        best_trade: m.best_trade,
+        worst_trade: m.worst_trade,
+        avg_rr: avgRrByDay.get(day) ?? null
+      }
+    }
+
+    const daily_series = Object.keys(day_summaries)
+      .sort((a, b) => b.localeCompare(a))
+      .map((day) => {
+        const summary = day_summaries[day]
+        return {
+          period: day,
+          trades: summary.total,
+          wins: summary.wins,
+          losses: summary.losses,
+          total_return: summary.total_return
+        }
+      })
+
+    return { overview, symbols, daily_series, day_summaries }
+  }
+
+  const cnyAggregates = buildAmountAggregates((t) => t.return_amount)
+  const usdAggregates = buildAmountAggregates((t) => t.usd_amount)
+  const { overview, symbols, daily_series, day_summaries } = cnyAggregates
 
   const day_trades = [...allTrades].sort((a, b) => {
     const left = String(a.entry_time || '')
@@ -625,6 +642,7 @@ export async function getCurrencyOverview(
     symbols,
     daily_series,
     day_summaries,
+    usd: usdAggregates,
     day_trades,
     trades,
     daily_reconcile

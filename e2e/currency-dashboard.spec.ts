@@ -98,10 +98,12 @@ async function installMockRoutes(page: Page) {
 
   const serverSettings: {
     display_currency: 'USD' | 'CNY'
+    dual_currency_enabled: boolean
     mode: 'latest' | 'daily' | 'fixed'
     fixed_rate: number | null
   } = {
     display_currency: 'USD',
+    dual_currency_enabled: false,
     mode: 'latest',
     fixed_rate: null
   }
@@ -241,6 +243,31 @@ async function installMockRoutes(page: Page) {
       symbols,
       daily_series: dailySeries,
       day_summaries: daySummaries,
+      usd: (() => {
+        const usdDaySummaries: Record<string, ReturnType<typeof summaryOf>> = {}
+        for (const day of [d1, d2, d3]) {
+          usdDaySummaries[day] = summaryOf(
+            converted
+              .filter((t) => t.entry_time.startsWith(day))
+              .map((t) => ({ return_amount: t.usd_amount, result: t.result, lots: t.lots }))
+          )
+        }
+        const usdDailySeries = Object.keys(usdDaySummaries)
+          .sort((a, b) => b.localeCompare(a))
+          .map((day) => {
+            const s = usdDaySummaries[day]
+            return { period: day, trades: s.total, wins: s.wins, losses: s.losses, total_return: s.total_return }
+          })
+        return {
+          overview: summaryOf(baseTrades.map((t) => ({ return_amount: t.usd, result: t.result, lots: t.lots }))),
+          symbols: [
+            { symbol: 'XAUUSD', trades: 2, wins: 1, total_return: 60, avg_rr: 2.5 },
+            { symbol: 'EURUSD', trades: 2, wins: 1, total_return: 60, avg_rr: 2.5 }
+          ],
+          daily_series: usdDailySeries,
+          day_summaries: usdDaySummaries
+        }
+      })(),
       day_trades: [...converted].sort((a, b) => b.entry_time.localeCompare(a.entry_time) || b.id - a.id),
       trades: settled,
       daily_reconcile: dailyReconcile
@@ -252,6 +279,9 @@ async function installMockRoutes(page: Page) {
       const patch = route.request().postDataJSON() as Partial<typeof serverSettings>
       if (patch.display_currency === 'USD' || patch.display_currency === 'CNY') {
         serverSettings.display_currency = patch.display_currency
+      }
+      if (typeof patch.dual_currency_enabled === 'boolean') {
+        serverSettings.dual_currency_enabled = patch.dual_currency_enabled
       }
       if (patch.mode) serverSettings.mode = patch.mode
       if (patch.fixed_rate !== undefined) serverSettings.fixed_rate = patch.fixed_rate
@@ -407,6 +437,14 @@ test('设置里切换 USD/CNY：看板始终复用原版结构与组件，对账
   await expect(page.locator('.reconcile-day-detail')).toContainText('+¥420.00')
   const d1Cell = page.locator(`.reconcile-cell[aria-label^="${dates.d1}"]`)
   await expect(d1Cell).toBeVisible()
+  // 格子内无汇率、USD 在上 CNY 在下；汇率只保留在下方明细条的小字里
+  await expect(d1Cell).not.toContainText('7.0000')
+  await expect(d1Cell.locator('.reconcile-cell-usd')).toContainText('USD +100.00')
+  await expect(d1Cell.locator('.reconcile-cell-cny')).toContainText('+¥700.00')
+  const usdBox = await d1Cell.locator('.reconcile-cell-usd').boundingBox()
+  const cnyBox = await d1Cell.locator('.reconcile-cell-cny').boundingBox()
+  expect(usdBox && cnyBox ? usdBox.y < cnyBox.y : false).toBe(true)
+  await expect(page.locator('.reconcile-month-summary')).not.toContainText('平均汇率')
   await d1Cell.click()
   await expect(page.locator('.reconcile-day-detail')).toContainText(dates.d1)
   await expect(page.locator('.reconcile-day-detail')).toContainText('+¥700.00')
@@ -423,7 +461,7 @@ test('设置里切换 USD/CNY：看板始终复用原版结构与组件，对账
   await expectCellTextContained(
     page,
     '.reconcile-cell:not(:disabled)',
-    '.reconcile-cell-head > span, .reconcile-head-rate, .val-full, .val-compact, .sub-usd, .sub-rate'
+    '.reconcile-day-num, .usd-line, .usd-compact, .val-full, .val-compact'
   )
 
   // 3. 设置切到 CNY：跳回数据看板后 URL 无 currency 参数，全部原版组件原样保留，数值折算为 CNY。
@@ -508,7 +546,7 @@ test('设置里切换 USD/CNY：看板始终复用原版结构与组件，对账
     await expectCellTextContained(
       page,
       '.reconcile-cell:not(:disabled)',
-      '.reconcile-cell-head > span, .reconcile-head-rate, .val-full, .val-compact, .sub-usd, .sub-rate'
+      '.reconcile-day-num, .usd-line, .usd-compact, .val-full, .val-compact'
     )
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
   }
@@ -583,4 +621,97 @@ test('下载图片弹窗内可独立选择 USD 或 CNY：默认跟随设置、�
   await expect(page.locator('.poster-offscreen-host')).toHaveCount(0)
   await dialog.locator('.poster-dialog-actions').getByRole('button', { name: '关闭' }).click()
   await expect(dialog).toBeHidden()
+})
+
+test('设置里的「双币种展示」按钮开启后看板显示 USD/CNY 双币、主币随单选，关闭后恢复原样', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 900 })
+  const { serverSettings, dates } = await installMockRoutes(page)
+  serverSettings.display_currency = 'USD'
+  serverSettings.dual_currency_enabled = false
+  serverSettings.mode = 'latest'
+
+  const patches: Array<Record<string, unknown>> = []
+  page.on('request', (req) => {
+    if (req.url().includes('/api/currency/settings') && req.method() === 'PUT') {
+      patches.push(req.postDataJSON() as Record<string, unknown>)
+    }
+  })
+
+  await login(page)
+  await page.goto('/settings/currency', { waitUntil: 'networkidle' })
+  const dualSwitch = page.locator('.dual-currency-switch')
+  await expect(dualSwitch).toBeVisible()
+  await expect(dualSwitch).toHaveAttribute('aria-checked', 'false')
+
+  // 1. 打开双币开关：立即保存 dual_currency_enabled=true，不重复拉汇率重算。
+  await dualSwitch.click()
+  await expect(dualSwitch).toHaveAttribute('aria-checked', 'true')
+  expect(serverSettings.dual_currency_enabled).toBe(true)
+  expect(patches.some((p) => p.dual_currency_enabled === true)).toBe(true)
+
+  await page.locator('.open-dashboard-btn').click()
+  await expect(page).toHaveURL(/\/dashboard$/)
+  await expect(page.locator('.metric-card').first().locator('.metric-value')).toHaveText('+120.00')
+  await expect(page.locator('.dashboard-dual')).toBeVisible()
+  await expect(page.locator('.dual-amount-chip').first()).toContainText('+¥840.00')
+  await expect(page.locator('.page-head p')).toContainText('USD/CNY 双币')
+
+  // 日历格直接显示双行金额：主币 +100.00，副币 +¥700.00
+  await expect(page.locator('.calendar-panel.calendar-dual')).toBeVisible()
+  const d1DualCell = page.locator('.calendar-dual .calendar-day').filter({ hasText: '+100.00' }).first()
+  await expect(d1DualCell.locator('.dual-cell-main')).toHaveText('+100.00')
+  await expect(d1DualCell.locator('.dual-cell-other')).toContainText('+¥700.00')
+
+  // 当日弹窗与逐笔同时显示 USD 与 CNY
+  await d1DualCell.click()
+  await expect(page.locator('.day-modal').first()).toContainText('· USD/CNY')
+  await expect(page.locator('.day-modal .dual-modal-sub').first()).toContainText('+¥700.00')
+  await expect(page.locator('.day-modal .dual-trade-ref').first()).toContainText('+¥700.00')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.day-modal')).toBeHidden()
+
+  // 各屏幕宽度下双行格内所有可见文字都不越界、不折行
+  for (const width of [360, 375, 390, 768, 1024, 1366]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.waitForTimeout(100)
+    await expectCellTextContained(
+      page,
+      '.calendar-dual .calendar-day:not(:disabled)',
+      ':scope .dual-cell-head > span, .dual-cell-head > small, .dual-cell-main, .other-full, .other-compact'
+    )
+  }
+
+  // 2. 主币跟单选走：切单选到 CNY（双币开关仍开），主金额变 CNY、副币附 USD。
+  await page.setViewportSize({ width: 1366, height: 900 })
+  await page.goto('/settings/currency', { waitUntil: 'networkidle' })
+  await expect(page.locator('.dual-currency-switch')).toHaveAttribute('aria-checked', 'true')
+  await page.locator('.currency-cny-btn').click()
+  await expect(page.locator('.currency-cny-btn')).toHaveAttribute('aria-checked', 'true')
+  await page.goto('/dashboard', { waitUntil: 'networkidle' })
+  await expect(page.locator('.metric-card').first().locator('.metric-value')).toHaveText('+840.00')
+  await expect(page.locator('.dual-amount-chip').first()).toContainText('+$120.00')
+  const cnyMainCell = page.locator('.calendar-dual .calendar-day').filter({ hasText: '+700.00' }).first()
+  await expect(cnyMainCell.locator('.dual-cell-main')).toHaveText('+700.00')
+  await expect(cnyMainCell.locator('.dual-cell-other')).toContainText('+$100.00')
+
+  // 3. 关闭双币开关：恢复单币 CNY（仍是 CNY 主币，但无双行格、无副币胶囊）。
+  await page.goto('/settings/currency', { waitUntil: 'networkidle' })
+  await page.locator('.dual-currency-switch').click()
+  await expect(page.locator('.dual-currency-switch')).toHaveAttribute('aria-checked', 'false')
+  expect(serverSettings.dual_currency_enabled).toBe(false)
+  await page.goto('/dashboard', { waitUntil: 'networkidle' })
+  await expect(page.locator('.metric-card').first().locator('.metric-value')).toHaveText('+840.00')
+  await expect(page.locator('.dashboard-dual')).toHaveCount(0)
+  await expect(page.locator('.calendar-dual')).toHaveCount(0)
+  await expect(page.locator('.dual-amount-chip')).toHaveCount(0)
+  await expect(page.locator('.calendar-cny')).toBeVisible()
+
+  // 再切回 USD 单币：与原版完全一致的数字与结构
+  await page.goto('/settings/currency', { waitUntil: 'networkidle' })
+  await page.locator('.currency-usd-btn').click()
+  await expect(page.locator('.currency-usd-btn')).toHaveAttribute('aria-checked', 'true')
+  await page.goto('/dashboard', { waitUntil: 'networkidle' })
+  await expect(page.locator('.metric-card').first().locator('.metric-value')).toHaveText('+120.00')
+  await expect(page.locator('.calendar-dual')).toHaveCount(0)
+  expect(dates.d1).toBeTruthy()
 })

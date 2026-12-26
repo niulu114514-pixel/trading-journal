@@ -5,6 +5,7 @@ import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
 import {
   DISPLAY_CURRENCY_CACHE_KEY,
+  DUAL_CURRENCY_CACHE_KEY,
   buildReconcileCalendarCells,
   formatCny,
   localMonthKey,
@@ -28,6 +29,7 @@ const refreshing = ref(false)
 
 const settings = reactive<CurrencySettings>({
   display_currency: 'USD',
+  dual_currency_enabled: false,
   mode: 'latest',
   fixed_rate: null
 })
@@ -80,12 +82,14 @@ function signedUsd(value: number) {
 
 function applySettings(next: Partial<CurrencySettings>) {
   settings.display_currency = next.display_currency === 'CNY' ? 'CNY' : 'USD'
+  settings.dual_currency_enabled = next.dual_currency_enabled === true
   settings.mode = next.mode === 'daily' || next.mode === 'fixed' ? next.mode : 'latest'
   settings.fixed_rate = typeof next.fixed_rate === 'number' && next.fixed_rate > 0 ? next.fixed_rate : null
   selectedMode.value = settings.mode
   if (settings.fixed_rate !== null) fixedRateInput.value = settings.fixed_rate
   try {
     localStorage.setItem(DISPLAY_CURRENCY_CACHE_KEY, settings.display_currency)
+    localStorage.setItem(DUAL_CURRENCY_CACHE_KEY, settings.dual_currency_enabled ? '1' : '0')
   } catch {
     /* ignore */
   }
@@ -168,6 +172,15 @@ function changeDisplayCurrency(next: DisplayCurrency) {
   })
 }
 
+function changeDualCurrency(value: boolean) {
+  if (value === settings.dual_currency_enabled || saving.value) return
+  void savePatch(
+    { dual_currency_enabled: value },
+    value ? '已开启看板双币种展示（USD / CNY）' : '已关闭双币种展示，恢复单币种看板',
+    { reloadRates: false }
+  )
+}
+
 function changeMode(mode: CurrencyMode) {
   if (saving.value) return
   selectedMode.value = mode
@@ -243,12 +256,26 @@ onMounted(() => {
               ]"
               role="radio"
               :aria-checked="settings.display_currency === option.value"
-              :disabled="saving"
+              :disabled="saving || loading"
               @click="changeDisplayCurrency(option.value)"
             >
               <strong>{{ option.title }}</strong>
               <small>{{ option.hint }}</small>
             </button>
+          </div>
+          <div class="dual-currency-row">
+            <div>
+              <strong>双币种展示（USD / CNY）</strong>
+              <small>在主币种旁附注另一币种金额</small>
+            </div>
+            <n-switch
+              :value="settings.dual_currency_enabled"
+              :loading="saving"
+              :disabled="saving || loading"
+              class="dual-currency-switch"
+              aria-label="双币种展示"
+              @update:value="changeDualCurrency"
+            />
           </div>
           <p class="field-hint">手数、胜率与 RR 不换算；下载图片时也可单独选币种。</p>
         </div>
@@ -276,7 +303,7 @@ onMounted(() => {
               role="radio"
               :aria-checked="selectedMode === option.value"
               :data-mode="option.value"
-              :disabled="saving"
+              :disabled="saving || loading"
               @click="changeMode(option.value)"
             >
               <strong>{{ option.title }}</strong>
@@ -331,7 +358,7 @@ onMounted(() => {
         <header class="settings-card-head">
           <div>
             <h3>汇率对账明细</h3>
-            <p>按日历核对每日汇率与折算金额</p>
+            <p>按日历对照每日 USD 与 CNY 金额</p>
           </div>
           <n-button size="small" tertiary class="reconcile-toggle-btn" @click="showReconcile = !showReconcile">
             {{ showReconcile ? '收起' : '展开' }}
@@ -371,12 +398,8 @@ onMounted(() => {
               }}</strong>
             </div>
             <div>
-              <span>平均汇率</span
-              ><strong>{{ reconcileMonthSummary.avgRate ? reconcileMonthSummary.avgRate.toFixed(4) : '—' }}</strong>
-            </div>
-            <div>
               <span>交易日 / 笔数</span
-              ><strong>{{ reconcileMonthSummary.days }} 天 · {{ reconcileMonthSummary.trades }} 笔</strong>
+              ><strong>{{ reconcileMonthSummary.days }}天 · {{ reconcileMonthSummary.trades }}笔</strong>
             </div>
           </div>
 
@@ -403,19 +426,15 @@ onMounted(() => {
                 @click="selectDay(cell)"
               >
                 <template v-if="cell.item">
-                  <div class="reconcile-cell-head">
-                    <span>{{ cell.day }}</span>
-                    <small class="reconcile-head-rate">{{ cell.rateText }}</small>
-                    <small v-if="cell.item.mixed" class="reconcile-mixed-dot" title="当日含多种汇率">•</small>
-                  </div>
+                  <span class="reconcile-day-num">{{ cell.day }}</span>
+                  <small class="reconcile-cell-usd">
+                    <span class="usd-line">{{ cell.usdLine }}</span>
+                    <span class="usd-compact">{{ cell.usdCompact }}</span>
+                  </small>
                   <strong class="reconcile-cell-cny">
                     <span class="val-full">{{ cell.cnyFull }}</span>
                     <span class="val-compact">{{ cell.cnyCompact }}</span>
                   </strong>
-                  <small class="reconcile-cell-sub">
-                    <span class="sub-usd">USD {{ cell.usdText }}</span>
-                    <span class="sub-rate">{{ cell.rateText.slice(0, 4) }}</span>
-                  </small>
                 </template>
                 <template v-else>
                   <span class="reconcile-empty-day">{{ cell.day }}</span>
@@ -426,8 +445,12 @@ onMounted(() => {
 
           <div v-if="selectedCell?.item" class="reconcile-day-detail">
             <div class="reconcile-day-detail-head">
-              <strong>{{ selectedCell.key }}</strong>
-              <span>{{ selectedCell.item.trade_count }} 笔已出结果交易</span>
+              <strong
+                >{{ selectedCell.key }}<span class="detail-count">{{ selectedCell.item.trade_count }} 笔</span></strong
+              >
+              <small class="detail-rate"
+                >汇率 {{ selectedCell.rateText }}{{ selectedCell.item.mixed ? '（混合）' : '' }}</small
+              >
             </div>
             <div class="reconcile-day-detail-stats">
               <div>
@@ -435,13 +458,6 @@ onMounted(() => {
                 ><strong :class="selectedCell.item.usd_net >= 0 ? 'positive' : 'negative'">{{
                   signedUsd(selectedCell.item.usd_net)
                 }}</strong>
-              </div>
-              <div>
-                <span>使用汇率</span
-                ><strong
-                  >{{ Number(selectedCell.item.rate_avg || 0).toFixed(4)
-                  }}<small v-if="selectedCell.item.mixed" class="mixed-tag">混合</small></strong
-                >
               </div>
               <div>
                 <span>CNY 盈亏</span
@@ -591,7 +607,7 @@ onMounted(() => {
 }
 .reconcile-month-summary {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 .reconcile-month-summary > div {
@@ -679,33 +695,28 @@ onMounted(() => {
 .reconcile-cell.selected.loss {
   background: color-mix(in srgb, var(--red, #d64545) 15%, var(--panel));
 }
-.reconcile-cell-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 4px;
-  min-width: 0;
-}
-.reconcile-cell-head > span {
-  font-size: 12px;
+.reconcile-day-num {
+  font-size: 11.5px;
   font-weight: 700;
   color: var(--text-2);
+  line-height: 1.2;
 }
-.reconcile-head-rate {
-  font-size: 10px;
+.reconcile-cell-usd {
+  font-size: 11px;
   color: var(--muted);
-  font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
 }
-.reconcile-mixed-dot {
+.reconcile-cell-usd .usd-compact {
   display: none;
-  color: var(--accent);
 }
 .reconcile-cell-cny {
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  line-height: 1.2;
 }
 .reconcile-cell.profit .reconcile-cell-cny {
   color: var(--green, #139864);
@@ -714,15 +725,6 @@ onMounted(() => {
   color: var(--red, #d64545);
 }
 .reconcile-cell-cny .val-compact {
-  display: none;
-}
-.reconcile-cell-sub {
-  font-size: 10.5px;
-  color: var(--muted);
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-.reconcile-cell-sub .sub-rate {
   display: none;
 }
 .reconcile-empty-day {
@@ -749,49 +751,76 @@ onMounted(() => {
   font-size: 13px;
   color: var(--text-strong);
 }
-.reconcile-day-detail-head span {
+.reconcile-day-detail-head .detail-count {
+  margin-left: 8px;
   font-size: 11.5px;
+  font-weight: 500;
   color: var(--muted);
+}
+.reconcile-day-detail-head .detail-rate {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 .reconcile-day-detail-stats {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 .reconcile-day-detail-stats > div {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line-soft, var(--line));
 }
 .reconcile-day-detail-stats span {
   font-size: 11px;
   color: var(--muted);
 }
 .reconcile-day-detail-stats strong {
-  font-size: 15px;
+  font-size: 16px;
   font-variant-numeric: tabular-nums;
 }
-.mixed-tag {
-  margin-left: 4px;
-  font-size: 10px;
-  font-weight: 500;
-  color: var(--accent);
+
+.dual-currency-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel-2);
+}
+.dual-currency-row > div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.dual-currency-row strong {
+  font-size: 13px;
+  color: var(--text);
+}
+.dual-currency-row small {
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.5;
 }
 
 @media (max-width: 1100px) {
   .reconcile-cell {
-    min-height: 74px;
-    padding: 7px 8px;
+    min-height: 78px;
+    padding: 8px;
   }
-  .reconcile-head-rate,
-  .reconcile-cell-cny .val-full,
-  .reconcile-cell-sub .sub-usd {
+  .reconcile-cell-usd .usd-line,
+  .reconcile-cell-cny .val-full {
     display: none;
   }
+  .reconcile-cell-usd .usd-compact,
   .reconcile-cell-cny .val-compact {
-    display: inline;
-  }
-  .reconcile-cell-sub .sub-rate {
     display: inline;
   }
 }
@@ -809,11 +838,19 @@ onMounted(() => {
     display: none;
   }
   .reconcile-month-summary {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
   }
   .reconcile-month-summary > div {
-    padding: 8px 10px;
+    padding: 8px 7px;
+    gap: 3px;
+  }
+  .reconcile-month-summary span {
+    font-size: 10px;
+  }
+  .reconcile-month-summary strong {
+    font-size: 12px;
+    white-space: nowrap;
   }
   .reconcile-weekdays,
   .reconcile-grid {
@@ -823,27 +860,19 @@ onMounted(() => {
     font-size: 10px;
   }
   .reconcile-cell {
-    min-height: 64px;
+    min-height: 68px;
     padding: 5px 4px;
     gap: 3px;
     border-radius: 7px;
   }
-  .reconcile-cell-head {
-    justify-content: flex-start;
-  }
-  .reconcile-cell-head > span {
+  .reconcile-day-num {
     font-size: 11px;
   }
-  .reconcile-mixed-dot {
-    display: inline;
+  .reconcile-cell-usd {
     font-size: 10px;
-    line-height: 1;
   }
   .reconcile-cell-cny {
-    font-size: 11px;
-  }
-  .reconcile-cell-sub {
-    font-size: 10px;
+    font-size: 11.5px;
   }
   .reconcile-day-detail-stats strong {
     font-size: 14px;
@@ -858,8 +887,11 @@ onMounted(() => {
   .reconcile-cell {
     padding: 5px 3px;
   }
+  .reconcile-cell-usd {
+    font-size: 9.5px;
+  }
   .reconcile-cell-cny {
-    font-size: 10.5px;
+    font-size: 11px;
   }
 }
 </style>
