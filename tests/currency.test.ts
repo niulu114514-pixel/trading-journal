@@ -271,10 +271,16 @@ describe('currency service (USD -> CNY conversion & caching)', () => {
 })
 
 import {
+  buildReconcileCalendarCells,
   computeCurrencyKpis,
   computeCnySymbolRows,
   currencyRateSummaryLabel,
-  formatCny
+  formatCny,
+  formatDashboardCalendarAmount,
+  formatReconcileCnyCompact,
+  formatReconcileCnyPlain,
+  shiftReconcileMonth,
+  summarizeReconcileMonth
 } from '../frontend/src/lib/currency'
 
 describe('currency frontend pure helpers', () => {
@@ -350,5 +356,59 @@ describe('currency frontend pure helpers', () => {
     expect(currencyRateSummaryLabel({ ...base, mode: 'fixed', effective_rate: 7.5 })).toBe(
       '固定汇率 1 USD = 7.5000 CNY'
     )
+  })
+
+  it('formatDashboardCalendarAmount keeps <=7 char decimals and compacts longer values to fit calendar cards', () => {
+    expect(formatDashboardCalendarAmount(444.56)).toBe('+444.56')
+    expect(formatDashboardCalendarAmount(-122.09)).toBe('-122.09')
+    expect(formatDashboardCalendarAmount(2.5)).toBe('+2.50')
+    expect(formatDashboardCalendarAmount(1200.5)).toBe('+1201')
+    expect(formatDashboardCalendarAmount(-1200.6)).toBe('-1201')
+    expect(formatDashboardCalendarAmount(123456)).toBe('+123k')
+  })
+
+  it('builds Monday-first reconcile calendar cells and month summary with weighted rate', () => {
+    const rows = [
+      {
+        date: '2026-12-24',
+        trade_count: 26,
+        usd_net: 66.5,
+        cny_net: 444.56,
+        rate_avg: 6.6847,
+        mixed: false,
+        wins: 13,
+        losses: 13
+      },
+      {
+        date: '2026-12-25',
+        trade_count: 10,
+        usd_net: -20,
+        cny_net: -133.69,
+        rate_avg: 6.6845,
+        mixed: true,
+        wins: 4,
+        losses: 6
+      }
+    ]
+    expect(shiftReconcileMonth('2026-01', -1)).toBe('2025-12')
+    expect(shiftReconcileMonth('2026-12', 1)).toBe('2027-01')
+    expect(formatReconcileCnyPlain(-272)).toBe('-¥272.00')
+    expect(formatReconcileCnyCompact(444.56)).toBe('+¥445')
+    expect(formatReconcileCnyCompact(12000)).toBe('+¥1.2万')
+
+    const cells = buildReconcileCalendarCells('2026-12', rows, '2026-12-26')
+    expect(cells.length % 7).toBe(0)
+    // 2026-12-01 是周二，周一起始首格为 11-30（非本月 muted 占位）
+    expect(cells[0]).toMatchObject({ key: '2026-11-30', day: 30, inMonth: false })
+    expect(cells[0].item).toBeUndefined()
+    const c24 = cells.find((c) => c.key === '2026-12-24')!
+    expect(c24).toMatchObject({ day: 24, inMonth: true, cnyFull: '+¥444.56', cnyCompact: '+¥445', countText: '26笔' })
+    expect(c24.tooltip).toContain('USD +66.50')
+    expect(c24.tooltip).toContain('汇率 6.6847')
+    expect(cells.find((c) => c.key === '2026-12-26')?.isToday).toBe(true)
+
+    const summary = summarizeReconcileMonth('2026-12', rows)
+    expect(summary).toMatchObject({ days: 2, trades: 36, usdNet: 46.5, cnyNet: 310.87 })
+    expect(summary.avgRate).toBe(Math.round((310.87 / 46.5) * 10000) / 10000)
   })
 })

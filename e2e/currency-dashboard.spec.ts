@@ -329,12 +329,48 @@ async function installMockRoutes(page: Page) {
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
   })
 
-  return { serverSettings }
+  return { serverSettings, dates: { d1, d2, d3 } }
 }
 
-test('设置里切换 USD/CNY：看板始终复用原版结构与组件，汇率口径与对账表收在设置页', async ({ page }) => {
+/** 用 Range 真实文字墨迹宽度与高度检测格子内各纯文字叶子节点不越界、不折行（捕获格内顶出但整页无横向滚动的问题）。 */
+async function expectCellTextContained(page: Page, cellSelector: string, leafSelector: string) {
+  const issues = await page.evaluate(
+    ({ cellSel, leafSel }) => {
+      const out: string[] = []
+      for (const cell of document.querySelectorAll(cellSel)) {
+        const cr = cell.getBoundingClientRect()
+        for (const el of cell.querySelectorAll(leafSel)) {
+          if (el.children.length > 0) continue
+          const node = el as HTMLElement
+          if (getComputedStyle(node).display === 'none' || !node.textContent?.trim()) continue
+          const range = document.createRange()
+          range.selectNodeContents(node)
+          const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0)
+          if (!rects.length) continue
+          const lineTops: number[] = []
+          for (const r of rects) {
+            if (!lineTops.some((top) => Math.abs(top - r.top) < 3)) lineTops.push(r.top)
+          }
+          const maxRight = Math.max(...rects.map((r) => r.right))
+          const maxBottom = Math.max(...rects.map((r) => r.bottom))
+          const minLeft = Math.min(...rects.map((r) => r.left))
+          if (maxRight > cr.right - 1.5 || minLeft < cr.left + 1 || maxBottom > cr.bottom - 1 || lineTops.length > 1) {
+            out.push(
+              `${node.textContent?.trim()}: cellW=${cr.width.toFixed(1)} rightOver=${(maxRight - (cr.right - 1.5)).toFixed(1)} bottomOver=${(maxBottom - (cr.bottom - 1)).toFixed(1)} lines=${lineTops.length}`
+            )
+          }
+        }
+      }
+      return out
+    },
+    { cellSel: cellSelector, leafSel: leafSelector }
+  )
+  expect(issues, `${cellSelector} 内文字超出小卡片`).toEqual([])
+}
+
+test('设置里切换 USD/CNY：看板始终复用原版结构与组件，对账明细用日历视图且金额不脱离小卡片', async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 900 })
-  const { serverSettings } = await installMockRoutes(page)
+  const { serverSettings, dates } = await installMockRoutes(page)
   await login(page)
 
   // 1. 默认 USD：原版看板结构，无顶部 Tab、无独立 CNY 面板、无对账表。
@@ -351,17 +387,44 @@ test('设置里切换 USD/CNY：看板始终复用原版结构与组件，汇率
   await expect(page.locator('.analysis-wrap')).toBeVisible()
   expect(await page.locator('.mobile-tabbar > button').count()).toBe(6)
 
-  // 2. 从设置首页进入「币种与汇率」；对账表默认折叠、可展开。
+  // 2. 从设置首页进入「币种与汇率」：文案精简，对账明细默认用日历展示（不再是表格）。
   await page.goto('/settings', { waitUntil: 'networkidle' })
   await page.locator('.settings-home-card').filter({ hasText: '币种与汇率' }).click()
   await expect(page).toHaveURL(/\/settings\/currency$/)
   await expect(page.locator('.settings-logout')).toHaveCount(0)
   await expect(page.locator('.currency-cny-btn')).toBeVisible()
+  await expect(page.locator('.currency-cny-btn small')).toHaveText('按金额汇率折算成人民币')
+  await expect(page.locator('.currency-usd-btn small')).toHaveText('按原始美元金额显示')
   await expect(page.locator('.currency-reconcile-table')).toHaveCount(0)
-  await page.locator('.reconcile-toggle-btn').click()
-  await expect(page.locator('.currency-reconcile-table')).toBeVisible()
-  await expect(page.locator('.currency-reconcile-table tfoot')).toContainText('+¥840.00')
-  await expect(page.locator('.currency-reconcile-table tfoot')).toContainText('+120.00')
+
+  const cal = page.locator('.reconcile-calendar')
+  await expect(cal).toBeVisible()
+  await expect(page.locator('.reconcile-month-summary')).toContainText('+120.00')
+  await expect(page.locator('.reconcile-month-summary')).toContainText('+¥840.00')
+
+  // 默认选中当月最近交易日（d3 = +60 USD / +¥420 CNY）；点击 d1 切换下方精确明细。
+  await expect(page.locator('.reconcile-day-detail')).toContainText(dates.d3)
+  await expect(page.locator('.reconcile-day-detail')).toContainText('+¥420.00')
+  const d1Cell = page.locator(`.reconcile-cell[aria-label^="${dates.d1}"]`)
+  await expect(d1Cell).toBeVisible()
+  await d1Cell.click()
+  await expect(page.locator('.reconcile-day-detail')).toContainText(dates.d1)
+  await expect(page.locator('.reconcile-day-detail')).toContainText('+¥700.00')
+  await expect(page.locator('.reconcile-day-detail')).toContainText('+100.00')
+  await expect(page.locator('.reconcile-day-detail')).toContainText('7.0000')
+
+  // 翻月与回本月
+  await page.locator('.reconcile-nav-arrow[aria-label="上个月"]').click()
+  await expect(page.locator('.reconcile-month-summary')).not.toContainText('+120.00')
+  await page.locator('.reconcile-today-btn').click()
+  await expect(page.locator('.reconcile-month-summary')).toContainText('+120.00')
+
+  // 宽屏对账日历文字全部留在格内
+  await expectCellTextContained(
+    page,
+    '.reconcile-cell:not(:disabled)',
+    '.reconcile-cell-head > span, .reconcile-head-rate, .val-full, .val-compact, .sub-usd, .sub-rate'
+  )
 
   // 3. 设置切到 CNY：跳回数据看板后 URL 无 currency 参数，全部原版组件原样保留，数值折算为 CNY。
   await page.locator('.currency-cny-btn').click()
@@ -383,6 +446,7 @@ test('设置里切换 USD/CNY：看板始终复用原版结构与组件，汇率
   await expect(dayCell).toBeVisible()
   await dayCell.click()
   await expect(page.locator('.day-modal')).toBeVisible()
+  await expect(page.locator('.day-modal').first()).toContainText('· CNY')
   await expect(page.locator('.day-modal .day-stats')).toContainText('+700.00')
   await expect(page.locator('.day-modal .day-trade')).toHaveCount(1)
   await expect(page.locator('.day-modal .day-trade').first()).toContainText('+700.00')
@@ -419,15 +483,42 @@ test('设置里切换 USD/CNY：看板始终复用原版结构与组件，汇率
   await expect(page.locator('.metric-card').first().locator('.metric-value')).toHaveText('+120.00')
   await expect(page.locator('.page-head p')).toHaveText('交易绩效、收益曲线、盈亏日历与复盘洞察')
 
-  // 7. 手机端设置页（含展开的宽表格滚动容器）与看板均无页面级横向溢出。
-  await page.setViewportSize({ width: 390, height: 844 })
+  // 7. 在 CNY 模式下验证 360/375/390px 手机宽度日历格文字（Range 墨迹宽度）完全不顶出小卡片，再切回 USD。
+  // 恢复最新汇率口径（第 5 步曾切为固定 7.5）并切到 CNY。
+  serverSettings.mode = 'latest'
   await page.goto('/settings/currency', { waitUntil: 'networkidle' })
-  await page.locator('.reconcile-toggle-btn').click()
-  await expect(page.locator('.currency-reconcile-table')).toBeVisible()
-  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
+  await page.locator('.currency-cny-btn').click()
+  await expect(page.locator('.currency-cny-btn')).toHaveAttribute('aria-checked', 'true')
   await page.goto('/dashboard', { waitUntil: 'networkidle' })
-  await expect(page.locator('.equity-panel')).toBeVisible()
-  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
+  await expect(page.locator('.metric-card').first().locator('.metric-value')).toHaveText('+840.00')
+  await expect(page.locator('.calendar-panel.calendar-cny')).toBeVisible()
+
+  for (const width of [360, 375, 390, 768, 1366]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.waitForTimeout(120)
+    await expectCellTextContained(page, '.calendar-cny .calendar-day:not(:disabled)', ':scope > strong, :scope > small')
+  }
+
+  // 设置页对账日历在 360/375px 下同样不允许任何文字伸出小卡片。
+  await page.goto('/settings/currency', { waitUntil: 'networkidle' })
+  await expect(page.locator('.reconcile-calendar')).toBeVisible()
+  for (const width of [360, 375, 390, 768, 1366]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.waitForTimeout(120)
+    await expectCellTextContained(
+      page,
+      '.reconcile-cell:not(:disabled)',
+      '.reconcile-cell-head > span, .reconcile-head-rate, .val-full, .val-compact, .sub-usd, .sub-rate'
+    )
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
+  }
+
+  // 最终把模拟设置切回 USD，确认 USD 日历样式与首卡金额完全恢复原样。
+  await page.locator('.currency-usd-btn').click()
+  await expect(page.locator('.currency-usd-btn')).toHaveAttribute('aria-checked', 'true')
+  await page.goto('/dashboard', { waitUntil: 'networkidle' })
+  await expect(page.locator('.metric-card').first().locator('.metric-value')).toHaveText('+120.00')
+  await expect(page.locator('.calendar-panel.calendar-cny')).toHaveCount(0)
 })
 
 test('下载图片弹窗内可独立选择 USD 或 CNY：默认跟随设置、实时预览切换、导出互不影响看板设置', async ({ page }) => {
