@@ -1,4 +1,5 @@
 import { resolveBeijingTimes, resolveWallClockTimes, wallClockToEpochSeconds } from './market-time'
+import { buildQuantifiedRulePool, enrichCritiqueComment, marketForAi, normalizeCheckStatus } from './discipline-rules'
 /** 交易纪律复盘：确定性特征计算、AI 输出校验/降级、Markdown 笔记生成。纯函数，便于测试。 */
 
 export interface ReviewTrade {
@@ -44,6 +45,15 @@ export interface ReviewTradeItem {
   comment: string
 }
 
+export type RuleCheckStatus = 'kept' | 'broken' | 'partial' | 'unknown'
+
+export interface RuleCheckItem {
+  rule: string
+  status: RuleCheckStatus
+  trade_ids: number[]
+  note: string
+}
+
 export interface DisciplineReview {
   summary: string
   verdict: '合规' | '一般' | '较差' | '无法判断' | string
@@ -51,6 +61,8 @@ export interface DisciplineReview {
   trades: ReviewTradeItem[]
   tomorrow_rules: string[]
   cooling_line: string
+  rule_checks?: RuleCheckItem[]
+  rule_check_source_date?: string
 }
 
 export interface TradeMarketContext {
@@ -61,6 +73,7 @@ export interface TradeMarketContext {
   hold_seconds: number | null
   mfe_pct_hold: number | null
   mae_pct_hold: number | null
+  hold_window_complete?: boolean | null
   ema20_m15: number | null
   ema60_m15: number | null
   trend_at_entry: string
@@ -125,6 +138,17 @@ function timeSeconds(text: string | null | undefined): number | null {
   if (!match) return null
   const [, year, month, day, hour = '0', minute = '0', second = '0'] = match
   return Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second)) / 1000
+}
+
+/** 优先使用原始字段，缺失时从 review「原始墙钟 A→B」补齐秒级开平仓时间，统一在同一墙钟时间轴比较。 */
+function effectiveWallSeconds(trade: { entry_time: string; exit_time?: string | null; review?: string | null }): {
+  entry: number | null
+  exit: number | null
+} {
+  const wall = resolveWallClockTimes(trade)
+  const entry = wall.entryWallClock ? wallClockToEpochSeconds(wall.entryWallClock) : timeSeconds(trade.entry_time)
+  const exit = wall.exitWallClock ? wallClockToEpochSeconds(wall.exitWallClock) : timeSeconds(trade.exit_time ?? null)
+  return { entry, exit }
 }
 
 function tradeHoldSeconds(trade: ReviewTrade): number | null {
@@ -235,7 +259,7 @@ export function buildSummary(trades: ReviewTrade[]): DailySummary {
   let quickExits = 0
 
   for (const trade of trades) {
-    const at = timeSeconds(trade.entry_time)
+    const at = effectiveWallSeconds(trade).entry
     if (at !== null) times.push(at)
     const hold = tradeHoldSeconds(trade)
     if (hold !== null) {
@@ -289,7 +313,7 @@ export function buildSummary(trades: ReviewTrade[]): DailySummary {
 
   let maxCluster = 0
   for (const trade of trades) {
-    const base = timeSeconds(trade.entry_time)
+    const base = effectiveWallSeconds(trade).entry
     if (base === null) continue
     let count = 0
     for (const other of trades) {
@@ -301,13 +325,13 @@ export function buildSummary(trades: ReviewTrade[]): DailySummary {
   }
 
   const orderedByEntry = trades
-    .map((trade) => ({ trade, at: timeSeconds(trade.entry_time) ?? Number.POSITIVE_INFINITY }))
+    .map((trade) => ({ trade, at: effectiveWallSeconds(trade).entry ?? Number.POSITIVE_INFINITY }))
     .sort((left, right) => left.at - right.at || left.trade.id - right.trade.id)
   let rapidReentries = 0
   for (let index = 1; index < orderedByEntry.length; index += 1) {
     const previous = orderedByEntry[index - 1].trade
     const currentAt = orderedByEntry[index].at
-    const previousExit = timeSeconds(previous.exit_time)
+    const previousExit = effectiveWallSeconds(previous).exit
     if (
       previousExit !== null &&
       Number.isFinite(currentAt) &&
@@ -369,6 +393,7 @@ export function buildTradeMarketContext(
     hold_seconds: null,
     mfe_pct_hold: null,
     mae_pct_hold: null,
+    hold_window_complete: null,
     ema20_m15: null,
     ema60_m15: null,
     trend_at_entry: '无 K 线数据',
@@ -405,6 +430,7 @@ export function buildTradeMarketContext(
   let maeHold: number | null = null
   const holdSeconds = tradeHoldSeconds(trade)
   const exitSeconds = timeSeconds(exitRefText)
+  let holdWindowComplete: boolean | null = null
   const rangePct = (source: KlineBarLike[]): { mfe: number | null; mae: number | null } => {
     if (refPrice === null || !source.length) return { mfe: null, mae: null }
     const high = Math.max(...source.map((bar) => bar.high))
@@ -444,6 +470,13 @@ export function buildTradeMarketContext(
         const range = rangePct(holdBars)
         mfeHold = range.mfe
         maeHold = range.mae
+        const firstMinute = timeSeconds(holdBars[0].time)
+        const lastMinute = timeSeconds(holdBars[holdBars.length - 1].time)
+        holdWindowComplete =
+          firstMinute !== null &&
+          lastMinute !== null &&
+          Math.abs(firstMinute - entryMinute) <= 120 &&
+          exitSeconds - lastMinute <= 120
       }
     }
   }
@@ -511,6 +544,7 @@ export function buildTradeMarketContext(
     hold_seconds: holdSeconds,
     mfe_pct_hold: mfeHold,
     mae_pct_hold: maeHold,
+    hold_window_complete: holdWindowComplete,
     ema20_m15: ema20Value !== null ? round(ema20Value, 4) : null,
     ema60_m15: ema60Value !== null ? round(ema60Value, 4) : null,
     trend_at_entry: trend,
@@ -578,7 +612,8 @@ export function buildKlineFlags(trade: ReviewTrade, context: TradeMarketContext 
     else if (position >= 60) flags.push('入场位于当日区间偏上（60%以上）')
     else if (position <= 40) flags.push('入场位于当日区间偏下（40%以下）')
   }
-  if (context.mae_pct_60m !== null && context.mfe_pct_60m !== null) {
+  const isLongHold = context.hold_seconds !== null && context.hold_seconds > 3600
+  if (!isLongHold && context.mae_pct_60m !== null && context.mfe_pct_60m !== null) {
     if (context.mae_pct_60m > context.mfe_pct_60m && context.mae_pct_60m >= 0.15) {
       flags.push('入场后60分钟逆向波动大于顺势空间')
     } else if (context.mfe_pct_60m >= context.mae_pct_60m * 2 && context.mfe_pct_60m >= 0.2) {
@@ -612,20 +647,28 @@ export function buildPrompt(
   marketContexts: SymbolKlineContext[],
   tradeContexts: Record<number, TradeMarketContext>,
   klineWarnings: string[],
-  memories: Array<{ id?: number; kind?: string; content: string; trigger_text?: string | null; pinned?: boolean }> = []
+  memories: Array<{ id?: number; kind?: string; content: string; trigger_text?: string | null; pinned?: boolean }> = [],
+  options?: { previousRules?: { date: string; rules: string[] } | null }
 ): { system: string; user: string } {
+  const hasYesterday = Boolean(options?.previousRules?.rules?.length)
   const system = `你是一名严格但克制的交易纪律复盘教练。你只能根据用户提供的当日交易记录、确定性统计和 K 线衍生特征做复盘，不能编造任何行情、价格、指标或交易。
 规则：
 1. 只评价执行过程（入场位置、方向一致性、手数/连亏后加仓、重复入场、频率、止盈止损处置、复盘记录），不预测行情，不给下一笔具体买卖方向。
-2. 每条问题必须引用真实 trade_id（只能从提供的交易里选）；没有证据就写“样本不足”，不要硬下结论。
-3. 必须使用输入的 kline_alerts / trades[].market 与 behavior_notes：problems[].detail 至少有一条直接引用 kline_alerts 里的具体条目（例如“交易 295 在当日高位区间追多”）；逐笔点评至少对 3 笔交易引用 market 字段（range_position_pct、mfe_pct_60m、mae_pct_60m、hold_seconds、mfe_pct_hold、mae_pct_hold、trend_at_entry、flags）。
-4. 输入中的 time（开仓时间）和 exit_time（平仓时间）可能精确到秒；hold_seconds 为持仓秒数，mfe_pct_hold / mae_pct_hold 为持仓期间的最大浮盈/浮亏百分比。分析执行过程时要利用这些精确时间：例如开仓后几十秒内止损、持仓过短或过长、上一笔平仓后 60 秒内再次开仓等；引用时保留原始时刻、秒数或字段原值，不要自行换算或编造。时间口径注意：输入的 time / exit_time 为 MT5 平台原始墙钟（冬令时 UTC+2、夏令时 UTC+3），而 market 内的行情衍生指标已按北京时间（MT5 墙钟冬令时+6h、夏令时+5h）与 K 线对齐计算，请直接引用 market 数值，不要自行用原始墙钟去推行情点位。
-5. 所有数字必须原样引用输入里的 summary / behavior_notes / trade / market 字段；需要描述频率时直接复制 behavior_notes 的句子，禁止自行换算或编造数字、价位、指标。
-6. 点评要具体、可执行，避免空话和人身攻击；中文输出。至少 2 笔逐笔点评要提到具体的开仓/平仓时刻（精确到秒）或持仓时长。
+2. 每条问题必须引用真实 trade_id（只能从提供的交易里选，且必须与问题主题直接相关）；没有证据就写“样本不足”，不要硬下结论。
+3. 必须使用输入的 kline_alerts / trades[].market 与 behavior_notes：problems[].detail 至少有一条直接引用 kline_alerts 或 market 里的具体数字；每笔逐笔点评都要引用 market 或 trade 里的真实数字（range_position_pct、mfe_pct_60m、mae_pct_60m、hold_seconds、mfe_pct_hold、mae_pct_hold、return_amount 等）。
+4. 输入中的 time（开仓时间）和 exit_time（平仓时间）已尽量补齐为 MT5 原始墙钟秒级时刻（若 exit_time 为空表示确实无法确认平仓时刻，不要编造）；hold_seconds 为持仓秒数，mfe_pct_hold / mae_pct_hold 为持仓期间最大浮盈/浮亏百分比。时间口径：输入 time / exit_time 为 MT5 墙钟（冬 UTC+2、夏 UTC+3），market 内行情指标已按北京时间（冬+6h、夏+5h）与 K 线对齐计算，请直接引用 market 数值，不要自行用原始墙钟推行情点位。
+5. 所有数字必须原样引用输入里的 summary / behavior_notes / trade / market 字段；描述频率可直接引用 behavior_notes 的句子，禁止自行换算或编造数字、价位、指标。
+6. market.window_note 非空时必须遵守：长持仓（hold_seconds>3600）只允许引用 mfe_pct_hold/mae_pct_hold 全程口径，禁止提“60分钟”；window_note 提到“部分区间”时引用 MFE/MAE 必须注明“部分区间参考”。
 7. 输入中的 ai_memories 是历史长期记忆（含用户置顶的纪律承诺）：优先对照本次交易是否重蹈覆辙或违背承诺；若本次证据与记忆不一致，以本次证据为准并说明。
-8. 只输出一个 JSON 对象，不要 Markdown 代码块，不要额外解释。字段：
-{"summary":"今日整体表现 2-4 句","verdict":"合规|一般|较差|无法判断","problems":[{"title":"问题标题","severity":"high|medium|low","trade_ids":[1,2],"detail":"证据与原因","fix":"具体改法"}],"trades":[{"trade_id":1,"verdict":"good|mixed|mistake|unclear","issues":["简短问题"],"comment":"一句点评"}],"tomorrow_rules":["明天的一条可执行规则"],"cooling_line":"一句冷静/降温提醒"}
-要求：problems 最多 5 条、按严重度排序；trades 必须覆盖输入中的每一笔交易（严格按输入顺序逐笔输出，严禁漏掉、合并或提前结束），summary 不超过 120 字，problems[].detail 不超过 80 字、fix 不超过 45 字，trades[].comment 一般不超过 45 字、issues 最多 2 个短语，tomorrow_rules 2-4 条（每条不超过 40 字），cooling_line 不超过 50 字。`
+8. 明日规则 tomorrow_rules 铁律（极其重要）：
+   - 最多 3 条（2-3 条），每条不超过 50 字；
+   - 每条必须包含【触发条件 + 明确数字阈值 + 具体动作】，且必须出现阿拉伯数字！正确示例：“每10分钟最多开2笔，第3笔起暂停20分钟”“连续亏损2笔后30分钟内不开新仓，下一单手数减半”“当日累计亏损达-50美元立即收工”“上一笔平仓后间隔至少3分钟再开仓”；
+   - 严禁输出“控制交易频率 / 优化入场位置 / 加强风险管理”这类无数字口号！
+9. ${hasYesterday ? '输入 yesterday_rules 是上一交易日定下的规则：必须在 rule_checks 中逐条验收（与 yesterday_rules.rules 顺序和数量一一对应，rule 字段原样复制规则原文），status 只能是 kept(遵守)/broken(违反)/partial(部分违反)/unknown(证据不足)，trade_ids 填今天违反或支撑该判定的真实交易ID（没有就空数组），note 用25-50字带今天真实数字证据说明判定依据。今天新写的 tomorrow_rules 必须优先强化或延续昨天未达标(broken/partial)的规则，已达标规则不要简单重复堆砌。' : '当前无历史明日规则需要验收，rule_checks 返回空数组 []。'}
+10. 逐笔点评 trades[].comment 铁律：写 45-85 字的 2 句完整中文句子——第 1 句引用至少 1 个真实数字指标陈述本笔事实（不要只复述“交易ID多少”），第 2 句说明为什么好/为什么错并给出带具体动作或数字阈值的改进方法；严禁只输出短语标签（如只写“入场位置偏下”）。
+11. 只输出一个 JSON 对象，不要 Markdown 代码块，不要额外解释。字段：
+{"summary":"今日整体表现 2-4 句","verdict":"合规|一般|较差|无法判断","problems":[{"title":"问题标题","severity":"high|medium|low","trade_ids":[1,2],"detail":"证据与原因","fix":"具体改法"}],"trades":[{"trade_id":1,"verdict":"good|mixed|mistake|unclear","issues":["简短问题"],"comment":"第1句带数字事实。第2句错因与具体改法。"}],"tomorrow_rules":["带数字阈值的规则1","带数字阈值的规则2"],"cooling_line":"一句冷静/降温提醒","rule_checks":[{"rule":"昨日规则原文","status":"kept|broken|partial|unknown","trade_ids":[1],"note":"带今日数字证据的判定说明"}]}
+要求：problems 最多 5 条、按严重度排序；trades 必须覆盖输入中的每一笔交易（严格按输入顺序逐笔输出，严禁漏掉、合并或提前结束），summary 不超过 120 字，problems[].detail 不超过 80 字、fix 不超过 45 字，trades[].comment 控制在 45-85 字、issues 最多 2 个短语，tomorrow_rules 最多 3 条且每条含数字，cooling_line 不超过 50 字。`
   const behaviorNotes: string[] = []
   if (summary.max_trades_60m >= 4)
     behaviorNotes.push(`1小时内最多 ${summary.max_trades_60m} 笔交易（10分钟内最多 ${summary.max_trades_10m} 笔）`)
@@ -645,6 +688,9 @@ export function buildPrompt(
     .flatMap((trade) => buildKlineFlags(trade, tradeContexts[trade.id]).map((flag) => `交易 ${trade.id} ${flag}`))
   const payload = {
     date: dateKey,
+    yesterday_rules: options?.previousRules
+      ? { date: options.previousRules.date, rules: options.previousRules.rules.slice(0, 3) }
+      : null,
     summary,
     behavior_notes: behaviorNotes,
     kline_alerts: klineAlerts.slice(0, 60),
@@ -655,43 +701,36 @@ export function buildPrompt(
       trigger: item.trigger_text || null,
       pinned: Boolean(item.pinned)
     })),
-    trades: trades.slice(0, 80).map((trade) => ({
-      id: trade.id,
-      time: trade.entry_time,
-      exit_time: trade.exit_time,
-      hold_seconds: tradeHoldSeconds(trade),
-      symbol: trade.symbol,
-      direction: trade.direction,
-      lots: trade.lots,
-      entry_price: trade.entry_price,
-      exit_price: trade.exit_price,
-      return_amount: trade.return_amount,
-      result: trade.result,
-      risk_reward_ratio: trade.risk_reward_ratio,
-      timeframe: trade.timeframe,
-      trade_type: trade.trade_type,
-      patterns: trade.patterns,
-      exit_type: trade.exit_type,
-      mistake_tags: trade.mistake_tags || null,
-      review: String(trade.review || '').slice(0, 200),
-      market: (() => {
-        const context = tradeContexts[trade.id]
-        if (!context) return null
-        return {
-          entry_vs_bar_pct: context.entry_vs_bar_pct,
-          range_position_pct: context.range_position_pct,
-          mfe_pct_60m: context.mfe_pct_60m,
-          mae_pct_60m: context.mae_pct_60m,
-          hold_seconds: context.hold_seconds,
-          mfe_pct_hold: context.mfe_pct_hold,
-          mae_pct_hold: context.mae_pct_hold,
-          trend_at_entry: context.trend_at_entry,
-          prior_day_change_pct: context.prior_day_change_pct,
-          direction_alignment: context.direction_alignment,
-          flags: buildKlineFlags(trade, context)
-        }
-      })()
-    }))
+    trades: trades.slice(0, 80).map((trade) => {
+      const wall = resolveWallClockTimes(trade)
+      const effectiveExit = wall.exitWallClock || trade.exit_time
+      return {
+        id: trade.id,
+        time: wall.entryWallClock || trade.entry_time,
+        exit_time: effectiveExit,
+        hold_seconds: tradeHoldSeconds(trade),
+        symbol: trade.symbol,
+        direction: trade.direction,
+        lots: trade.lots,
+        entry_price: trade.entry_price,
+        exit_price: trade.exit_price,
+        return_amount: trade.return_amount,
+        result: trade.result,
+        risk_reward_ratio: trade.risk_reward_ratio,
+        timeframe: trade.timeframe,
+        trade_type: trade.trade_type,
+        patterns: trade.patterns,
+        exit_type: trade.exit_type,
+        mistake_tags: trade.mistake_tags || null,
+        review: String(trade.review || '').slice(0, 200),
+        market: (() => {
+          const context = tradeContexts[trade.id]
+          const baseMarket = marketForAi(context)
+          if (!baseMarket) return null
+          return { ...baseMarket, flags: buildKlineFlags(trade, context) }
+        })()
+      }
+    })
   }
   return { system, user: JSON.stringify(payload) }
 }
@@ -725,7 +764,11 @@ function text(value: unknown, max: number): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : ''
 }
 
-export function normalizeReview(raw: unknown, trades: ReviewTrade[]): DisciplineReview | null {
+export function normalizeReview(
+  raw: unknown,
+  trades: ReviewTrade[],
+  tradeContexts?: Record<number, TradeMarketContext>
+): DisciplineReview | null {
   if (!raw || typeof raw !== 'object') return null
   const source = raw as Record<string, any>
   const validIds = new Set(trades.map((trade) => trade.id))
@@ -768,15 +811,31 @@ export function normalizeReview(raw: unknown, trades: ReviewTrade[]): Discipline
       })
     }
   }
-  const tradeItems: ReviewTradeItem[] = trades.slice(0, 80).map(
-    (trade) =>
-      returned.get(trade.id) || {
-        trade_id: trade.id,
-        verdict: 'unclear',
-        issues: [],
-        comment: '模型未返回这笔交易的单独点评'
-      }
-  )
+  const tradeItems: ReviewTradeItem[] = trades.slice(0, 80).map((trade) => {
+    const item = returned.get(trade.id) || {
+      trade_id: trade.id,
+      verdict: 'unclear' as const,
+      issues: [],
+      comment: '模型未返回这笔交易的单独点评'
+    }
+    return {
+      ...item,
+      comment: enrichCritiqueComment(item.comment, trade, tradeContexts?.[trade.id], item.verdict)
+    }
+  })
+  const ruleChecks: RuleCheckItem[] = Array.isArray(source.rule_checks)
+    ? source.rule_checks
+        .slice(0, 5)
+        .map((item: any): RuleCheckItem => ({
+          rule: text(item?.rule, 160),
+          status: normalizeCheckStatus(item?.status),
+          trade_ids: Array.isArray(item?.trade_ids)
+            ? [...new Set<number>(item.trade_ids.map(Number).filter((id: number) => validIds.has(id)))].slice(0, 12)
+            : [],
+          note: text(item?.note, 240)
+        }))
+        .filter((item) => Boolean(item.rule))
+    : []
   return {
     summary,
     verdict,
@@ -788,7 +847,8 @@ export function normalizeReview(raw: unknown, trades: ReviewTrade[]): Discipline
           .filter(Boolean)
           .slice(0, 5)
       : [],
-    cooling_line: text(source.cooling_line, 120)
+    cooling_line: text(source.cooling_line, 120),
+    rule_checks: ruleChecks
   }
 }
 
@@ -852,7 +912,7 @@ export function buildFallbackReview(
       .map((trade) => ({ trade, at: timeSeconds(trade.entry_time) ?? Number.POSITIVE_INFINITY }))
       .sort((left, right) => left.at - right.at || left.trade.id - right.trade.id)
     for (let index = 1; index < ordered.length; index += 1) {
-      const previousExit = timeSeconds(ordered[index - 1].trade.exit_time)
+      const previousExit = effectiveWallSeconds(ordered[index - 1].trade).exit
       const currentAt = ordered[index].at
       if (
         previousExit !== null &&
@@ -905,9 +965,9 @@ export function buildFallbackReview(
       trade_id: trade.id,
       verdict: 'unclear',
       issues: [],
-      comment: `盈亏 ${trade.return_amount === null ? '待定' : Number(trade.return_amount).toFixed(2)}，AI 未参与逐笔点评`
+      comment: enrichCritiqueComment('', trade, null, 'unclear')
     })),
-    tomorrow_rules: ['每笔开单前写下失效条件与最大可接受亏损。', '连亏两笔后暂停，复核手数与方向。'],
+    tomorrow_rules: buildQuantifiedRulePool(summary).slice(0, 3),
     cooling_line: '先看规则，再看盈亏；今天只总结，不急着证明自己。'
   }
 }
@@ -961,16 +1021,35 @@ export function buildMarkdown(
               ? '有瑕疵'
               : '数据不足'
       const hold = trade ? tradeHoldSeconds(trade) : null
+      const wall = trade ? resolveWallClockTimes(trade) : null
+      const entryClock = wall?.entryWallClock || trade?.entry_time || ''
+      const exitClock = wall?.exitWallClock || trade?.exit_time || ''
       const timeText = trade
-        ? trade.exit_time
-          ? `${displayClock(trade.entry_time)}–${displayClock(trade.exit_time)}`
-          : displayClock(trade.entry_time)
+        ? exitClock
+          ? `${displayClock(entryClock)}–${displayClock(exitClock)}`
+          : displayClock(entryClock)
         : ''
       const context = trade
         ? `${timeText} ${trade.symbol} ${trade.direction} ${trade.lots} 手，盈亏 ${trade.return_amount === null ? '待定' : trade.return_amount.toFixed(2)}${hold !== null ? `，持仓 ${formatHoldDuration(hold)}` : ''}`
         : ''
       const issues = item.issues.length ? `：${item.issues.join('；')}` : ''
       lines.push(`- 交易 ${item.trade_id} ${context} — **${label}**${issues}${item.comment ? `；${item.comment}` : ''}`)
+    }
+    lines.push('')
+  }
+  if (review.rule_checks && review.rule_checks.length) {
+    lines.push('## 昨日规则验收')
+    const statusText: Record<string, string> = {
+      kept: '已遵守',
+      broken: '违反',
+      partial: '部分违反',
+      unknown: '待核对'
+    }
+    for (const check of review.rule_checks) {
+      const ids = check.trade_ids.length ? `（涉及交易 ${check.trade_ids.join('、')}）` : ''
+      lines.push(
+        `- [${statusText[check.status] || '待核对'}] ${check.rule}${ids}${check.note ? ` — ${check.note}` : ''}`
+      )
     }
     lines.push('')
   }

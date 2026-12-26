@@ -1,4 +1,6 @@
 /** 纪律复盘总览：错误标签统计、补标建议与近期最严重错误整理（纯函数，便于测试）。 */
+import { resolveWallClockTimes, wallClockToEpochSeconds } from './market-time'
+import { detectBehaviorTagsForTrades } from './discipline-rules'
 
 export const MISTAKE_TAGS = ['追单', '重仓', '无计划', '提前入场', '扛单', '逆势', '频繁交易', '情绪化补仓']
 
@@ -26,6 +28,22 @@ export interface MistakeErrorStat {
   last_at: string
   trade_ids: number[]
   sample_trades: Array<{ id: number; symbol: string; entry_time: string; return_amount: number | null }>
+  /** 开启规则自动识别时，该标签下由客观规则命中的交易笔数（与手动标签去重合并统计）。 */
+  auto_count?: number
+}
+
+export interface EvidenceTrade {
+  id: number
+  symbol: string
+  entry_time: string
+  return_amount: number | null
+  lots?: number | null
+}
+
+export interface EvidencePair {
+  label: string
+  from: EvidenceTrade
+  to: EvidenceTrade
 }
 
 export interface RecentMistake {
@@ -35,7 +53,8 @@ export interface RecentMistake {
   evidence: string
   fix: string
   trade_ids: number[]
-  trades: Array<{ id: number; symbol: string; entry_time: string; return_amount: number | null }>
+  trades: EvidenceTrade[]
+  evidence_pairs?: EvidencePair[]
   confidence: '高' | '中' | '低'
   review_date: string
   updated_at: string
@@ -62,29 +81,33 @@ function timeSeconds(text: string | null | undefined): number | null {
 }
 
 function holdSeconds(trade: OverviewTrade): number | null {
-  const entry = timeSeconds(trade.entry_time)
-  const exit = timeSeconds(trade.exit_time)
+  const wall = resolveWallClockTimes(trade)
+  const entry = wall.entryWallClock ? wallClockToEpochSeconds(wall.entryWallClock) : timeSeconds(trade.entry_time)
+  const exit = wall.exitWallClock ? wallClockToEpochSeconds(wall.exitWallClock) : timeSeconds(trade.exit_time)
   if (entry === null || exit === null || exit < entry) return null
   return exit - entry
 }
 
-/** 按错误标签汇总：累计亏损只统计亏损交易，最大亏损为单笔最负盈亏，样本按亏损额排序取前 10 笔。 */
-export function aggregateMistakeErrors(trades: OverviewTrade[]): MistakeErrorStat[] {
-  const map = new Map<
-    string,
-    {
-      tag: string
-      count: number
-      total_loss: number
-      total_return: number
-      max_loss: number
-      last_at: string
-      trade_ids: number[]
-      sample_trades: Array<{ id: number; symbol: string; entry_time: string; return_amount: number | null }>
-    }
-  >()
+/** 与开仓一致的墙钟秒数（秒级缺失或 exit 缺失时从 review 解析兜底）。 */
+function resolvedTimes(trade: OverviewTrade): { entry: number | null; exit: number | null } {
+  const wall = resolveWallClockTimes(trade)
+  return {
+    entry: wall.entryWallClock ? wallClockToEpochSeconds(wall.entryWallClock) : timeSeconds(trade.entry_time),
+    exit: wall.exitWallClock ? wallClockToEpochSeconds(wall.exitWallClock) : timeSeconds(trade.exit_time)
+  }
+}
+
+/** 按错误标签汇总：手动标签与（可选）规则自动识别标签合并去重；累计亏损只统计亏损交易，样本按亏损额排序。 */
+export function aggregateMistakeErrors(
+  trades: OverviewTrade[],
+  options?: { includeAutoRules?: boolean }
+): MistakeErrorStat[] {
+  const autoMap = options?.includeAutoRules ? detectBehaviorTagsForTrades(trades) : null
+  const map = new Map<string, MistakeErrorStat>()
   for (const trade of trades) {
-    const tags = parseMistakeTagList(trade.mistake_tags)
+    const manualTags = parseMistakeTagList(trade.mistake_tags)
+    const autoTags = autoMap?.get(trade.id) || []
+    const tags = [...new Set([...manualTags, ...autoTags])]
     if (!tags.length) continue
     const amount =
       trade.return_amount === null || trade.return_amount === undefined ? null : Number(trade.return_amount)
@@ -99,9 +122,11 @@ export function aggregateMistakeErrors(trades: OverviewTrade[]): MistakeErrorSta
           max_loss: 0,
           last_at: '',
           trade_ids: [],
-          sample_trades: []
+          sample_trades: [],
+          ...(autoMap ? { auto_count: 0 } : {})
         } as MistakeErrorStat)
       item.count += 1
+      if (autoMap && autoTags.includes(tag) && item.auto_count !== undefined) item.auto_count += 1
       const value = amount !== null && Number.isFinite(amount) ? amount : 0
       item.total_return += value
       if (value < 0) {
@@ -149,37 +174,28 @@ export function buildMistakeSuggestions(trades: OverviewTrade[]): Record<number,
     if (!suggestions[id].includes(tag)) suggestions[id].push(tag)
   }
 
+  const behaviorMap = detectBehaviorTagsForTrades(ordered)
   for (let index = 0; index < ordered.length; index += 1) {
     const trade = ordered[index]
     if (parseMistakeTagList(trade.mistake_tags).length) continue
-    const currentAt = timeSeconds(trade.entry_time)
     if (!String(trade.trade_logic || '').trim()) add(trade.id, '无计划')
+    const currentAt = resolvedTimes(trade).entry
     const lots = Number(trade.lots || 0)
     if (avgLots > 0 && lots > avgLots * 1.5 && lots >= 0.1) add(trade.id, '重仓')
+    for (const tag of behaviorMap.get(trade.id) || []) add(trade.id, tag)
+    // 相邻间隔在 120 秒内也补充“追单”候选（原 5 分钟窗口密集检测保留兼容）
     const previous = index > 0 ? ordered[index - 1] : null
     if (previous) {
-      const previousExit = timeSeconds(previous.exit_time)
-      if (currentAt !== null && previousExit !== null && currentAt >= previousExit && currentAt - previousExit <= 60) {
-        add(trade.id, '追单')
-      }
-      const previousAmount = Number(previous.return_amount ?? 0)
-      const previousLots = Number(previous.lots || 0)
-      if (previousAmount < 0 && currentAt !== null) {
-        const previousAt = timeSeconds(previous.entry_time)
-        if (previousAt !== null && currentAt - previousAt <= 600 && lots > previousLots * 1.05) {
-          add(trade.id, '情绪化补仓')
-        }
-      }
+      const prev = resolvedTimes(previous)
+      if (prev.entry !== null && currentAt !== null && currentAt - prev.entry <= 120) add(trade.id, '追单')
     }
     if (currentAt !== null) {
       const neighbors = ordered.filter((other) => {
-        const at = timeSeconds(other.entry_time)
+        const at = resolvedTimes(other).entry
         return at !== null && Math.abs(at - currentAt) <= 300
       })
       if (neighbors.length >= 4) add(trade.id, '频繁交易')
     }
-    const hold = holdSeconds(trade)
-    if (hold !== null && hold >= 4 * 3600 && Number(trade.return_amount ?? 0) < 0) add(trade.id, '扛单')
   }
 
   return Object.fromEntries(
@@ -187,17 +203,103 @@ export function buildMistakeSuggestions(trades: OverviewTrade[]): Record<number,
   )
 }
 
-/**
- * 从最近一份 AI 日评中提取“近期最严重错误”。
- * 证据交易 ID 与诊断文本均来自已校验的复盘 JSON，置信度由证据数量推导。
- */
+function toEvidenceTrade(trade: OverviewTrade): EvidenceTrade {
+  return {
+    id: trade.id,
+    symbol: trade.symbol,
+    entry_time: trade.entry_time,
+    return_amount: trade.return_amount,
+    lots: trade.lots
+  }
+}
+
+/** 为手数放大、追单重开类问题配对真实的「前序单 → 后序单」证据，避免只拿一笔盈利单当孤立错误证据。 */
+function buildEvidencePairs(
+  title: string,
+  detail: string,
+  candidateIds: number[],
+  poolTrades: OverviewTrade[]
+): EvidencePair[] {
+  const themeText = `${title} ${detail}`
+  const isLotTheme = /手数|加仓|补仓|重仓|仓位|加码/.test(themeText)
+  const isChaseTheme = !isLotTheme && /追单|追高|追入|频繁|密集|间隔|重开|反手|节奏|连续/.test(themeText)
+  if (!isLotTheme && !isChaseTheme) return []
+
+  const ordered = [...poolTrades].sort(
+    (left, right) =>
+      (resolvedTimes(left).entry ?? Infinity) - (resolvedTimes(right).entry ?? Infinity) || left.id - right.id
+  )
+  const candidateSet = new Set(candidateIds)
+  const pairs: Array<{ pair: EvidencePair; score: number }> = []
+
+  for (let index = 1; index < ordered.length; index += 1) {
+    const prev = ordered[index - 1]
+    const next = ordered[index]
+    if (prev.symbol !== next.symbol && isLotTheme) {
+      // 跨品种比较手数意义不大，优先同品种配对
+      continue
+    }
+    const pt = resolvedTimes(prev)
+    const nt = resolvedTimes(next)
+    if (pt.entry === null || nt.entry === null) continue
+
+    let pair: EvidencePair | null = null
+    let themeScore = 0
+    if (isLotTheme) {
+      const prevLots = Number(prev.lots || 0)
+      const nextLots = Number(next.lots || 0)
+      const prevRet = Number(prev.return_amount ?? 0)
+      if (prevLots > 0 && nextLots >= prevLots * 1.1) {
+        const ratio = Math.round((nextLots / prevLots) * 10) / 10
+        themeScore = (prevRet < 0 ? 20 : 0) + ratio * 5
+        pair = {
+          label: prevRet < 0 ? `前笔亏损后手数放大 ${ratio} 倍` : `相邻开仓手数放大 ${ratio} 倍`,
+          from: toEvidenceTrade(prev),
+          to: toEvidenceTrade(next)
+        }
+      }
+    } else if (isChaseTheme) {
+      const gapAfterExit = pt.exit !== null && nt.entry >= pt.exit ? nt.entry - pt.exit : null
+      const entryGap = nt.entry - pt.entry
+      if (gapAfterExit !== null && gapAfterExit <= 60) {
+        themeScore = 30 - gapAfterExit * 0.2
+        pair = {
+          label: `上一笔平仓后仅 ${Math.round(gapAfterExit)} 秒即再次开仓`,
+          from: toEvidenceTrade(prev),
+          to: toEvidenceTrade(next)
+        }
+      } else if (entryGap <= 180) {
+        themeScore = 10
+        pair = {
+          label: `相邻两笔开仓仅间隔 ${Math.round(entryGap)} 秒`,
+          from: toEvidenceTrade(prev),
+          to: toEvidenceTrade(next)
+        }
+      }
+    }
+
+    if (pair) {
+      if (candidateSet.has(prev.id) || candidateSet.has(next.id)) themeScore += 40
+      pairs.push({ pair, score: themeScore })
+    }
+  }
+
+  const sorted = pairs.sort((left, right) => right.score - left.score).slice(0, 3)
+  // 若配对涉及交易与 AI 给的 ID 完全不沾边且 AI 已给出至少 2 个真实存在交易，避免完全替换 AI 判断
+  const aiIdsPresent = candidateIds.filter((id) => poolTrades.some((t) => t.id === id)).length
+  const overlapsAi = sorted.some(({ pair }) => candidateSet.has(pair.from.id) || candidateSet.has(pair.to.id))
+  if (aiIdsPresent > 0 && !overlapsAi && candidateIds.length >= 2) return []
+  return sorted.map((item) => item.pair)
+}
+
 export function buildRecentMistake(
   reviewRow: {
     trade_date: string
     review_json: string
     updated_at: string
   } | null,
-  trades: OverviewTrade[]
+  trades: OverviewTrade[],
+  contextTrades?: OverviewTrade[]
 ): RecentMistake | null {
   if (!reviewRow) return null
   let parsed: any = null
@@ -216,19 +318,25 @@ export function buildRecentMistake(
   const tradeIds: number[] = Array.isArray(problem?.trade_ids)
     ? problem.trade_ids.map(Number).filter((id: number) => Number.isInteger(id) && id > 0)
     : []
+  const poolMap = new Map<number, OverviewTrade>()
+  for (const trade of [...(contextTrades || []), ...trades]) poolMap.set(trade.id, trade)
+  const pool = [...poolMap.values()]
   const tradeMap = new Map(trades.map((trade) => [trade.id, trade]))
   const matched = tradeIds
     .map((id) => tradeMap.get(id))
     .filter((trade): trade is OverviewTrade => Boolean(trade))
-    .map((trade) => ({
-      id: trade.id,
-      symbol: trade.symbol,
-      entry_time: trade.entry_time,
-      return_amount: trade.return_amount
-    }))
+    .map(toEvidenceTrade)
   const title = String(problem?.title || '待确认错误')
-  const tag = MISTAKE_TAGS.find((item) => title.includes(item) || String(problem?.detail || '').includes(item)) || title
-  const confidence: RecentMistake['confidence'] = tradeIds.length >= 2 ? '高' : tradeIds.length === 1 ? '中' : '低'
+  const detailText = String(problem?.detail || '')
+  const tag =
+    (/频繁|密集/.test(title) ? '频繁交易' : '') ||
+    (/加仓|补仓/.test(title) ? '情绪化补仓' : '') ||
+    MISTAKE_TAGS.find((item) => title.includes(item) || detailText.includes(item)) ||
+    title
+  const evidencePairs = buildEvidencePairs(title, detailText, tradeIds, pool)
+  const baseConfidence: RecentMistake['confidence'] = tradeIds.length >= 2 ? '高' : tradeIds.length === 1 ? '中' : '低'
+  const confidence: RecentMistake['confidence'] =
+    evidencePairs.length >= 2 ? '高' : evidencePairs.length === 1 && baseConfidence === '低' ? '中' : baseConfidence
   return {
     title,
     tag,
@@ -236,10 +344,11 @@ export function buildRecentMistake(
       problem?.severity === 'high' || problem?.severity === 'medium' || problem?.severity === 'low'
         ? problem.severity
         : 'medium',
-    evidence: String(problem?.detail || ''),
+    evidence: detailText,
     fix: String(problem?.fix || ''),
     trade_ids: tradeIds,
     trades: matched,
+    ...(evidencePairs.length ? { evidence_pairs: evidencePairs } : {}),
     confidence,
     review_date: reviewRow.trade_date,
     updated_at: reviewRow.updated_at

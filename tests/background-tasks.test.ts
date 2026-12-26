@@ -206,9 +206,14 @@ describe('global background tasks and task center endpoints', () => {
     expect(review.review.trades.length).toBeGreaterThan(0)
 
     const memories = await env.DB.prepare(
-      "SELECT COUNT(*) AS c FROM discipline_memories WHERE source='review:2026-12-23'"
+      "SELECT COUNT(*) AS c FROM discipline_memories WHERE source='auto-rule' AND pinned=0 AND content GLOB '*[0-9]*'"
     ).first<any>()
-    expect(Number(memories.c)).toBe(1)
+    expect(Number(memories.c)).toBeGreaterThanOrEqual(1)
+    // 旧式「问题标题+口号」记忆不再写入记忆库
+    const legacy = await env.DB.prepare(
+      "SELECT COUNT(*) AS c FROM discipline_memories WHERE source LIKE 'review:%' AND content NOT GLOB '*[0-9]*'"
+    ).first<any>()
+    expect(Number(legacy.c)).toBe(0)
   })
 
   it('enforces switches on background endpoints and clears stale active jobs blocking dedupe', async () => {

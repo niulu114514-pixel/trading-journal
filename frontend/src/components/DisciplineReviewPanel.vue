@@ -47,12 +47,20 @@ interface ReviewTradeItem {
   issues: string[]
   comment: string
 }
+interface RuleCheckItem {
+  rule: string
+  status: 'kept' | 'broken' | 'partial' | 'unknown'
+  trade_ids: number[]
+  note: string
+}
 interface DisciplineReview {
   summary: string
   verdict: string
   problems: ReviewProblem[]
   trades: ReviewTradeItem[]
   tomorrow_rules: string[]
+  rule_checks?: RuleCheckItem[]
+  rule_check_source_date?: string
   cooling_line: string
 }
 interface ReviewData {
@@ -309,7 +317,8 @@ const disciplineSettings = reactive({
   errors_enabled: true,
   recent_enabled: true,
   memory_enabled: true,
-  label_enabled: true
+  label_enabled: true,
+  auto_mistake_tags_enabled: true
 })
 const overviewEnabledModules = computed(() => ({
   cooling: disciplineSettings.cooling_enabled,
@@ -318,6 +327,13 @@ const overviewEnabledModules = computed(() => ({
   memory: disciplineSettings.memory_enabled,
   label: disciplineSettings.label_enabled
 }))
+function ruleCheckMeta(status: string): { label: string; type: 'success' | 'error' | 'warning' | 'default' } {
+  if (status === 'kept') return { label: '已遵守', type: 'success' }
+  if (status === 'broken') return { label: '违反', type: 'error' }
+  if (status === 'partial') return { label: '部分违反', type: 'warning' }
+  return { label: '待核对', type: 'default' }
+}
+
 async function loadDisciplineSettings() {
   try {
     const data = await api.get<{ settings: Partial<typeof disciplineSettings> }>('/discipline/settings')
@@ -481,6 +497,34 @@ watch(date, () => void load())
             </div>
           </div>
 
+          <div
+            v-if="review.review.rule_checks && review.review.rule_checks.length"
+            class="panel discipline-rule-checks"
+          >
+            <div class="rule-checks-head">
+              <h3>昨日规则今日验收</h3>
+              <small>{{
+                review.review.rule_check_source_date
+                  ? `对照 ${review.review.rule_check_source_date} 定下的规则逐条核对`
+                  : '对照上一交易日定下的规则逐条核对'
+              }}</small>
+            </div>
+            <ul class="rule-check-list">
+              <li v-for="(item, index) in review.review.rule_checks" :key="index" class="rule-check-item">
+                <div class="rule-check-top">
+                  <n-tag size="small" :type="ruleCheckMeta(item.status).type" :bordered="false" round>
+                    {{ ruleCheckMeta(item.status).label }}
+                  </n-tag>
+                  <strong>{{ item.rule }}</strong>
+                </div>
+                <p v-if="item.note">{{ item.note }}</p>
+                <div v-if="item.trade_ids.length" class="rule-check-ids">
+                  <span v-for="id in item.trade_ids" :key="id">#{{ id }}</span>
+                </div>
+              </li>
+            </ul>
+          </div>
+
           <div class="panel discipline-summary">
             <h3>今日结论</h3>
             <p>{{ review.review.summary }}</p>
@@ -542,6 +586,7 @@ watch(date, () => void load())
         :reviewing="analyzing"
         :refresh-key="overviewRefresh"
         :module-index-enabled="disciplineSettings.module_index_enabled"
+        :auto-mistake-tags-enabled="disciplineSettings.auto_mistake_tags_enabled"
         :enabled-modules="overviewEnabledModules"
         @reanalyze="analyze()"
       />

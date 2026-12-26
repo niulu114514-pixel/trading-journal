@@ -1,4 +1,5 @@
 import { Hono } from 'hono'
+import { maybeRunScheduledDisciplineReview } from './services/discipline-cron'
 import type { AppEnv, Bindings } from './app-types'
 import { d1SessionConstraint, sessionBackedDatabase } from './lib/d1-session'
 import { registerSecurityMiddleware } from './middleware/security'
@@ -57,6 +58,15 @@ export default {
     return response
   },
   async scheduled(controller: ScheduledController, env: Bindings, ctx: ExecutionContext) {
+    // 自动纪律复盘专用 cron（UTC 22:30=北京06:30、UTC 15:30=北京23:30）：只创建 Workflow 实例立即返回，不在 Cron 内跑长任务。
+    if (controller.cron !== '0 18 * * *') {
+      ctx.waitUntil(
+        maybeRunScheduledDisciplineReview(env, ctx, controller.cron).then((result) => {
+          console.info('[auto-discipline-review]', JSON.stringify({ cron: controller.cron, ...result }))
+        })
+      )
+      return
+    }
     const id = `scheduled-${controller.scheduledTime}`
     // 单个 cron 同时完成备份与未引用对象回收，避免占用额外的 cron 触发器额度。
     ctx.waitUntil(

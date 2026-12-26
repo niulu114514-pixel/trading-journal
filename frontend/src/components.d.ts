@@ -55,5 +55,6 @@ declare module 'vue' {
     ShareDialog: typeof import('./components/ShareDialog.vue')['default']
     TaskCenterWidget: typeof import('./components/TaskCenterWidget.vue')['default']
     TradeDetailDialog: typeof import('./components/TradeDetailDialog.vue')['default']
+    TradeDisciplineReminder: typeof import('./components/TradeDisciplineReminder.vue')['default']
   }
 }
