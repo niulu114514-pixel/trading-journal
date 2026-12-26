@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
+import { useJobsStore } from '../stores/jobs'
 import ImageLightbox from './ImageLightbox.vue'
 import { buildTvChartUrl, marketOpenBeijing } from '../lib/tv'
 import type { TradeDetailData } from '../lib/trade-detail'
@@ -34,13 +35,21 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const jobs = useJobsStore()
 const loading = ref(false)
-const analyzing = ref(false)
-const analyzingSingle = ref(false)
 const singleAnalysisEnabled = ref(true)
 const aiReviewEnabled = ref(true)
 const failure = ref('')
 const detail = ref<TradeDetail | null>(null)
+// 从全局后台任务中心派生：刷新网页后若分析仍在后台执行，按钮自动恢复「分析中」状态。
+const analyzing = computed(() =>
+  Boolean(
+    detail.value && !isPublic.value && jobs.isKindActive('discipline_review', detail.value.entry_time.slice(0, 10))
+  )
+)
+const analyzingSingle = computed(() =>
+  Boolean(detail.value && !isPublic.value && jobs.isKindActive('discipline_single_analysis', String(detail.value.id)))
+)
 const dayReview = ref<DayReviewPayload | null>(null)
 let requestSeq = 0
 
@@ -236,43 +245,58 @@ async function loadDisciplineSwitches() {
 async function analyzeSingleTrade() {
   if (!detail.value || analyzingSingle.value || !singleAnalysisEnabled.value) return
   const id = detail.value.id
-  const date = detail.value.entry_time.slice(0, 10)
-  analyzingSingle.value = true
   try {
-    const res = await api.post<{ critique: CritiqueItem; updated_at: string }>(`/discipline/trades/${id}/analyze`, {})
-    const prevTrades = Array.isArray(dayReview.value?.review?.trades) ? [...dayReview.value!.review!.trades!] : []
-    const idx = prevTrades.findIndex((t) => Number(t.trade_id) === Number(id))
-    if (idx >= 0) prevTrades[idx] = res.critique
-    else prevTrades.push(res.critique)
-    dayReview.value = {
-      ...(dayReview.value || {}),
-      date,
-      review: { ...(dayReview.value?.review || {}), trades: prevTrades },
-      updated_at: res.updated_at
-    }
-    emit('reviewed', date)
-    message.success('已完成本笔交易 AI 立即分析')
+    await jobs.startSingleAnalysis(id)
   } catch (error) {
-    message.error(error instanceof Error ? error.message : '本笔交易 AI 分析失败')
-  } finally {
-    analyzingSingle.value = false
+    message.error(error instanceof Error ? error.message : '提交单笔 AI 分析失败')
   }
 }
 
 async function analyzeDay() {
   if (!detail.value || analyzing.value) return
   const date = detail.value.entry_time.slice(0, 10)
-  analyzing.value = true
   try {
-    dayReview.value = await api.post<DayReviewPayload>('/discipline/reviews', { date })
-    emit('reviewed', date)
-    message.success('当日逐笔指正已生成')
+    await jobs.startDisciplineReview(date)
   } catch (error) {
-    message.error(error instanceof Error ? error.message : '生成逐笔指正失败')
-  } finally {
-    analyzing.value = false
+    message.error(error instanceof Error ? error.message : '提交全天逐笔指正失败')
   }
 }
+
+watch(
+  () => (detail.value ? jobs.lastCompletedByKey[`discipline_single_analysis:${detail.value.id}`] : undefined),
+  (task) => {
+    if (!task || !detail.value || task.targetId !== String(detail.value.id)) return
+    const id = detail.value.id
+    const date = detail.value.entry_time.slice(0, 10)
+    const critique = task.result?.critique as CritiqueItem | undefined
+    if (critique && Number(critique.trade_id) === Number(id)) {
+      const prevTrades = Array.isArray(dayReview.value?.review?.trades) ? [...dayReview.value!.review!.trades!] : []
+      const idx = prevTrades.findIndex((t) => Number(t.trade_id) === Number(id))
+      if (idx >= 0) prevTrades[idx] = critique
+      else prevTrades.push(critique)
+      dayReview.value = {
+        ...(dayReview.value || {}),
+        date,
+        review: { ...(dayReview.value?.review || {}), trades: prevTrades },
+        updated_at: task.result?.updated_at || dayReview.value?.updated_at
+      }
+    } else {
+      void loadCritique(date, requestSeq)
+    }
+    emit('reviewed', date)
+  }
+)
+
+watch(
+  () =>
+    detail.value ? jobs.lastCompletedByKey[`discipline_review:${detail.value.entry_time.slice(0, 10)}`] : undefined,
+  (task) => {
+    if (!task || !detail.value) return
+    const date = detail.value.entry_time.slice(0, 10)
+    if (task.targetId !== date) return
+    void loadCritique(date, requestSeq).then(() => emit('reviewed', date))
+  }
+)
 
 watch(
   () => [props.show, props.tradeId, props.publicTrade, props.publicShareToken],

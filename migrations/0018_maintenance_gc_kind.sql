@@ -14,7 +14,8 @@ CREATE TABLE maintenance_jobs_new (
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   completed_at TEXT
 );
-INSERT INTO maintenance_jobs_new SELECT * FROM maintenance_jobs;
+INSERT INTO maintenance_jobs_new (id,kind,target_id,status,progress,total,result_json,error,created_at,updated_at,completed_at)
+  SELECT id,kind,target_id,status,progress,total,result_json,error,created_at,updated_at,completed_at FROM maintenance_jobs;
 DROP TABLE maintenance_jobs;
 ALTER TABLE maintenance_jobs_new RENAME TO maintenance_jobs;
 CREATE INDEX idx_maintenance_jobs_created ON maintenance_jobs(created_at DESC);

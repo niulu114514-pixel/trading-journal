@@ -7,6 +7,7 @@ import DisciplineSettingsPanel from '../components/DisciplineSettingsPanel.vue'
 import { api } from '../services/api'
 import { useTheme, type ThemeMode } from '../stores/theme'
 import { useAuthStore } from '../stores/auth'
+import { useJobsStore } from '../stores/jobs'
 import type { Setting } from '../types'
 
 interface ConfigEntry {
@@ -20,12 +21,12 @@ const message = useMessage()
 const dialog = useDialog()
 const theme = useTheme()
 const auth = useAuthStore()
+const jobs = useJobsStore()
 
 const loading = ref(false)
 const saving = ref(false)
 const settings = ref<Record<string, Setting[]>>({})
 const imageStats = reactive({ total: 0, totalBytes: 0 })
-const maintenancePolls = new Set<number>()
 const search = ref('')
 const statusFilter = ref<'all' | 'active' | 'inactive'>('all')
 
@@ -325,42 +326,23 @@ async function testTelegram() {
     saving.value = false
   }
 }
-function monitorMaintenance(jobId: string, onComplete: (job: any) => void) {
-  const timer = window.setInterval(async () => {
-    try {
-      const job = await api.get<any>(`/maintenance-jobs/${jobId}`)
-      if (job.status === 'completed') {
-        clearInterval(timer)
-        maintenancePolls.delete(timer)
-        onComplete(job)
-      } else if (job.status === 'failed') {
-        clearInterval(timer)
-        maintenancePolls.delete(timer)
-        message.error(job.error || '后台任务失败')
-      }
-    } catch {
-      clearInterval(timer)
-      maintenancePolls.delete(timer)
-    }
-  }, 2500)
-  maintenancePolls.add(timer)
-}
 async function reconcile() {
   saving.value = true
   try {
-    const result = await api.post<any>('/images/reconcile', {})
-    message.info('存储对账已进入后台，可安全离开页面')
-    if (result.job_id)
-      monitorMaintenance(result.job_id, () => {
-        message.success('存储对账完成')
-        void load()
-      })
+    await api.post<any>('/images/reconcile', {})
+    message.info('存储对账已进入后台任务中心，刷新网页也会继续并自动恢复进度')
   } catch (error) {
     message.error(error instanceof Error ? error.message : '无法启动对账')
   } finally {
     saving.value = false
   }
 }
+watch(
+  () => jobs.lastCompletedByKind.reconcile_images,
+  (task, prev) => {
+    if (task && task !== prev) void load()
+  }
+)
 async function changePassword() {
   if (password.new_password.length < 8) return message.error('新密码至少 8 位')
   if (password.new_password !== password.confirm_password) return message.error('两次输入的新密码不一致')
@@ -396,7 +378,6 @@ onMounted(() => {
   void load()
 })
 onBeforeUnmount(() => {
-  maintenancePolls.forEach((timer) => clearInterval(timer))
   document.body.style.overflow = ''
 })
 </script>

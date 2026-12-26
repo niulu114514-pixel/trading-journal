@@ -21,6 +21,7 @@ declare module 'vue' {
     DisciplineReviewPanel: typeof import('./components/DisciplineReviewPanel.vue')['default']
     DisciplineSettingsPanel: typeof import('./components/DisciplineSettingsPanel.vue')['default']
     EquityChart: typeof import('./components/EquityChart.vue')['default']
+    ExportPoster: typeof import('./components/ExportPoster.vue')['default']
     ImageLightbox: typeof import('./components/ImageLightbox.vue')['default']
     NAlert: typeof import('naive-ui')['NAlert']
     NButton: typeof import('naive-ui')['NButton']
@@ -51,6 +52,7 @@ declare module 'vue' {
     RouterView: typeof import('vue-router')['RouterView']
     SettingsBackupPanel: typeof import('./components/SettingsBackupPanel.vue')['default']
     ShareDialog: typeof import('./components/ShareDialog.vue')['default']
+    TaskCenterWidget: typeof import('./components/TaskCenterWidget.vue')['default']
     TradeDetailDialog: typeof import('./components/TradeDetailDialog.vue')['default']
   }
 }

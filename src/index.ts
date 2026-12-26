@@ -15,6 +15,7 @@ import { rebuildMonth, updateMonthlyStats } from './services/monthly-stats'
 import { registerImageRoutes, serveTelegramImage } from './routes/images'
 import { registerDisciplineRoutes } from './routes/discipline'
 import { registerMarketRoutes } from './routes/market'
+import { registerBackgroundTaskRoutes } from './routes/background-tasks'
 
 export { hashSessionToken } from './routes/auth'
 export { base64ToArrayBuffer } from './routes/images'
@@ -37,6 +38,7 @@ registerDashboardShareRoutes(app)
 registerBackupRoutes(app)
 registerMcpRoutes(app)
 registerImageRoutes(app)
+registerBackgroundTaskRoutes(app)
 registerDisciplineRoutes(app)
 registerMarketRoutes(app)
 

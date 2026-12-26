@@ -3,7 +3,8 @@ import { computed, h, onMounted, reactive, ref, watch } from 'vue'
 import { NButton, NPopover, NSpace, NTag, useDialog, useMessage, type DataTableColumns } from 'naive-ui'
 import { api, ApiError } from '../services/api'
 import { useSettingsStore } from '../stores/settings'
-import { useRoute, useRouter } from 'vue-router'
+import { useJobsStore } from '../stores/jobs'
+import { useRoute } from 'vue-router'
 import type { Trade } from '../types'
 import DashboardShareDialog from '../components/DashboardShareDialog.vue'
 import DashboardImageDialog from '../components/DashboardImageDialog.vue'
@@ -11,13 +12,7 @@ import TradeDetailDialog from '../components/TradeDetailDialog.vue'
 import DailyChartAutoModal from '../components/DailyChartAutoModal.vue'
 import ImageLightbox from '../components/ImageLightbox.vue'
 import { buildTvChartUrl, marketOpenBeijing } from '../lib/tv'
-import { uploadImageWithRetry } from '../lib/upload-image'
-import {
-  DASHBOARD_IMAGE_OPTIONS,
-  buildMonthList,
-  type DashboardImageKind,
-  type DashboardImageOptions
-} from '../lib/dashboard-export'
+import { DASHBOARD_IMAGE_OPTIONS, buildMonthList, type DashboardImageKind } from '../lib/dashboard-export'
 
 interface DailyChart {
   id: number
@@ -64,8 +59,8 @@ yesterday.setDate(yesterday.getDate() - 1)
 const message = useMessage(),
   dialog = useDialog(),
   settings = useSettingsStore(),
-  route = useRoute(),
-  router = useRouter()
+  jobs = useJobsStore(),
+  route = useRoute()
 const loading = ref(false),
   saving = ref(false),
   trades = ref<Trade[]>([]),
@@ -92,28 +87,13 @@ async function openImageDialog(kind: DashboardImageKind) {
     }
   }
 }
-function exportImage(options: DashboardImageOptions) {
-  const kind = imageKind.value
-  if (!kind) return
-  showImageDialog.value = false
-  router.push({
-    path: '/dashboard',
-    query: {
-      export: kind,
-      range: options.range,
-      granularity: options.granularity,
-      month: options.month,
-      blocks: options.blocks.join(',')
-    }
-  })
-}
+// 图片导出入口：打开带实时预览的导出弹窗，原地生成与下载，不再跳转看板页。
 const dailyChartDate = ref(localDateKey(yesterday)),
   dailyCharts = ref<DailyChart[]>([]),
   showAutoChart = ref(false),
   showChartLightbox = ref(false),
   chartLightboxIndex = ref(0),
   loadingDailyChart = ref(false),
-  uploadingDailyChart = ref(false),
   missingChartDates = ref<string[]>([])
 const filters = reactive({ symbol: null as string | null, result: '', direction: '', timeframe: null as string | null })
 const form = reactive<any>({
@@ -354,38 +334,23 @@ async function loadMissingChartDates() {
 async function refreshDailyChartState() {
   await Promise.all([loadDailyChart(), loadMissingChartDates(), load()])
 }
-async function uploadDailyChart(event: Event) {
+const uploadingDailyChart = computed(() =>
+  jobs.tasks.some(
+    (task) => task.kind === 'daily_chart_upload' && task.targetId === dailyChartDate.value && task.status === 'running'
+  )
+)
+
+function uploadDailyChart(event: Event) {
   const input = event.target as HTMLInputElement
   const files = Array.from(input.files || [])
+  input.value = ''
   if (!files.length) return
   const oversize = files.find((file) => file.size > 10 * 1024 * 1024)
   if (oversize) {
     message.error(`图片 ${oversize.name} 超过 10MB`)
-    input.value = ''
     return
   }
-  uploadingDailyChart.value = true
-  try {
-    for (const file of files) {
-      const body = new FormData()
-      body.append('file', file)
-      body.append('caption', `${dailyChartDate.value} 全天K线走势`)
-      body.append('display_name', `${dailyChartDate.value} 全天K线走势`)
-      body.append('tags', `日K线,${dailyChartDate.value}`)
-      // Telegram 图床连续多张上传容易触发限流：自动重试并在多张之间留 1.1 秒间隔。
-      const result = await uploadImageWithRetry(body)
-      await api.post(`/daily-charts/${dailyChartDate.value}`, { image_id: result.id })
-      await new Promise((resolve) => setTimeout(resolve, 1100))
-    }
-    await refreshDailyChartState()
-    message.success(`${dailyChartDate.value} 已添加 ${files.length} 张 K 线（当天共 ${dailyCharts.value.length} 张）`)
-  } catch (error) {
-    message.error(error instanceof Error ? error.message : '全天K线上传失败')
-    await refreshDailyChartState()
-  } finally {
-    uploadingDailyChart.value = false
-    input.value = ''
-  }
+  void jobs.startDailyChartUpload(files, dailyChartDate.value)
 }
 function removeOneDailyChart(item: DailyChart) {
   dialog.warning({
@@ -578,6 +543,12 @@ watch(
 )
 watch(page, load)
 watch(dailyChartDate, loadDailyChart)
+watch(
+  () => jobs.lastCompletedByKind.daily_chart_upload,
+  (task, prev) => {
+    if (task && task !== prev) void refreshDailyChartState()
+  }
+)
 onMounted(async () => {
   await Promise.all([settings.load(true), load(), loadDailyChart(), loadMissingChartDates()])
   await openTradeFromQuery()
@@ -889,7 +860,6 @@ onMounted(async () => {
       :kind="imageKind"
       :months="calendarMonths"
       :month="calendarMonths[0]"
-      @confirm="exportImage"
     />
     <DailyChartAutoModal v-model:show="showAutoChart" :default-date="dailyChartDate" @saved="onAutoChartSaved" />
     <ImageLightbox v-model:show="showChartLightbox" :images="chartLightboxImages" :start-index="chartLightboxIndex" />

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
+import { useJobsStore } from '../stores/jobs'
 import TradeDetailDialog from './TradeDetailDialog.vue'
 
 interface DayStat {
@@ -52,6 +53,7 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const jobs = useJobsStore()
 const weekdays = ['一', '二', '三', '四', '五', '六', '日']
 const loading = ref(false)
 const month = ref(beijingMonth())
@@ -64,7 +66,9 @@ const selectedDate = ref('')
 const dayTrades = ref<DayTrade[]>([])
 const daySummary = ref<DaySummary | null>(null)
 const dayReview = ref<DayReviewPayload | null>(null)
-const analyzing = ref(false)
+const analyzing = computed(() =>
+  Boolean(selectedDate.value && jobs.isKindActive('discipline_review', selectedDate.value))
+)
 const showDetail = ref(false)
 const detailTradeId = ref<number | null>(null)
 
@@ -206,18 +210,40 @@ function openTradeDetail(id: number) {
 }
 async function analyzeDay() {
   if (!selectedDate.value || analyzing.value) return
-  analyzing.value = true
+  const date = selectedDate.value
   try {
-    dayReview.value = await api.post<DayReviewPayload>('/discipline/reviews', { date: selectedDate.value })
-    await loadMonth()
-    emit('reviewed', selectedDate.value)
-    message.success('当天逐笔指正已生成')
+    await jobs.startDisciplineReview(date)
   } catch (error) {
-    message.error(error instanceof Error ? error.message : '生成逐笔指正失败')
-  } finally {
-    analyzing.value = false
+    message.error(error instanceof Error ? error.message : '提交后台分析失败')
   }
 }
+
+watch(
+  () => (selectedDate.value ? jobs.lastCompletedByKey[`discipline_review:${selectedDate.value}`] : undefined),
+  async (task) => {
+    if (!task || task.targetId !== selectedDate.value) return
+    const date = selectedDate.value
+    const review = await api
+      .get<DayReviewPayload>(`/discipline/reviews/${encodeURIComponent(date)}?optional=1`)
+      .catch(() => null)
+    if (selectedDate.value !== date) return
+    dayReview.value = review && review.review ? review : dayReview.value
+    await loadMonth()
+    emit('reviewed', date)
+  }
+)
+
+watch(
+  () => jobs.lastCompletedByKind.discipline_single_analysis,
+  (task) => {
+    const tradeId = Number(task?.result?.trade_id || task?.meta?.trade_id || 0)
+    if (!tradeId) return
+    if (showDay.value && selectedDate.value && dayTrades.value.some((item) => Number(item.id) === tradeId)) {
+      void loadDayData(selectedDate.value, false)
+    }
+    void loadMonth()
+  }
+)
 function onTradeReviewed(date: string) {
   void loadMonth()
   if (date === selectedDate.value && showDay.value) void loadDayData(date, false)

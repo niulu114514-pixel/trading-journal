@@ -4,6 +4,7 @@ import { useDialog, useMessage } from 'naive-ui'
 import type { InputInst } from 'naive-ui'
 import ShareDialog from '../components/ShareDialog.vue'
 import { api } from '../services/api'
+import { useJobsStore } from '../stores/jobs'
 
 interface ImageItem {
   id: number
@@ -46,8 +47,8 @@ const ALL = '__all__',
   limit = 24
 const message = useMessage(),
   dialog = useDialog(),
+  jobs = useJobsStore(),
   loading = ref(false),
-  uploading = ref(false),
   dragging = ref(false),
   images = ref<ImageItem[]>([]),
   categories = ref<ImageCategory[]>([]),
@@ -99,29 +100,7 @@ const visibleCategories = computed(() =>
   ),
   folderOptions = computed(() => folders.value.map((item) => ({ label: item.name, value: item.id })))
 let searchTimer: number | undefined
-const jobPolls = new Set<number>()
-function monitorJob(jobId: string, successText: string) {
-  const timer = window.setInterval(async () => {
-    try {
-      const job = await api.get<any>(`/maintenance-jobs/${jobId}`)
-      if (job.status === 'completed') {
-        clearInterval(timer)
-        jobPolls.delete(timer)
-        message.success(successText)
-        await refresh()
-      } else if (job.status === 'failed') {
-        clearInterval(timer)
-        jobPolls.delete(timer)
-        message.error(job.error || '后台任务失败')
-        await refresh()
-      }
-    } catch {
-      clearInterval(timer)
-      jobPolls.delete(timer)
-    }
-  }, 2000)
-  jobPolls.add(timer)
-}
+const uploading = computed(() => jobs.tasks.some((task) => task.kind === 'gallery_upload' && task.status === 'running'))
 function size(bytes = 0) {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`
@@ -179,37 +158,18 @@ function scheduleLoad() {
     page.value === 1 ? void loadImages() : (page.value = 1)
   }, 250)
 }
-async function uploadFiles(files: File[], folderId: number | null = uploadMeta.folder_id) {
+function uploadFiles(files: File[], folderId: number | null = uploadMeta.folder_id) {
   if (!files.length) return
-  uploading.value = true
-  let done = 0
-  try {
-    for (const file of files) {
-      if (!file.type.startsWith('image/')) {
-        message.warning(`${file.name} 不是图片`)
-        continue
-      }
-      if (file.size > 10 * 1024 * 1024) {
-        message.error(`${file.name} 超过 10MB`)
-        continue
-      }
-      const body = new FormData()
-      body.append('file', file)
-      body.append('caption', uploadMeta.caption)
-      if (uploadMeta.category) body.append('category', uploadMeta.category)
-      body.append('tags', uploadMeta.tags)
-      body.append('resource_url', uploadMeta.resource_url)
-      if (folderId) body.append('folder_id', String(folderId))
-      await api.upload('/upload', body)
-      done++
-    }
-    if (done)
-      message.success(folderId ? `成功上传 ${done} 张图片到「${folderName(folderId)}」` : `成功上传 ${done} 张图片`)
-    page.value = 1
-    await refresh()
-  } finally {
-    uploading.value = false
-  }
+  void jobs.startGalleryUpload(
+    files,
+    {
+      caption: uploadMeta.caption,
+      category: uploadMeta.category || '',
+      tags: uploadMeta.tags || '',
+      resource_url: uploadMeta.resource_url || ''
+    },
+    folderId
+  )
 }
 function pick(event: Event) {
   const input = event.target as HTMLInputElement
@@ -410,8 +370,7 @@ async function confirmRemoveFolder() {
     if (uploadMeta.folder_id === item.id) uploadMeta.folder_id = null
     showFolderDelete.value = false
     if (result.job_id) {
-      message.info('文件夹删除已进入后台，可安全离开页面')
-      monitorJob(result.job_id, `文件夹和其中 ${item.image_count} 张图片已永久删除`)
+      message.info('文件夹删除已进入后台任务中心，刷新网页也不会丢失进度')
     } else {
       message.success('文件夹已删除，图片已移出文件夹')
       await refresh()
@@ -424,13 +383,29 @@ async function confirmRemoveFolder() {
 }
 async function reconcile() {
   const result = await api.post<any>('/images/reconcile', {})
-  message.info('存储对账已进入后台')
-  if (result.job_id) monitorJob(result.job_id, '存储对账完成')
-  else await refresh()
+  message.info('存储对账已进入后台任务中心，刷新网页自动恢复进度')
+  if (!result.job_id) await refresh()
 }
 watch(page, loadImages)
+watch(
+  () => [jobs.lastCompletedByKind.delete_folder, jobs.lastCompletedByKind.reconcile_images],
+  ([folderTask, reconcileTask], [prevFolder, prevReconcile]) => {
+    if ((folderTask && folderTask !== prevFolder) || (reconcileTask && reconcileTask !== prevReconcile)) {
+      void refresh()
+    }
+  }
+)
+watch(
+  () => jobs.lastCompletedByKind.gallery_upload,
+  (task, prev) => {
+    if (task && task !== prev) {
+      page.value = 1
+      void refresh()
+    }
+  }
+)
 onMounted(refresh)
-onBeforeUnmount(() => jobPolls.forEach((timer) => clearInterval(timer)))
+onBeforeUnmount(() => clearTimeout(searchTimer))
 </script>
 
 <template>

@@ -204,11 +204,14 @@ CREATE TABLE backups (
 );
 CREATE TABLE maintenance_jobs (
   id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL CHECK (kind IN ('verify_backup', 'restore_backup', 'delete_folder', 'reconcile_images', 'gc_backup_objects')),
+  kind TEXT NOT NULL CHECK (kind IN ('verify_backup', 'restore_backup', 'delete_folder', 'reconcile_images', 'gc_backup_objects', 'export_backup', 'import_backup', 'discipline_review', 'discipline_single_analysis', 'discipline_upload_note')),
   target_id TEXT,
   status TEXT NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'completed', 'failed')),
   progress INTEGER NOT NULL DEFAULT 0,
   total INTEGER NOT NULL DEFAULT 0,
+  stage TEXT,
+  meta_json TEXT,
+  dedupe_key TEXT,
   result_json TEXT,
   error TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -233,6 +236,8 @@ CREATE UNIQUE INDEX idx_dashboard_shares_token ON dashboard_shares(token);
 CREATE INDEX idx_dashboard_shares_expiry ON dashboard_shares(expires_at) WHERE revoked_at IS NULL;
 CREATE INDEX idx_backups_created ON backups(created_at DESC);
 CREATE INDEX idx_maintenance_jobs_created ON maintenance_jobs(created_at DESC);
+CREATE INDEX idx_maintenance_jobs_status ON maintenance_jobs(status, updated_at DESC);
+CREATE UNIQUE INDEX idx_maintenance_jobs_active_dedupe ON maintenance_jobs(dedupe_key) WHERE dedupe_key IS NOT NULL AND status IN ('queued', 'running');
 CREATE INDEX idx_trades_result_entry_time ON trades(result, entry_time DESC);
 
 -- 新数据库默认配置

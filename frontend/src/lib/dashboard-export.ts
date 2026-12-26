@@ -131,51 +131,9 @@ export async function runWithTimeout<T>(
 }
 
 export const DEFAULT_EXPORT_TIMEOUT_MS = 30_000
-const CHUNK_RELOAD_KEY = 'trading-journal:export-chunk-reload'
-
 export function isStaleChunkError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error || '')
   return /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Loading chunk .* failed/i.test(
     message
   )
-}
-
-function reloadOnceForStaleChunk(): boolean {
-  try {
-    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0)
-    if (Date.now() - last < 30_000) return false
-    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()))
-    window.location.reload()
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
- * 按需加载截图库并导出图片。
- * 截图库（html-to-image）单独成块，只有真正点下载时才加载，避免 90KB+ 的脚本进入首屏。
- * 若部署后旧页面引用的旧分块已失效，自动刷新一次拿新版本资源。
- */
-export async function exportDashboardImage(
-  kind: DashboardImageKind,
-  options: { timeoutMs?: number; blocks?: DashboardExportBlock[] } = {}
-): Promise<void> {
-  const controller = new AbortController()
-  const timeoutMs = options.timeoutMs ?? DEFAULT_EXPORT_TIMEOUT_MS
-  const task = (async () => {
-    let capture: typeof import('./download-image')
-    try {
-      capture = await import('./download-image')
-    } catch (error) {
-      if (isStaleChunkError(error) && reloadOnceForStaleChunk()) {
-        // 页面即将刷新：保持进行中状态，避免调用方先提示成功或跳走。
-        return await new Promise<never>(() => {})
-      }
-      throw new Error('图片导出组件加载失败，请刷新页面后重试')
-    }
-    if (controller.signal.aborted) throw new ExportTimeoutError()
-    await capture.downloadDashboardImage(kind, controller.signal, options.blocks)
-  })()
-  await runWithTimeout(task, timeoutMs, () => controller.abort())
 }

@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useDialog, useMessage } from 'naive-ui'
 import { ApiError, api, uploadBytes } from '../services/api'
+import { useJobsStore } from '../stores/jobs'
 
 const message = useMessage()
 const dialog = useDialog()
+const jobs = useJobsStore()
 
 interface BackupEntry {
   id: string
@@ -20,12 +22,6 @@ interface BackupEntry {
   created_at: string
   completed_at?: string
 }
-
-const backups = ref<BackupEntry[]>([])
-const backupName = ref('')
-const backupBusy = ref(false)
-let backupPoll: number | undefined
-// 导出到本地：后台打包成 ZIP，轮询进度，完成后自动下载；24 小时内可重复下载同一份导出包。
 interface ExportResult {
   download_url: string
   filename: string
@@ -33,20 +29,16 @@ interface ExportResult {
   entries: number
   expires_at: string
 }
-interface ExportJob {
-  jobId: string
-  status: 'queued' | 'running' | 'complete' | 'failed' | 'expired'
-  done?: number
-  total?: number
-  result?: ExportResult
-  error?: string
-}
-const exportJobs = reactive<Record<string, ExportJob>>({})
-const exportTimers = new Set<number>()
-const maintenancePolls = new Set<number>()
-// 导入本地备份：ZIP 按 8 MB 分块上传，再轮询后台导入进度。
-// 导入只把导出包还原成备份列表里的一份备份，不改动当前数据；要覆盖数据仍需点「恢复」。
+
+const backups = ref<BackupEntry[]>([])
+const backupName = ref('')
+const backupBusy = ref(false)
+let backupPoll: number | undefined
+
+// 导入本地备份：ZIP 分块上传阶段由 store 跟踪进度并开启 beforeunload 防误刷新；
+// 上传完成后转入 Workflow 后台处理，由全局任务中心持续轮询并持久化到 localStorage，刷新自动恢复。
 const importFileInput = ref<HTMLInputElement | null>(null)
+const importBytesUploading = ref(false)
 const importState = reactive({
   active: false,
   failed: false,
@@ -57,54 +49,33 @@ const importState = reactive({
   sent: 0,
   detail: ''
 })
-const importPercent = computed(() =>
-  importState.size ? Math.min(100, Math.floor((importState.sent / importState.size) * 100)) : 0
-)
 let importAbort: AbortController | undefined
-let importPoll: number | undefined
-const IMPORT_POLL_INTERVAL = 1500
-const IMPORT_TIMEOUT_MS = 30 * 60 * 1000
 const IMPORT_MAX_ATTEMPTS = 3
-const IMPORT_STAGE_TEXT: Record<string, string> = {
-  scan: '正在检查压缩包',
-  tables: '正在导入数据表',
-  objects: '正在导入图片文件',
-  verify: '正在复核完整性'
-}
+
+const currentImportTask = computed(() => (importState.jobId ? jobs.getImportTask(importState.jobId) : undefined))
+const importPercent = computed(() => {
+  if (importState.processing && currentImportTask.value) {
+    return currentImportTask.value.percent ?? 12
+  }
+  return importState.size ? Math.min(100, Math.floor((importState.sent / importState.size) * 100)) : 0
+})
+
 function readableSize(bytes = 0) {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / 1048576).toFixed(1)} MB`
 }
-function monitorMaintenance(jobId: string, onComplete: (job: any) => void) {
-  const timer = window.setInterval(async () => {
-    try {
-      const job = await api.get<any>(`/maintenance-jobs/${jobId}`)
-      if (job.status === 'completed') {
-        clearInterval(timer)
-        maintenancePolls.delete(timer)
-        onComplete(job)
-      } else if (job.status === 'failed') {
-        clearInterval(timer)
-        maintenancePolls.delete(timer)
-        message.error(job.error || '后台任务失败')
-      }
-    } catch {
-      clearInterval(timer)
-      maintenancePolls.delete(timer)
-    }
-  }, 2500)
-  maintenancePolls.add(timer)
-}
+
 async function refreshBackups() {
   backups.value = await api.get<BackupEntry[]>('/backups')
 }
+
 async function createBackup() {
   backupBusy.value = true
   try {
     await api.post<any>('/backups', { label: backupName.value })
     backupName.value = ''
-    message.success('备份任务已进入后台，可离开此页面')
+    message.success('备份任务已进入后台，可离开或刷新页面')
     await refreshBackups()
   } finally {
     backupBusy.value = false
@@ -113,13 +84,8 @@ async function createBackup() {
 async function cleanBackupStorage() {
   backupBusy.value = true
   try {
-    const result = await api.post<any>('/backups/gc', {})
-    message.info('备份对象清理已进入后台，可安全离开页面')
-    if (result.job_id)
-      monitorMaintenance(result.job_id, (job) => {
-        const summary = job.result || {}
-        message.success(`清理完成：扫描 ${summary.scanned || 0} 个对象，删除 ${summary.deleted || 0} 个未引用对象`)
-      })
+    await api.post<any>('/backups/gc', {})
+    message.info('备份对象清理已进入后台任务中心，刷新自动恢复进度')
   } finally {
     backupBusy.value = false
   }
@@ -127,14 +93,8 @@ async function cleanBackupStorage() {
 async function verifyBackup(item: BackupEntry) {
   backupBusy.value = true
   try {
-    const result = await api.post<any>(`/backups/${item.id}/verify`, {})
-    message.info('备份校验已进入后台，可安全离开页面')
-    if (result.job_id)
-      monitorMaintenance(result.job_id, (job) => {
-        const summary = job.result || {}
-        message.success(`校验通过：${summary.row_count || 0} 条记录、${summary.object_count || 0} 个文件`)
-        void refreshBackups()
-      })
+    await api.post<any>(`/backups/${item.id}/verify`, {})
+    message.info('备份校验已进入后台任务中心，完成后右下角通知结果')
   } finally {
     backupBusy.value = false
   }
@@ -179,36 +139,37 @@ function removeBackup(item: BackupEntry) {
 function backupStatus(item: BackupEntry) {
   return item.status === 'completed' ? '可恢复' : item.status === 'running' ? '备份中' : '失败'
 }
-function stopExportTimer(timer: number) {
-  clearInterval(timer)
-  exportTimers.delete(timer)
+
+// 导出按钮状态直接读取全局任务中心，刷新后按钮依然显示「打包中 x/y」或「下载到本地」。
+function exportState(item: BackupEntry) {
+  return jobs.getExportForBackup(item.id)
 }
 function exportBusy(item: BackupEntry) {
-  const job = exportJobs[item.id]
+  const job = exportState(item)
   return !!job && (job.status === 'queued' || job.status === 'running')
 }
 function exportLabel(item: BackupEntry) {
-  const job = exportJobs[item.id]
-  if (!job || job.status === 'failed' || job.status === 'expired') return '导出到本地'
+  const job = exportState(item)
+  if (!job || job.status === 'failed') return '导出到本地'
   if (job.status === 'queued') return '排队中…'
-  if (job.status === 'running') return `打包中 ${job.done ?? 0}/${job.total ?? '?'}`
+  if (job.status === 'running') return job.total ? `打包中 ${job.progress}/${job.total}` : '打包中…'
   return '下载到本地'
 }
 function exportTitle(item: BackupEntry) {
-  const job = exportJobs[item.id]
-  if (job?.status === 'complete' && job.result) {
-    const until = new Date(job.result.expires_at).toLocaleString('zh-CN', {
+  const job = exportState(item)
+  if (job?.status === 'completed' && job.result) {
+    const result = job.result as ExportResult
+    const until = new Date(result.expires_at).toLocaleString('zh-CN', {
       month: 'numeric',
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit'
     })
-    return `${job.result.filename} · ${readableSize(job.result.size)} · ${until} 前可重复下载`
+    return `${result.filename} · ${readableSize(result.size)} · ${until} 前可重复下载`
   }
-  return '把这份备份（数据库 + 全部图片）打包成 ZIP，保存到本机'
+  return '在后台打包成 ZIP，完成后自动下载；刷新网页不会丢失进度'
 }
 function saveExportFile(result: ExportResult) {
-  // 同源地址会带上会话 Cookie；服务端返回 attachment，浏览器直接存入「下载」。
   const link = document.createElement('a')
   link.href = result.download_url
   link.download = result.filename
@@ -217,94 +178,55 @@ function saveExportFile(result: ExportResult) {
   link.remove()
 }
 async function exportBackup(item: BackupEntry) {
-  const existing = exportJobs[item.id]
-  if (existing?.status === 'complete' && existing.result) return saveExportFile(existing.result)
+  const existing = exportState(item)
+  if (existing?.status === 'completed' && existing.result) {
+    saveExportFile(existing.result as ExportResult)
+    return
+  }
+  if (exportBusy(item)) {
+    jobs.openPanel()
+    return
+  }
   try {
     const started = await api.post<{ job_id: string }>(`/backups/${item.id}/export`, {})
-    const jobId = started.job_id
-    exportJobs[item.id] = { jobId, status: 'queued' }
-    message.info('已开始在后台打包，完成后会自动下载')
-    const startedAt = Date.now()
-    const timer = window.setInterval(async () => {
-      try {
-        const job = await api.get<any>(`/backups/${item.id}/export?job=${jobId}`)
-        if (exportJobs[item.id]?.jobId !== jobId) return stopExportTimer(timer)
-        if (job.status === 'queued' || job.status === 'running') {
-          if (Date.now() - startedAt > 10 * 60 * 1000) {
-            stopExportTimer(timer)
-            exportJobs[item.id] = {
-              jobId,
-              status: 'failed',
-              error: '导出超时，请重试'
-            }
-            return message.error('导出超时，请重试')
-          }
-          exportJobs[item.id] = {
-            jobId,
-            status: job.status,
-            done: job.progress?.done,
-            total: job.progress?.total
-          }
-          return
-        }
-        stopExportTimer(timer)
-        exportJobs[item.id] = {
-          jobId,
-          status: job.status,
-          result: job.result,
-          error: job.error
-        }
-        if (job.status === 'complete' && job.result) {
-          saveExportFile(job.result)
-          message.success(`已导出 ${job.result.entries} 个文件（${readableSize(job.result.size)}）`)
-        } else if (job.status === 'expired') {
-          message.error('导出包已过期，请重新导出')
-        } else {
-          message.error(job.error || '导出失败，请重试', { duration: 6000 })
-        }
-      } catch (error) {
-        stopExportTimer(timer)
-        exportJobs[item.id] = {
-          jobId,
-          status: 'failed',
-          error: error instanceof Error ? error.message : '导出失败，请重试'
-        }
-        message.error(error instanceof Error ? error.message : '导出失败')
-      }
-    }, 1500)
-    exportTimers.add(timer)
+    jobs.trackExport(item.id, started.job_id, item.label)
+    message.info('已开始在后台打包，完成后自动下载；刷新网页也不会丢失进度', { duration: 5000 })
   } catch (error) {
     message.error(error instanceof Error ? error.message : '无法启动导出任务')
   }
 }
+
 function pickImportFile() {
-  if (!importState.active) importFileInput.value?.click()
+  if (!importState.active || importState.failed) importFileInput.value?.click()
 }
 function onImportFile(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
-  // 清空选择，下次选同一个文件也会触发 change。
   input.value = ''
   if (file) void importBackup(file)
 }
-function stopImportPoll() {
-  window.clearInterval(importPoll)
-  importPoll = undefined
-}
-function failImport(text: string) {
-  stopImportPoll()
-  importState.failed = true
-  importState.detail = text
-  message.error(text, { duration: 8000 })
-}
 function cancelImport() {
   importAbort?.abort()
-  stopImportPoll()
-  // 上传到一半或还在处理：让服务器删掉这次上传的数据。
-  if (!importState.failed && importState.jobId) void api.del(`/backups/import/${importState.jobId}`).catch(() => {})
+  importBytesUploading.value = false
+  if (importState.jobId) {
+    jobs.removeLocalBatch(`import-${importState.jobId}`)
+    jobs.untrackTransfer(importState.jobId)
+    void api.del(`/backups/import/${importState.jobId}`).catch(() => {})
+  }
   importState.active = false
+  importState.failed = false
+  importState.processing = false
 }
-async function sendImportPart(jobId: string, index: number, offset: number, blob: Blob, signal: AbortSignal) {
+
+async function sendImportPart(
+  jobId: string,
+  index: number,
+  parts: number,
+  offset: number,
+  blob: Blob,
+  signal: AbortSignal
+) {
+  const batchId = `import-${jobId}`
   for (let attempt = 1; ; attempt++) {
     try {
       await uploadBytes(
@@ -312,18 +234,24 @@ async function sendImportPart(jobId: string, index: number, offset: number, blob
         blob,
         (sent) => {
           importState.sent = offset + sent
+          const fraction = blob.size ? sent / blob.size : 1
+          jobs.updateBrowserBatch(batchId, {
+            done: index + fraction,
+            stage: `正在上传 ZIP 分块 ${index + 1}/${parts}（刷新网页会中断上传）`
+          })
         },
         signal
       )
+      jobs.updateBrowserBatch(batchId, { done: index + 1 })
       return
     } catch (error) {
       const status = error instanceof ApiError ? error.status : 0
-      // 文件或请求本身有问题（4xx）重试也没用；网络抖动和服务端错误重试。
       if (signal.aborted || attempt >= IMPORT_MAX_ATTEMPTS || (status >= 400 && status < 500)) throw error
       await new Promise((resolve) => window.setTimeout(resolve, 1200 * attempt))
     }
   }
 }
+
 async function importBackup(file: File) {
   Object.assign(importState, {
     active: true,
@@ -333,84 +261,129 @@ async function importBackup(file: File) {
     filename: file.name,
     size: file.size,
     sent: 0,
-    detail: ''
+    detail: '正在准备分块上传…'
   })
+  importBytesUploading.value = true
   importAbort = new AbortController()
   const { signal } = importAbort
+  let batchJobId = ''
   try {
     const started = await api.post<{
       job_id: string
       part_bytes: number
       parts: number
     }>('/backups/import', { filename: file.name, size: file.size })
+    batchJobId = started.job_id
     if (signal.aborted) return
     importState.jobId = started.job_id
+    jobs.beginBrowserBatch({
+      id: `import-${started.job_id}`,
+      kind: 'import_bytes_upload',
+      label: `导入 ZIP 上传 · ${file.name}`,
+      total: started.parts,
+      stage: `正在上传 ZIP 分块 1/${started.parts}（刷新网页会中断上传）`,
+      targetId: started.job_id
+    })
+    // 同时登记服务端跟踪（uploading 状态），这样若用户点取消或上传失败能正确清理。
+    jobs.trackImport(started.job_id, file.name)
     for (let index = 0; index < started.parts; index++) {
       if (signal.aborted) return
       const offset = index * started.part_bytes
       await sendImportPart(
         started.job_id,
         index,
+        started.parts,
         offset,
         file.slice(offset, Math.min(offset + started.part_bytes, file.size)),
         signal
       )
     }
+    if (signal.aborted) return
     importState.sent = file.size
+    jobs.finishBrowserBatch(`import-${started.job_id}`, {
+      ok: true,
+      stage: 'ZIP 分块上传完成，已转入服务端后台导入（现在刷新网页也不会丢失进度）'
+    })
     importState.processing = true
     importState.detail = '上传完成，等待服务器处理…'
     await api.post(`/backups/import/${started.job_id}`, {})
-    monitorImport(started.job_id, signal)
+    jobs.trackImport(started.job_id, file.name)
+    importBytesUploading.value = false
   } catch (error) {
+    if (batchJobId) {
+      jobs.finishBrowserBatch(`import-${batchJobId}`, {
+        ok: false,
+        stage: `ZIP 上传中断：${error instanceof Error ? error.message : '上传失败'}`
+      })
+    }
+    importBytesUploading.value = false
+    if (batchJobId) jobs.untrackTransfer(batchJobId)
     if (signal.aborted) return
-    failImport(error instanceof Error ? error.message : '导入失败，请重试')
+    importState.failed = true
+    importState.detail = error instanceof Error ? error.message : '导入失败，请重试'
+    message.error(importState.detail, { duration: 8000 })
   }
 }
-function monitorImport(jobId: string, signal: AbortSignal) {
-  const startedAt = Date.now()
-  stopImportPoll()
-  importPoll = window.setInterval(async () => {
-    if (signal.aborted) return stopImportPoll()
-    try {
-      const job = await api.get<any>(`/backups/import/${jobId}`)
-      if (job.status === 'complete' && job.result) {
-        stopImportPoll()
-        importState.active = false
-        message.success(
-          `已导入 ${job.result.row_count} 条记录、${job.result.object_count} 个文件，已在备份列表最上方；需要时点「恢复」`,
-          { duration: 8000 }
-        )
-        void refreshBackups()
-      } else if (job.status === 'failed') {
-        failImport(job.error || '导入失败，请重试')
-      } else if (Date.now() - startedAt > IMPORT_TIMEOUT_MS) {
-        failImport('导入超时，请重试')
-      } else {
-        const progress = job.progress
-        importState.detail =
-          job.status === 'running' && progress
-            ? `${IMPORT_STAGE_TEXT[progress.stage] || '正在处理'}${
-                progress.total ? ` ${Math.min(progress.done, progress.total)}/${progress.total}` : '…'
-              }`
-            : '排队中…'
-      }
-    } catch (error) {
-      failImport(error instanceof Error ? error.message : '查询导入进度失败')
+
+// 监听服务端导入处理进度（全局 store 每 2 秒轮询，刷新网页后自动恢复）。
+watch(
+  () => currentImportTask.value,
+  (task) => {
+    if (!task || !importState.processing || importBytesUploading.value) return
+    if (task.jobId !== importState.jobId) return
+    importState.detail = task.stage
+    if (task.status === 'completed') {
+      importState.active = false
+      importState.processing = false
+      void refreshBackups()
+    } else if (task.status === 'failed') {
+      importState.failed = true
+      importState.detail = task.error || '导入失败，请重试'
     }
-  }, IMPORT_POLL_INTERVAL)
-}
-onMounted(() => {
+  }
+)
+
+// 其他页面（如存储对账、校验、清理）的后台任务在任务中心完成后，刷新备份列表。
+watch(
+  () => [
+    jobs.lastCompletedByKind.verify_backup,
+    jobs.lastCompletedByKind.gc_backup_objects,
+    jobs.lastCompletedByKind.restore_backup
+  ],
+  (next, prev) => {
+    if (next.some((item, index) => item && item !== prev[index])) void refreshBackups()
+  }
+)
+
+onMounted(async () => {
   void refreshBackups()
   backupPoll = window.setInterval(() => {
     if (backups.value.some((item) => item.status === 'running')) void refreshBackups()
   }, 3000)
+  // 刷新网页后若服务端仍在处理导入，自动把进度恢复到导入面板。
+  await jobs.poll(true)
+  if (!importState.active) {
+    const runningImport = jobs.tasks.find(
+      (task) => task.source === 'import' && (task.status === 'running' || task.status === 'queued')
+    )
+    if (runningImport) {
+      Object.assign(importState, {
+        active: true,
+        failed: false,
+        processing: true,
+        jobId: runningImport.jobId,
+        filename: runningImport.label.replace(/^导入备份 · /, ''),
+        size: 0,
+        detail: runningImport.stage
+      })
+    }
+  }
 })
+
 onBeforeUnmount(() => {
   clearInterval(backupPoll)
-  importAbort?.abort()
-  stopImportPoll()
-  maintenancePolls.forEach((timer) => clearInterval(timer))
-  exportTimers.forEach((timer) => clearInterval(timer))
+  // 注意：不在这里 abort 正在进行的处理任务；只有仍在本页浏览器上传字节时才中止网络请求。
+  if (importBytesUploading.value) importAbort?.abort()
 })
 </script>
 

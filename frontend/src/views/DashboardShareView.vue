@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import EquityChart from '../components/EquityChart.vue'
@@ -15,14 +15,9 @@ import {
   type EquityRange,
   type EquityTrade
 } from '../lib/equity'
-import {
-  DASHBOARD_IMAGE_OPTIONS,
-  buildMonthList,
-  exportDashboardImage,
-  waitForPaint,
-  type DashboardImageKind,
-  type DashboardImageOptions
-} from '../lib/dashboard-export'
+import { DASHBOARD_IMAGE_OPTIONS, buildMonthList, type DashboardImageKind } from '../lib/dashboard-export'
+import { buildPublicPosterData } from '../lib/poster-exporter'
+import type { PosterData, PosterExportOptions } from '../lib/poster'
 
 interface Overview {
   total: number
@@ -414,34 +409,9 @@ function selectDownload(kind: DashboardImageKind) {
   imageKind.value = kind
   showImageDialog.value = true
 }
-async function download(kind: DashboardImageKind, options: DashboardImageOptions) {
-  if (downloading.value) return
-  downloading.value = kind
-  const previous = { range: equityRange.value, granularity: equityGranularity.value, month: calendarMonth.value }
-  // 按导出选项临时切换页面状态，截图后恢复，避免改变访客正在看的内容。
-  equityRange.value = options.range
-  equityGranularity.value = options.granularity
-  calendarMonth.value = options.month
-  exporting.value = true
-  try {
-    await nextTick()
-    await waitForPaint()
-    await exportDashboardImage(kind, { blocks: options.blocks })
-    message.success('图片已开始下载')
-  } catch (reason) {
-    message.error(reason instanceof Error ? reason.message : '导出图片失败')
-  } finally {
-    exporting.value = false
-    equityRange.value = previous.range
-    equityGranularity.value = previous.granularity
-    calendarMonth.value = previous.month
-    downloading.value = ''
-  }
-}
-async function confirmDownload(options: DashboardImageOptions) {
-  const kind = imageKind.value
-  showImageDialog.value = false
-  if (kind) await download(kind, options)
+// 分享看板导出：原地打开实时预览弹窗，直接用已加载的公开汇总数据渲染，不跳转路由、不改动访客页面状态。
+function loadPosterData(options: PosterExportOptions): Promise<PosterData> {
+  return Promise.resolve(buildPublicPosterData(payload.value?.data, options))
 }
 async function load() {
   loading.value = true
@@ -862,7 +832,7 @@ onMounted(load)
       :month="calendarMonth"
       :range="equityRange"
       :granularity="equityGranularity"
-      @confirm="confirmDownload"
+      :load-data="loadPosterData"
     />
   </main>
 </template>

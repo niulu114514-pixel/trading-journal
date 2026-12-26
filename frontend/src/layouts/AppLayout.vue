@@ -4,6 +4,7 @@ import { NButton, NIcon, NMenu } from 'naive-ui'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { useTheme } from '../stores/theme'
+import TaskCenterWidget from '../components/TaskCenterWidget.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -81,5 +82,6 @@ onUnmounted(() => window.removeEventListener('resize', onResize))
         <i>{{ item.icon }}</i><span>{{ item.short }}</span>
       </button>
     </nav>
+    <TaskCenterWidget />
   </div>
 </template>

@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useMessage, useDialog } from 'naive-ui'
 import { api } from '../services/api'
+import { useJobsStore } from '../stores/jobs'
 import DisciplineOverview from './DisciplineOverview.vue'
 import DisciplineCritiqueCalendar from './DisciplineCritiqueCalendar.vue'
 
@@ -100,6 +101,7 @@ interface ContextPayload {
 
 const message = useMessage()
 const dialog = useDialog()
+const jobs = useJobsStore()
 
 function beijingToday() {
   return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10)
@@ -108,8 +110,13 @@ function beijingToday() {
 const today = ref(beijingToday())
 const date = ref(today.value)
 const loading = ref(false)
-const analyzing = ref(false)
-const uploadingNote = ref(false)
+// 分析状态直接读取全局后台任务中心：刷新网页后任务仍在跑时按钮依然保持加载中，不会误以为任务丢了。
+const analyzing = computed(() => jobs.isKindActive('discipline_review', date.value))
+const uploadingNote = computed(() => jobs.isKindActive('discipline_upload_note', date.value))
+const analyzeStageText = computed(
+  () =>
+    jobs.activeTaskFor('discipline_review', date.value)?.stage || '正在拉取 K 线并调用 AI 分析（后台执行，刷新不中断）…'
+)
 const serviceStatus = ref<ServiceStatusPayload | null>(null)
 const statusLoading = ref(false)
 let statusSeq = 0
@@ -245,8 +252,8 @@ async function analyze(skipConfirm = false) {
       dialog.info({
         title: '重新分析这一天？',
         content:
-          '将重新拉取 K 线并调用 AI；若复盘有变化，会自动上传新版笔记并删除 YAF 中的旧版笔记（先传新版再删旧版）。',
-        positiveText: '重新分析',
+          '任务会在服务端后台执行，刷新或离开网页都不会中断。若复盘有变化，会自动上传新版笔记并删除 YAF 旧版笔记（先传新版再删旧版）。',
+        positiveText: '后台分析',
         negativeText: '取消',
         onPositiveClick: () => resolve(true),
         onNegativeClick: () => resolve(false),
@@ -256,49 +263,41 @@ async function analyze(skipConfirm = false) {
     })
     if (!confirmed) return
   }
-  analyzing.value = true
   failure.value = ''
   try {
-    const hadNote = Boolean(review.value?.note_memo_id)
-    const saved = await api.post<{
-      note_warning?: string | null
-      note_upload_failed?: boolean
-      note_error?: string | null
-    }>('/discipline/reviews', { date: date.value })
-    await load()
-    overviewRefresh.value += 1
-    if (saved.note_warning) {
-      message.warning('AI 复盘完成：' + saved.note_warning)
-    } else if (saved.note_upload_failed) {
-      message.warning('AI 复盘完成，但新版笔记上传失败，已保留原笔记：' + (saved.note_error || '未知原因'))
-    } else if (context.value?.review?.note_memo_id) {
-      message.success(hadNote ? 'AI 复盘完成，已用新版笔记替换 YAF 旧笔记' : 'AI 复盘完成，已上传到笔记')
-    } else {
-      message.success('AI 复盘完成')
-    }
-    void loadServiceStatus(Boolean(saved.note_upload_failed || saved.note_warning))
+    await jobs.startDisciplineReview(date.value)
   } catch (error) {
-    failure.value = error instanceof Error ? error.message : 'AI 分析失败'
+    failure.value = error instanceof Error ? error.message : '提交后台分析失败'
     message.error(failure.value)
-  } finally {
-    analyzing.value = false
   }
 }
 
 async function retryUpload() {
   if (uploadingNote.value) return
-  uploadingNote.value = true
   try {
-    await api.post(`/discipline/reviews/${encodeURIComponent(date.value)}/upload-note`, {})
-    await load()
-    overviewRefresh.value += 1
-    message.success('已上传到笔记')
+    await jobs.startUploadNote(date.value)
   } catch (error) {
     message.error(error instanceof Error ? error.message : '上传笔记失败')
-  } finally {
-    uploadingNote.value = false
   }
 }
+
+watch(
+  () => jobs.lastCompletedByKey[`discipline_review:${date.value}`],
+  (task) => {
+    if (!task || task.targetId !== date.value) return
+    void load()
+    overviewRefresh.value += 1
+    void loadServiceStatus(Boolean(task.result?.note_upload_failed || task.result?.note_warning))
+  }
+)
+watch(
+  () => jobs.lastCompletedByKey[`discipline_upload_note:${date.value}`],
+  (task) => {
+    if (!task || task.targetId !== date.value) return
+    void load()
+    overviewRefresh.value += 1
+  }
+)
 
 const disciplineSettings = reactive({
   ai_review_enabled: true,
@@ -404,7 +403,7 @@ watch(date, () => void load())
         <div v-if="failure" class="discipline-error panel">{{ failure }}</div>
 
         <div v-if="review && analyzing" class="panel discipline-analyzing">
-          <n-spin size="small" /><span>正在重新拉取 K 线并调用 AI 分析，请稍候…</span>
+          <n-spin size="small" /><span>{{ analyzeStageText }}</span>
         </div>
 
         <template v-if="summary">

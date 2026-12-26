@@ -1,18 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
 import EquityChart from '../components/EquityChart.vue'
 import DashboardAnalysis from '../components/DashboardAnalysis.vue'
 import TradeDetailDialog from '../components/TradeDetailDialog.vue'
-import {
-  exportDashboardImage,
-  isDashboardImageKind,
-  parseDashboardBlocks,
-  waitForPaint,
-  type DashboardImageKind
-} from '../lib/dashboard-export'
 import {
   buildEquityPoints,
   computeDrawdownStats,
@@ -83,14 +76,8 @@ interface DayTrade {
 }
 
 const route = useRoute()
-const router = useRouter()
 const message = useMessage()
 const today = new Date()
-// 从交易日志点击「下载图片」时通过查询参数进入，本页渲染完成后自动导出并返回。
-const pendingExport = ref<DashboardImageKind | null>(
-  isDashboardImageKind(route.query.export) ? route.query.export : null
-)
-const pendingBlocks = parseDashboardBlocks(route.query.blocks)
 const exporting = ref(false)
 const showAllMetrics = ref(window.innerWidth >= 1024)
 const loading = ref(true)
@@ -338,24 +325,6 @@ async function loadEquity() {
     equityFailed.value = true
   }
 }
-async function runPendingExport() {
-  const kind = pendingExport.value
-  if (!kind) return
-  try {
-    exporting.value = true
-    await nextTick()
-    await waitForPaint()
-    // 超时会在 exportDashboardImage 内明确抛错（并中止迟到的下载），不再把超时当成功。
-    await exportDashboardImage(kind, { blocks: pendingBlocks.length ? pendingBlocks : undefined })
-    message.success('图片已开始下载')
-  } catch (error) {
-    message.error(error instanceof Error ? error.message : '导出图片失败')
-  } finally {
-    exporting.value = false
-    pendingExport.value = null
-    await router.replace('/journal')
-  }
-}
 async function load() {
   loading.value = true
   try {
@@ -370,7 +339,6 @@ async function load() {
   } finally {
     loading.value = false
   }
-  if (pendingExport.value) await runPendingExport()
 }
 watch(calendarMonth, loadCalendar)
 onMounted(load)
@@ -378,11 +346,6 @@ onMounted(load)
 
 <template>
   <section class="page">
-    <div v-if="pendingExport" class="export-overlay" role="status" data-export-ignore>
-      <n-spin size="large" />
-      <strong>正在生成图片…</strong>
-      <span>完成后会自动返回交易日志</span>
-    </div>
     <header class="page-head">
       <div>
         <h1>数据看板</h1>

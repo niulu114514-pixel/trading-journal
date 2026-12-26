@@ -91,30 +91,7 @@ test.beforeAll(async ({ request, baseURL }) => {
   }
 })
 
-test('交易日志包含分享与下载入口，导出图片应用选项并隐藏今天高亮', async ({ page }) => {
-  await page.addInitScript(() => {
-    ;(window as any).__exports = []
-    const original = HTMLAnchorElement.prototype.click
-    HTMLAnchorElement.prototype.click = function (...args: any[]) {
-      if (this.download) {
-        const pressed = (label: string) =>
-          Array.from(document.querySelectorAll(`[aria-label="${label}"] button`))
-            .find((button) => button.getAttribute('aria-pressed') === 'true')
-            ?.textContent?.trim()
-        ;(window as any).__exports.push({
-          file: this.download,
-          exporting: Boolean(document.querySelector('.dashboard-export.is-exporting')),
-          todayHighlighted: document.querySelectorAll('.calendar-day.today').length,
-          range: pressed('时间范围'),
-          granularity: pressed('曲线粒度'),
-          calendarTitle: document
-            .querySelector('.calendar-head .calendar-nav button:not(.n-button)')
-            ?.textContent?.trim()
-        })
-      }
-      return original.apply(this, args)
-    }
-  })
+test('交易日志下载图片原地实时预览、应用选项并导出高清报告 PNG', async ({ page }) => {
   await login(page)
   // 看板页不再有分享/下载按钮。
   await expect(page.getByRole('button', { name: '分享看板' })).toHaveCount(0)
@@ -138,46 +115,51 @@ test('交易日志包含分享与下载入口，导出图片应用选项并隐�
   await shareDialog.locator('.n-base-close').first().click()
   await expect(shareDialog).toBeHidden()
 
-  // 导出收益曲线：选择近 90 天 + 按笔，下载后自动回到日志页。
+  async function closeImageDialog(dialog: import('@playwright/test').Locator) {
+    await dialog.locator('.poster-dialog-actions').getByRole('button', { name: '关闭' }).click()
+    await expect(dialog).toBeHidden()
+  }
+  async function waitPreviewSynced(dialog: import('@playwright/test').Locator) {
+    await dialog.locator('.export-preview-img').waitFor({ state: 'visible', timeout: 30_000 })
+    await dialog.locator('.poster-preview-stage[data-syncing="0"]').waitFor({ state: 'attached', timeout: 30_000 })
+  }
+
+  // 1. 收益曲线：深色主题 + 近90天/按笔 + 自定义标题 + 实时预览 -> 原地高清下载，不跳转页面。
   await page.getByRole('button', { name: '下载图片' }).click()
   await page.locator('.n-dropdown-option').filter({ hasText: '收益曲线（PNG）' }).click()
   let dialog = page.locator('.dashboard-image-dialog')
   await expect(dialog).toBeVisible()
-  await expect(dialog.locator('.n-form-item')).toHaveCount(2)
+  await expect(dialog.locator('.n-form-item').filter({ hasText: '收益曲线时间范围' })).toBeVisible()
   await selectInDialog(dialog, '收益曲线时间范围', '近 90 天')
   await selectInDialog(dialog, '收益曲线粒度', '按笔')
+  await dialog.locator('.poster-theme-btn.dark').click()
+  await dialog.locator('.poster-dialog-form input[placeholder]').first().fill('E2E 收益复盘')
+  await waitPreviewSynced(dialog)
   const equityDownload = page.waitForEvent('download')
-  await dialog.getByRole('button', { name: '下载 PNG' }).click()
-  expect((await equityDownload).suggestedFilename()).toMatch(/^收益曲线-.*\.png$/)
-  await page.waitForURL('**/journal')
-  await page.waitForSelector('.page-head .page-actions')
-  const exports = await page.evaluate(() => (window as any).__exports)
-  expect(exports.at(-1)).toMatchObject({
-    exporting: true,
-    todayHighlighted: 0,
-    range: '近 90 天',
-    granularity: '按笔'
-  })
+  await dialog.getByRole('button', { name: '下载高清 PNG' }).click()
+  expect((await equityDownload).suggestedFilename()).toMatch(/^E2E 收益复盘-.*\.png$/)
+  await expect(page).toHaveURL(/\/journal$/)
+  await expect(dialog.locator('.export-preview-img')).toBeVisible()
+  await expect(page.locator('.poster-offscreen-host')).toHaveCount(0)
+  await closeImageDialog(dialog)
 
-  // 导出盈亏日历：选择上个月。
+  // 2. 盈亏日历：选上个月，导出的文件名与预览均按所选月份生成，页面留在日志页。
   const prev = previousMonthLabel()
   await page.getByRole('button', { name: '下载图片' }).click()
   await page.locator('.n-dropdown-option').filter({ hasText: '盈亏日历（PNG）' }).click()
   dialog = page.locator('.dashboard-image-dialog')
   await expect(dialog).toBeVisible()
   await selectInDialog(dialog, '盈亏日历月份', prev.label)
+  await waitPreviewSynced(dialog)
   const calendarDownload = page.waitForEvent('download')
-  await dialog.getByRole('button', { name: '下载 PNG' }).click()
-  expect((await calendarDownload).suggestedFilename()).toMatch(/^盈亏日历-.*\.png$/)
-  await page.waitForURL('**/journal')
-  await page.waitForSelector('.page-head .page-actions')
-  expect((await page.evaluate(() => (window as any).__exports)).at(-1)).toMatchObject({
-    exporting: true,
-    todayHighlighted: 0,
-    calendarTitle: prev.label
-  })
+  await dialog.getByRole('button', { name: '下载高清 PNG' }).click()
+  const calName = (await calendarDownload).suggestedFilename()
+  expect(calName).toMatch(/^盈亏日历-.*\.png$/)
+  expect(calName).toContain(prev.key)
+  await expect(page).toHaveURL(/\/journal$/)
+  await closeImageDialog(dialog)
 
-  // 自选组合：只保留收益曲线 + 盈亏日历，合并成一张图片。
+  // 3. 自选组合 + 隐藏金额开关：只保留收益曲线与盈亏日历，导出成功且原地完成。
   await page.getByRole('button', { name: '下载图片' }).click()
   await page.locator('.n-dropdown-option').filter({ hasText: '自选组合（PNG）' }).click()
   dialog = page.locator('.dashboard-image-dialog')
@@ -186,11 +168,15 @@ test('交易日志包含分享与下载入口，导出图片应用选项并隐�
   for (const label of ['指标概览', '品种统计', '复盘洞察']) {
     await dialog.locator('.image-block-option').filter({ hasText: label }).click()
   }
-  const comboDownload = page.waitForEvent('download')
-  await dialog.getByRole('button', { name: '下载 PNG' }).click()
-  expect((await comboDownload).suggestedFilename()).toMatch(/^看板组合-.*\.png$/)
-  await page.waitForURL('**/journal')
-  await page.waitForSelector('.page-head .page-actions')
+  await dialog.locator('.poster-switch-row').filter({ hasText: '隐藏具体金额' }).locator('.n-switch').click()
+  await dialog.locator('.poster-capital-field input').fill('50000')
+  await waitPreviewSynced(dialog)
+  const customDownload = page.waitForEvent('download')
+  await dialog.getByRole('button', { name: '下载高清 PNG' }).click()
+  expect((await customDownload).suggestedFilename()).toMatch(/\.png$/)
+  await expect(page).toHaveURL(/\/journal$/)
+  await expect(page.locator('.poster-offscreen-host')).toHaveCount(0)
+  await closeImageDialog(dialog)
 })
 
 test('公开分享页免登录可查看、分页加载日志、查看当天详情并导出', async ({ browser }) => {
@@ -249,23 +235,23 @@ test('公开分享页免登录可查看、分页加载日志、查看当天详�
     await page.keyboard.press('Escape')
     await expect(page.locator('.day-modal')).toBeHidden()
 
-    // 公开页导出盈亏日历，导出后恢复原本月份与今天高亮。
+    // 公开页导出盈亏日历：使用独立报告预览原地导出，不改动访客正在看的月份与今天高亮。
     const prev = previousMonthLabel()
     await page.getByRole('button', { name: '下载图片' }).click()
     await page.locator('.n-dropdown-option').filter({ hasText: '盈亏日历（PNG）' }).click()
     const dialog = page.locator('.dashboard-image-dialog')
     await expect(dialog).toBeVisible()
     await selectInDialog(dialog, '盈亏日历月份', prev.label)
+    await dialog.locator('.poster-preview-stage[data-syncing="0"]').waitFor({ state: 'attached', timeout: 30_000 })
     const download = page.waitForEvent('download')
-    await dialog.getByRole('button', { name: '下载 PNG' }).click()
-    expect((await download).suggestedFilename()).toMatch(/^盈亏日历-.*\.png$/)
+    await dialog.getByRole('button', { name: '下载高清 PNG' }).click()
+    expect((await download).suggestedFilename()).toContain(prev.key)
+    expect(page.url()).toContain(`/share/dashboard/${created.token}`)
     await expect(page.locator('.public-log-list.loading')).toHaveCount(0)
-    expect((await page.evaluate(() => (window as any).__exports)).at(-1)).toMatchObject({
-      exporting: true,
-      todayHighlighted: 0
-    })
     await expect(page.locator('.calendar-head .calendar-nav button:not(.n-button)')).not.toHaveText(prev.label)
     await expect(page.locator('.calendar-day.today')).toHaveCount(1)
+    await dialog.locator('.poster-dialog-actions').getByRole('button', { name: '关闭' }).click()
+    await expect(dialog).toBeHidden()
   } finally {
     await context.close()
     await api.delete(`/api/dashboard-shares/${created.id}`, { headers: { Cookie: ownerCookie } })
@@ -328,11 +314,15 @@ test('手机端日志页按钮与导出弹窗可用且无横向溢出', async ({
     expect(box).not.toBeNull()
     expect(box!.x).toBeGreaterThanOrEqual(0)
     expect(box!.x + box!.width).toBeLessThanOrEqual(391)
+    await dialog.locator('.export-preview-img').waitFor({ state: 'visible', timeout: 30_000 })
+    await dialog.locator('.poster-preview-stage[data-syncing="0"]').waitFor({ state: 'attached', timeout: 30_000 })
     const download = page.waitForEvent('download')
-    await dialog.getByRole('button', { name: '下载 PNG' }).click()
+    await dialog.getByRole('button', { name: '下载高清 PNG' }).click()
     expect((await download).suggestedFilename()).toMatch(/^盈亏日历-.*\.png$/)
-    await page.waitForURL('**/journal')
-    await page.waitForSelector('.page-head .page-actions')
+    await expect(page).toHaveURL(/\/journal$/)
+    await expect(page.locator('.page-head .page-actions')).toBeVisible()
+    const modalOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    expect(modalOverflow).toBeLessThanOrEqual(1)
   } finally {
     await context.close()
   }
@@ -829,19 +819,41 @@ test('纪律页日历弹窗生成指正后自动刷新上方复盘卡片', async
     await route.fulfill({ response, json })
   })
 
-  await page.route('**/api/discipline/reviews', async (route) => {
-    if (route.request().method() !== 'POST') return route.fallback()
+  // 日历「生成本日逐笔指正」走后台任务中心：拦截任务创建与任务列表轮询，模拟完成回调驱动卡片刷新。
+  await page.route('**/api/background-tasks/discipline-review', async (route) => {
     generated = true
+    await route.fulfill({
+      status: 202,
+      contentType: 'application/json',
+      body: JSON.stringify({ job_id: 'e2e-calendar-bg-review', status: 'queued', deduped: false })
+    })
+  })
+  await page.route('**/api/maintenance-jobs**', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    const nowSql = new Date().toISOString().slice(0, 19).replace('T', ' ')
+    const jobs = generated
+      ? [
+          {
+            id: 'e2e-calendar-bg-review',
+            kind: 'discipline_review',
+            target_id: today,
+            status: 'completed',
+            progress: 100,
+            total: 100,
+            stage: '已完成',
+            meta: { date: today, label: `AI 纪律复盘 · ${today}` },
+            result: { date: today, verdict: '合规', summary: '日历生成的新结论', note_uploaded: true },
+            error: null,
+            created_at: nowSql,
+            updated_at: nowSql,
+            completed_at: nowSql
+          }
+        ]
+      : []
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({
-        date: today,
-        verdict: '合规',
-        summary: '日历生成的新结论',
-        review: { summary: '日历生成的新结论', trades: [] },
-        updated_at: '2026-12-26 00:41:34'
-      })
+      body: JSON.stringify({ jobs })
     })
   })
 
@@ -1358,26 +1370,61 @@ test('交易详情 AI 逐笔指正提供单独立即分析按钮且只分析当�
   let singleCalls = 0
   let batchCalls = 0
 
-  await page.route(`**/api/discipline/trades/${id}/analyze`, async (route) => {
+  await page.route('**/api/background-tasks/single-analysis', async (route) => {
     singleCalls += 1
+    await route.fulfill({
+      status: 202,
+      contentType: 'application/json',
+      body: JSON.stringify({ job_id: 'e2e-single-job', status: 'queued', deduped: false })
+    })
+  })
+  await page.route('**/api/background-tasks/discipline-review', async (route) => {
+    batchCalls += 1
+    await route.fulfill({
+      status: 202,
+      contentType: 'application/json',
+      body: JSON.stringify({ job_id: 'e2e-batch-job', status: 'queued', deduped: false })
+    })
+  })
+  await page.route('**/api/maintenance-jobs**', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    const nowSql = new Date().toISOString().slice(0, 19).replace('T', ' ')
+    const jobs = singleCalls
+      ? [
+          {
+            id: 'e2e-single-job',
+            kind: 'discipline_single_analysis',
+            target_id: String(id),
+            status: 'completed',
+            progress: 100,
+            total: 100,
+            stage: '已完成',
+            meta: { trade_id: id, label: '单笔 AI 分析' },
+            result: {
+              trade_id: id,
+              date: '2026-12-24',
+              updated_at: '2026-12-26 12:00:00',
+              model: '@cf/test-model',
+              used_fallback: false,
+              critique: {
+                trade_id: id,
+                verdict: 'mistake',
+                issues: ['情绪化追单', '持仓过短'],
+                comment: '单笔专属立即分析点评：这笔开仓后很快平仓。'
+              }
+            },
+            error: null,
+            created_at: nowSql,
+            updated_at: nowSql,
+            completed_at: nowSql
+          }
+        ]
+      : []
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({
-        critique: {
-          trade_id: id,
-          verdict: 'mistake',
-          issues: ['情绪化追单', '持仓过短'],
-          comment: '单笔专属立即分析点评：这笔开仓后很快平仓。'
-        },
-        updated_at: '2026-12-26 12:00:00',
-        model: '@cf/test-model'
-      })
+      body: JSON.stringify({ jobs })
     })
-  })
-  await page.route('**/api/discipline/reviews', async (route) => {
-    if (route.request().method() === 'POST') batchCalls += 1
-    return route.fallback()
   })
 
   await page.goto(`/journal?trade=${id}`, { waitUntil: 'networkidle' })
@@ -1480,4 +1527,56 @@ test('设置页包含纪律复盘入口、AI 额度展示与功能开关保存�
   expect(receivedPatches[0]).toEqual({ module_index_enabled: false })
   await expect(switchRow.locator('.n-switch')).toHaveAttribute('aria-checked', 'false')
   await expect(page.locator('.settings-logout')).toHaveCount(0)
+})
+
+test('全局任务中心在刷新网页后自动恢复进行中后台任务并在完成后更新状态', async ({ page }) => {
+  await login(page)
+  let running = true
+  const jobId = 'e2e-refresh-recovery-job'
+  await page.route('**/api/maintenance-jobs**', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    const nowSql = new Date().toISOString().slice(0, 19).replace('T', ' ')
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        jobs: [
+          {
+            id: jobId,
+            kind: 'reconcile_images',
+            target_id: null,
+            status: running ? 'running' : 'completed',
+            progress: running ? 4 : 12,
+            total: 12,
+            stage: running ? '正在核对 R2 存储对象…' : '已完成',
+            meta: { label: 'R2 存储对账' },
+            result: running ? null : { checked: 12 },
+            error: null,
+            created_at: nowSql,
+            updated_at: nowSql,
+            completed_at: running ? null : nowSql
+          }
+        ]
+      })
+    })
+  })
+
+  await page.goto('/journal', { waitUntil: 'networkidle' })
+  await expect(page.locator('.task-center-fab.has-active')).toBeVisible({ timeout: 10_000 })
+  await expect(page.locator('.task-center-fab.has-active')).toContainText('后台任务 1')
+
+  // 模拟用户不小心刷新网页：进行中任务必须重新出现在任务中心。
+  await page.reload({ waitUntil: 'networkidle' })
+  const fab = page.locator('.task-center-fab.has-active')
+  await expect(fab).toBeVisible({ timeout: 10_000 })
+  await fab.click()
+  const panel = page.locator('.task-center-panel')
+  await expect(panel).toBeVisible()
+  await expect(panel).toContainText('R2 存储对账')
+  await expect(panel).toContainText('正在核对 R2 存储对象…')
+
+  // 服务端任务跑完后轮询自动更新为完成态，且不再显示为活跃任务。
+  running = false
+  await expect(page.locator('.task-center-fab.has-active')).toHaveCount(0, { timeout: 10_000 })
+  await expect(panel).toContainText('已完成')
 })

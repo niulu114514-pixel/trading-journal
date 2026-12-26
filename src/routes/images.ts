@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { AppEnv, Bindings } from '../app-types'
 import { generateToken } from '../lib/crypto'
 import { getAllConfig } from '../services/config'
-import { createMaintenanceJob, updateMaintenanceJob } from '../services/maintenance-jobs'
+import { createMaintenanceJob, updateMaintenanceJob, serializeMaintenanceJob } from '../services/maintenance-jobs'
 
 export const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
 export const MAX_IMAGE_SIZE = 10 * 1024 * 1024 // 10MB
@@ -829,7 +829,7 @@ export function registerImageRoutes(app: Hono<AppEnv>): void {
   app.get('/api/maintenance-jobs/:id', async (c) => {
     const row = await c.env.DB.prepare('SELECT * FROM maintenance_jobs WHERE id=?').bind(c.req.param('id')).first<any>()
     if (!row) return c.json({ error: '后台任务不存在' }, 404)
-    return c.json({ ...row, result: row.result_json ? JSON.parse(row.result_json) : null, result_json: undefined })
+    return c.json(serializeMaintenanceJob(row))
   })
 
   // 按数据库 ID 删除图片（同时删除 R2、TG 消息、D1 元数据和交易引用）

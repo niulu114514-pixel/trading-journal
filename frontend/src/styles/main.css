@@ -3708,7 +3708,7 @@ textarea {
   transition: none !important;
 }
 .n-modal.dashboard-image-dialog {
-  width: min(440px, calc(100vw - 28px));
+  width: min(1080px, calc(100vw - 28px));
 }
 .dashboard-image-form .n-form-item {
   margin-bottom: 12px;

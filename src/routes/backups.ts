@@ -5,6 +5,7 @@ import { sha256Bytes, sha256Text } from '../lib/crypto'
 import { journalDateKey } from '../lib/stats'
 import { ensureSensitiveConfigEncrypted, getAllConfig } from '../services/config'
 import { createMaintenanceJob, updateMaintenanceJob } from '../services/maintenance-jobs'
+import { runDisciplineWorkflowAction } from '../services/discipline-jobs'
 import {
   exportDownloadResponse,
   isValidExportJobId,
@@ -693,6 +694,13 @@ export class BackupWorkflow extends WorkflowEntrypoint<Bindings, BackupWorkflowP
       return runBackupImport(this.env, step, params.jobId, (backupId) =>
         verifyBackupWithSteps(this.env, step, backupId, '导入复核')
       )
+    }
+    if (
+      action === 'discipline_review' ||
+      action === 'discipline_single_analysis' ||
+      action === 'discipline_upload_note'
+    ) {
+      return runDisciplineWorkflowAction(this.env, step, params)
     }
     if (action === 'verify_backup') {
       if (!params.jobId || !params.backupId) throw new Error('备份校验任务参数无效')
