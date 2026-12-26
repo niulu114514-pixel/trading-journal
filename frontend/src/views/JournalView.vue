@@ -9,6 +9,7 @@ import DashboardShareDialog from '../components/DashboardShareDialog.vue'
 import DashboardImageDialog from '../components/DashboardImageDialog.vue'
 import TradeDetailDialog from '../components/TradeDetailDialog.vue'
 import DailyChartAutoModal from '../components/DailyChartAutoModal.vue'
+import ImageLightbox from '../components/ImageLightbox.vue'
 import { uploadImageWithRetry } from '../lib/upload-image'
 import {
   DASHBOARD_IMAGE_OPTIONS,
@@ -108,6 +109,8 @@ function exportImage(options: DashboardImageOptions) {
 const dailyChartDate = ref(localDateKey(yesterday)),
   dailyCharts = ref<DailyChart[]>([]),
   showAutoChart = ref(false),
+  showChartLightbox = ref(false),
+  chartLightboxIndex = ref(0),
   loadingDailyChart = ref(false),
   uploadingDailyChart = ref(false),
   missingChartDates = ref<string[]>([])
@@ -419,6 +422,16 @@ function removeDailyChart() {
     }
   })
 }
+const chartLightboxImages = computed(() =>
+  dailyCharts.value.map((item) => ({
+    url: item.image_url,
+    label: item.label || `${dailyChartDate.value} 全天走势`
+  }))
+)
+function openChartLightbox(index: number) {
+  chartLightboxIndex.value = index
+  showChartLightbox.value = true
+}
 function onAutoChartSaved(payload: { date: string; count: number }) {
   if (payload.date !== dailyChartDate.value) dailyChartDate.value = payload.date
   void refreshDailyChartState()
@@ -596,22 +609,27 @@ onMounted(async () => {
           }}</n-button></label
         ><n-button v-if="dailyCharts.length" text type="error" @click="removeDailyChart">清空关联</n-button>
       </div>
-      <n-image-group v-if="dailyCharts.length">
-        <div class="daily-chart-preview-grid">
-          <div v-for="item in dailyCharts" :key="item.id" class="daily-chart-thumb-card">
-            <n-image
+      <div v-if="dailyCharts.length" class="daily-chart-preview-grid" :class="{ single: dailyCharts.length === 1 }">
+        <div v-for="(item, index) in dailyCharts" :key="item.id" class="daily-chart-thumb-card">
+          <button
+            type="button"
+            class="daily-chart-thumb-btn"
+            :aria-label="`查看第 ${index + 1} 张 K 线大图`"
+            @click="openChartLightbox(index)"
+          >
+            <img
+              class="daily-chart-thumb-img"
               :src="item.image_url"
-              :preview-src="item.image_url"
-              object-fit="cover"
-              :img-props="{ alt: `${dailyChartDate} K线走势图` }"
+              loading="lazy"
+              :alt="`${dailyChartDate} K线走势图 ${index + 1}`"
             />
-            <div class="daily-chart-thumb-foot">
-              <span>{{ item.label || '全天走势' }}</span>
-              <n-button size="tiny" text type="error" @click="removeOneDailyChart(item)">移除这张</n-button>
-            </div>
+          </button>
+          <div class="daily-chart-thumb-foot">
+            <span :title="item.label || '全天走势'">{{ item.label || '全天走势' }}</span>
+            <n-button size="tiny" text type="error" @click.stop="removeOneDailyChart(item)">移除这张</n-button>
           </div>
         </div>
-      </n-image-group>
+      </div>
       <p class="daily-chart-hint" style="margin: 10px 0 0; color: var(--muted); font-size: 12px">
         {{
           dailyChart
@@ -830,5 +848,6 @@ onMounted(async () => {
       @confirm="exportImage"
     />
     <DailyChartAutoModal v-model:show="showAutoChart" :default-date="dailyChartDate" @saved="onAutoChartSaved" />
+    <ImageLightbox v-model:show="showChartLightbox" :images="chartLightboxImages" :start-index="chartLightboxIndex" />
   </section>
 </template>

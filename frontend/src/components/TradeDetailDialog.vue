@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
+import ImageLightbox from './ImageLightbox.vue'
 import type { TradeDetailData } from '../lib/trade-detail'
 
 type TradeDetail = TradeDetailData
@@ -70,6 +71,15 @@ function imageLabel(index: number): string {
     if (label) return label
   }
   return chartImages.value.length > 1 ? `K线 ${index + 1}` : ''
+}
+const showLightbox = ref(false)
+const lightboxIndex = ref(0)
+const lightboxImages = computed(() =>
+  chartImages.value.map((url, index) => ({ url, label: imageLabel(index) || '当日 K 线' }))
+)
+function openLightbox(index: number) {
+  lightboxIndex.value = index
+  showLightbox.value = true
 }
 const critique = computed<CritiqueItem | null>(() => {
   const id = detail.value?.id
@@ -261,23 +271,32 @@ watch(
         <p>{{ detail.review || '—' }}</p>
       </div>
       <div v-if="chartImages.length" class="detail-image detail-image-multi">
-        <n-image-group>
-          <div class="detail-image-grid" :class="{ single: chartImages.length === 1 }">
-            <div v-for="(url, index) in chartImages" :key="`${url}-${index}`" class="detail-image-cell">
-              <n-image
-                :src="url"
-                :preview-src="url"
-                width="100%"
-                object-fit="contain"
-                show-toolbar-tooltip
-                :img-props="{ alt: `${detail.entry_time?.slice(0, 10)} K线走势 ${index + 1}` }"
-              />
-              <small v-if="imageLabel(index)" class="detail-image-caption">{{ imageLabel(index) }}</small>
-            </div>
-          </div>
-        </n-image-group>
-        <span class="detail-image-hint">当日 K 线 · 共 {{ chartImages.length }} 张 · 点击放大可左右切换</span>
+        <div class="detail-image-hint">
+          当日 K 线 · 共 {{ chartImages.length }} 张 ·
+          {{ chartImages.length > 1 ? '点击任意大图后左右滑动切换' : '点击看大图' }}
+        </div>
+        <div class="detail-image-grid" :class="{ single: chartImages.length === 1 }">
+          <figure
+            v-for="(item, index) in chartImages"
+            :key="`${item}-${index}`"
+            class="detail-image-cell"
+            role="button"
+            tabindex="0"
+            :aria-label="`放大查看第 ${index + 1} 张 K 线图`"
+            @click="openLightbox(index)"
+            @keydown.enter.prevent="openLightbox(index)"
+          >
+            <img
+              :src="item"
+              class="detail-image-img"
+              loading="lazy"
+              :alt="`${detail.entry_time?.slice(0, 10)} K线走势 ${index + 1}`"
+            />
+            <figcaption v-if="imageLabel(index)" class="detail-image-caption">{{ imageLabel(index) }}</figcaption>
+          </figure>
+        </div>
       </div>
     </div>
   </n-modal>
+  <ImageLightbox v-model:show="showLightbox" :images="lightboxImages" :start-index="lightboxIndex" />
 </template>

@@ -867,7 +867,8 @@ test('纪律页日历弹窗生成指正后自动刷新上方复盘卡片', async
 
 test('当日K线支持多张上传关联、单张移除与自动画买卖点K线保存', async ({ page, context }) => {
   await login(page)
-  const date = beijingDateKey()
+  const date = '2026-11-16'
+  await context.request.delete(`/api/daily-charts/${date}`)
   const pngBuffer = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
     'base64'
@@ -1010,8 +1011,165 @@ test('当日K线支持多张上传关联、单张移除与自动画买卖点K线
 
   // 确认新生成的 PNG 在图床里真实可访问。
   const links = (await (await context.request.get(`/api/daily-charts/${date}`)).json()) as {
-    charts: Array<{ image_url: string }>
+    charts: Array<{ image_url: string; image_id: number }>
   }
   const firstImg = await context.request.get(links.charts[0].image_url)
   expect(firstImg.status()).toBe(200)
+
+  // 清理测试产生的关联与图床图片，保证测试可重复执行。
+  await context.request.delete(`/api/daily-charts/${date}`)
+  const allLinks = (await (await context.request.get(`/api/daily-charts/${date}`)).json()) as { charts: unknown[] }
+  expect(allLinks.charts).toEqual([])
+})
+
+test('移动端每日K线缩略图完整不溢出、详情无重叠、全屏看图支持切换与Esc不穿透', async ({
+  browser,
+  baseURL,
+  context
+}) => {
+  const page = await context.newPage()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await login(page)
+  const date = '2026-11-17'
+  await context.request.delete(`/api/daily-charts/${date}`)
+
+  // 在浏览器里生成一张真实 1920x1320 的 PNG，复现原图尺寸撑爆缩略图的场景。
+  const bigPngBase64 = await page.evaluate(() => {
+    const c = document.createElement('canvas')
+    c.width = 1920
+    c.height = 1320
+    const g = c.getContext('2d')!
+    g.fillStyle = '#ffffff'
+    g.fillRect(0, 0, 1920, 1320)
+    g.fillStyle = '#e5484d'
+    g.fillRect(80, 80, 900, 500)
+    return c.toDataURL('image/png').split(',')[1]
+  })
+  const pngBuffer = Buffer.from(bigPngBase64, 'base64')
+  const uploadOne = async (name: string) => {
+    const res = await context.request.post('/api/upload', {
+      multipart: {
+        file: { name, mimeType: 'image/png', buffer: pngBuffer },
+        caption: name,
+        display_name: name,
+        tags: '日K线'
+      }
+    })
+    expect(res.status()).toBeLessThan(300)
+    return ((await res.json()) as { id: number }).id
+  }
+  const img1 = await uploadOne('mobile-kline-a.png')
+  const img2 = await uploadOne('mobile-kline-b.png')
+  for (const [index, id] of [img1, img2].entries()) {
+    const link = await context.request.post(`/api/daily-charts/${date}`, {
+      data: { image_id: id, label: index === 0 ? '5min 测试' : '15min 测试' }
+    })
+    expect(link.status()).toBe(201)
+  }
+
+  // 为该固定日期准备一笔可打开详情的交易（测试结束后删除）。
+  const createdTrade = await context.request.post('/api/trades', {
+    data: { symbol: 'XAUUSD', entry_time: `${date} 10:00:00`, direction: '多', lots: 0.1, return_amount: 10 }
+  })
+  expect(createdTrade.status()).toBe(201)
+  const target = (await createdTrade.json()) as { id: number; entry_time: string }
+
+  await page.goto('/journal', { waitUntil: 'networkidle' })
+  const card = page.locator('.daily-chart-manager')
+  await card.locator('input[type="date"]').fill(date)
+  await expect(card.locator('.daily-chart-thumb-card')).toHaveCount(2)
+
+  // 1. 管理卡片 2 列缩略图：<img> 渲染尺寸必须限制在卡片内，object-fit 为 contain，不再按 1920px 溢出。
+  const thumbMetrics = await page.evaluate(() => {
+    const cards = [...document.querySelectorAll('.daily-chart-manager .daily-chart-thumb-card')] as HTMLElement[]
+    return cards.map((el) => {
+      const img = el.querySelector('.daily-chart-thumb-img') as HTMLImageElement
+      return {
+        cardW: el.getBoundingClientRect().width,
+        cardY: el.getBoundingClientRect().top,
+        imgW: img.getBoundingClientRect().width,
+        imgH: img.getBoundingClientRect().height,
+        objectFit: getComputedStyle(img).objectFit
+      }
+    })
+  })
+  expect(thumbMetrics).toHaveLength(2)
+  for (const m of thumbMetrics) {
+    expect(m.imgW).toBeLessThanOrEqual(m.cardW)
+    expect(m.imgW).toBeLessThan(300)
+    expect(m.imgH).toBeLessThan(130)
+    expect(m.objectFit).toBe('contain')
+  }
+  expect(Math.abs(thumbMetrics[0].cardY - thumbMetrics[1].cardY)).toBeLessThan(2)
+
+  // 2. 点击缩略图进入全屏看图器：深黑高不透明遮罩、支持按钮与触屏滑动切换。
+  await card.locator('.daily-chart-thumb-btn').first().click()
+  const lightbox = page.locator('.image-lightbox')
+  await expect(lightbox).toBeVisible()
+  await expect(lightbox.locator('.ilb-counter')).toHaveText('1 / 2')
+  const lbStyle = await lightbox.evaluate((el) => {
+    const cs = getComputedStyle(el)
+    const r = el.getBoundingClientRect()
+    return { bg: cs.backgroundColor, pos: cs.position, w: r.width, h: r.height }
+  })
+  expect(lbStyle.pos).toBe('fixed')
+  expect(lbStyle.w).toBe(390)
+  expect(lbStyle.h).toBe(844)
+  expect(lbStyle.bg).toContain('0.94')
+
+  await lightbox.getByRole('button', { name: '下一张' }).click()
+  await expect(lightbox.locator('.ilb-counter')).toHaveText('2 / 2')
+
+  // 模拟手指向左滑动（下一张）/ 向右滑动（上一张）
+  await lightbox
+    .locator('.ilb-stage')
+    .dispatchEvent('touchstart', { touches: [{ identifier: 0, clientX: 320, clientY: 420 }] })
+  await lightbox
+    .locator('.ilb-stage')
+    .dispatchEvent('touchend', { changedTouches: [{ identifier: 0, clientX: 180, clientY: 425 }] })
+  await expect(lightbox.locator('.ilb-counter')).toHaveText('1 / 2')
+
+  await lightbox.getByRole('button', { name: '关闭图片预览' }).click()
+  await expect(lightbox).toBeHidden()
+
+  // 3. 交易详情内：提示文字、图片、图注纵向排列互不重叠；Esc 只关看图器不关闭详情弹窗。
+  await page.goto(`/journal?trade=${target.id}`, { waitUntil: 'networkidle' })
+  const detail = page.locator('.trade-detail-modal')
+  await expect(detail.locator('.detail-image-cell')).toHaveCount(2)
+  const boxes = await page.evaluate(() => {
+    const root = document.querySelector('.trade-detail-modal') as HTMLElement
+    const hint = root.querySelector('.detail-image-hint')!.getBoundingClientRect()
+    const cells = [...root.querySelectorAll('.detail-image-cell')].map((c) => {
+      const img = c.querySelector('.detail-image-img')!.getBoundingClientRect()
+      const cap = c.querySelector('.detail-image-caption')?.getBoundingClientRect()
+      return {
+        cellW: c.getBoundingClientRect().width,
+        imgW: img.width,
+        imgTop: img.top,
+        imgBottom: img.bottom,
+        capTop: cap?.top ?? Infinity
+      }
+    })
+    return { hintBottom: hint.bottom, cells }
+  })
+  for (const c of boxes.cells) {
+    expect(boxes.hintBottom).toBeLessThanOrEqual(c.imgTop + 1)
+    expect(c.imgW).toBeGreaterThan(c.cellW - 4)
+    expect(c.capTop).toBeGreaterThanOrEqual(c.imgBottom - 1)
+  }
+
+  await detail.locator('.detail-image-cell').first().click()
+  await expect(lightbox).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(lightbox).toBeHidden()
+  await expect(detail).toBeVisible()
+
+  // 清理测试数据
+  await context.request.delete(`/api/daily-charts/${date}`)
+  for (const id of [img1, img2]) await context.request.delete(`/api/images/${id}`)
+  await context.request.delete(`/api/trades/${target.id}`)
+  await page.close()
+
+  void browser
+  void baseURL
 })

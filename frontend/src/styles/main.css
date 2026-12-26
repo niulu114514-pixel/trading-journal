@@ -7131,3 +7131,277 @@ button.discipline-pill.status-pill:hover {
     gap: 8px;
   }
 }
+
+/* ===== K 线多图展示修复：完整比例缩略图 + 自绘全屏看图器（替代 n-image 自带预览） ===== */
+.daily-chart-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.daily-chart-preview-grid.single {
+  grid-template-columns: minmax(0, 520px);
+}
+.daily-chart-thumb-card {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #ffffff;
+}
+.daily-chart-thumb-btn {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: #ffffff;
+  line-height: 0;
+  cursor: zoom-in;
+}
+.daily-chart-thumb-btn:focus-visible {
+  outline: 2px solid var(--primary, #2f5d8a);
+  outline-offset: -2px;
+}
+.daily-chart-thumb-card .daily-chart-thumb-img {
+  display: block;
+  width: 100%;
+  height: 140px;
+  max-width: 100%;
+  object-fit: contain;
+  background: #ffffff;
+}
+.daily-chart-preview-grid.single .daily-chart-thumb-img {
+  height: auto;
+  aspect-ratio: 16 / 11;
+}
+.daily-chart-thumb-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 34px;
+  padding: 5px 8px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--panel);
+  font-size: 11.5px;
+}
+.daily-chart-thumb-foot > span {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.daily-chart-thumb-foot .n-button {
+  flex-shrink: 0;
+}
+
+@media (max-width: 720px) {
+  .daily-chart-preview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .daily-chart-preview-grid.single {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .daily-chart-thumb-card .daily-chart-thumb-img {
+    height: 108px;
+  }
+  .daily-chart-preview-grid.single .daily-chart-thumb-img {
+    height: auto;
+    aspect-ratio: 16 / 11;
+  }
+}
+
+/* 交易详情内 K 线：提示在上、图片按比例完整缩放、图注在下，不再绝对定位互相压盖 */
+.trade-detail .detail-image.detail-image-multi {
+  padding: 10px 12px !important;
+}
+.detail-image.detail-image-multi .detail-image-hint {
+  position: static !important;
+  display: block;
+  padding: 0 0 8px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11.5px;
+  text-align: left;
+}
+.detail-image-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.detail-image-grid.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+.detail-image-cell {
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #ffffff;
+  cursor: zoom-in;
+}
+.detail-image-cell:focus-visible {
+  outline: 2px solid var(--primary, #2f5d8a);
+  outline-offset: 1px;
+}
+.detail-image-cell .detail-image-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: none;
+  object-fit: contain;
+  background: #ffffff;
+}
+.detail-image-caption {
+  display: block;
+  padding: 5px 8px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--panel);
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.4;
+  text-align: center;
+}
+@media (max-width: 720px) {
+  .detail-image-grid:not(.single) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 全屏看图器 */
+.image-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  background: rgba(8, 12, 20, 0.94);
+  color: #f8fafc;
+  touch-action: manipulation;
+  user-select: none;
+}
+.ilb-header {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
+}
+.ilb-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ilb-counter {
+  flex-shrink: 0;
+  color: #cbd5e1;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.ilb-close {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.15);
+  color: #ffffff;
+  cursor: pointer;
+}
+.ilb-stage {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 4px 10px;
+}
+.ilb-img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 4px;
+  background: #ffffff;
+  object-fit: contain;
+  -webkit-user-drag: none;
+}
+.ilb-nav {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  transform: translateY(-50%);
+  border: 0;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.8);
+  color: #ffffff;
+  cursor: pointer;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+.ilb-prev {
+  left: 10px;
+}
+.ilb-next {
+  right: 10px;
+}
+.ilb-footer {
+  flex-shrink: 0;
+  padding: 8px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+  text-align: center;
+}
+.ilb-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 10px;
+}
+.ilb-dot {
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.32);
+  cursor: pointer;
+  transition: width 0.15s ease;
+}
+.ilb-dot.active {
+  width: 18px;
+  background: #ffffff;
+}
+.ilb-footer p {
+  margin: 7px 0 0;
+  color: #94a3b8;
+  font-size: 11.5px;
+}
+.ilb-fade-enter-active,
+.ilb-fade-leave-active {
+  transition: opacity 0.16s ease;
+}
+.ilb-fade-enter-from,
+.ilb-fade-leave-to {
+  opacity: 0;
+}
