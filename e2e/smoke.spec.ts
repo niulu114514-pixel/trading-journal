@@ -1183,86 +1183,76 @@ test('移动端每日K线缩略图完整不溢出、详情无重叠、全屏看�
   void baseURL
 })
 
-test('TradingView 独立面板默认折叠不加载、展开后品种源周期与跳转链接正确', async ({ page }) => {
+test('TradingView 在线行情文案统一、无项目内嵌图表、点击直接新开当天行情且日期框完整不被覆盖', async ({
+  page,
+  context
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
   await login(page)
+  const date = '2026-11-16'
+  await page.request.delete(`/api/daily-charts/${date}`)
+
   const list = (await (await page.request.get('/api/trades?limit=200')).json()) as {
-    trades: Array<{ id: number; entry_time: string }>
+    trades: Array<{ id: number; entry_time: string; symbol: string }>
   }
   const target = list.trades.find((t) => t.entry_time.startsWith('2026-12-24')) || list.trades[0]
   expect(target).toBeTruthy()
 
-  let externalTvRequests = 0
+  let tvEmbeddedRequests = 0
   page.on('request', (req) => {
     const host = new URL(req.url()).hostname
-    if (host.includes('tradingview')) externalTvRequests += 1
+    if (host.includes('tradingview-widget') || host.includes('s3.tradingview') || host.includes('s.tradingview')) {
+      tvEmbeddedRequests += 1
+    }
   })
-  // 拦截内嵌 TV iframe 请求，返回模拟 HTML，避免测试依赖外网
-  await page.route('**/embed-widget/advanced-chart/**', async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'text/html',
-      body: '<!doctype html><html><body style="margin:0;background:#fff">Mock TV Widget</body></html>'
-    })
+  // 拦截 TV 网页版跳转（不真的访问外网），验证新标签页 URL
+  await context.route('https://www.tradingview.com/**', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>Mock TV</title>' })
   })
 
-  await page.goto(`/journal?trade=${target.id}`, { waitUntil: 'networkidle' })
-  const detail = page.locator('.trade-detail-modal')
-  await expect(detail).toBeVisible()
-  await expect(detail.locator('.tv-fold-card')).toBeVisible()
-  // 默认折叠：没有 iframe，不请求任何 TV 资源
-  await expect(detail.locator('.tv-iframe')).toHaveCount(0)
-  expect(externalTvRequests).toBe(0)
+  // 1. 日志页：按钮文案为 TradingView 在线行情、日期框宽度充足、不被异步待补日期覆盖
+  const missingResp = page.waitForResponse('**/api/daily-charts/missing-dates')
+  await page.goto('/journal', { waitUntil: 'networkidle' })
+  await missingResp
+  const card = page.locator('.daily-chart-manager')
+  await expect(card).not.toContainText('TV 在线看图')
+  const tvLink = card.getByTestId('journal-tv-link')
+  await expect(tvLink).toHaveText('TradingView 在线行情')
+  await expect(tvLink).toHaveAttribute('target', '_blank')
 
-  // 展开内嵌面板
-  await detail.getByTestId('tv-fold-toggle').click()
-  const panel = detail.locator('.tv-panel')
-  await expect(panel).toBeVisible()
-  const openLink = panel.getByTestId('tv-open-day-link')
-  await expect(openLink).toHaveAttribute('target', '_blank')
-  const href = await openLink.getAttribute('href')
+  const dateInput = card.locator('input[type="date"]')
+  const inputBox = await dateInput.boundingBox()
+  expect(inputBox).not.toBeNull()
+  expect(inputBox!.width).toBeGreaterThanOrEqual(140) // 不再被压成 47px
+
+  await dateInput.fill(date)
+  await page.waitForTimeout(1200)
+  expect(await dateInput.inputValue()).toBe(date) // 不被 missing-dates 覆盖跳走
+
+  const href = await tvLink.getAttribute('href')
   expect(href).toBeTruthy()
   const u = new URL(href!)
   expect(u.origin + u.pathname).toBe('https://www.tradingview.com/chart/')
-  const dateParam = u.searchParams.get('date')
-  expect(dateParam).toBeTruthy()
+  expect(u.searchParams.get('date')).toBeTruthy()
 
-  const iframe = panel.locator('iframe.tv-iframe')
-  await expect(iframe).toBeVisible()
-  await page.waitForTimeout(1200)
-  const readHashSettings = async () => {
-    const src = await iframe.getAttribute('src')
-    return JSON.parse(decodeURIComponent(new URL(src!).hash.slice(1))) as Record<string, unknown>
-  }
-  const initialSettings = await readHashSettings()
-  expect(initialSettings.timezone).toBe('Asia/Shanghai')
-  expect(String(initialSettings.symbol)).toContain('OANDA:')
+  // 点击直接在新标签页打开（项目内不出现弹窗或内嵌 iframe）
+  const [popup] = await Promise.all([context.waitForEvent('page'), tvLink.click()])
+  await popup.waitForLoadState('domcontentloaded')
+  expect(popup.url()).toContain('https://www.tradingview.com/chart/')
+  expect(popup.url()).toContain('date=')
+  expect(page.locator('.tv-modal-card')).toHaveCount(0)
+  expect(page.locator('iframe.tv-iframe')).toHaveCount(0)
+  await popup.close()
 
-  // 切换行情源为官方指数/现货源 -> 重建 iframe 且 symbol 变化
-  await panel.getByLabel('TradingView 行情源').selectOption('official')
-  await page.waitForTimeout(600)
-  const officialSettings = await readHashSettings()
-  expect(String(officialSettings.symbol)).not.toContain('OANDA:')
-
-  // 切换周期 15min -> interval 变为 '15'
-  await panel.getByLabel('TradingView 周期').selectOption('15min')
-  await page.waitForTimeout(600)
-  const m15Settings = await readHashSettings()
-  expect(m15Settings.interval).toBe('15')
-
-  // 从详情里点开链接属性确认（直接检查 href 变化）
-  const hrefAfter = await openLink.getAttribute('href')
-  expect(new URL(hrefAfter!).searchParams.get('interval')).toBe('15')
-
-  await page.keyboard.press('Escape')
-  await expect(detail).toBeHidden()
-
-  // 日志页「TV 在线看图」按钮弹独立窗口
-  await page.goto('/journal', { waitUntil: 'networkidle' })
-  await page.locator('.tv-open-btn').click()
-  const tvModal = page.locator('.tv-modal-card')
-  await expect(tvModal).toBeVisible()
-  await expect(tvModal.locator('.tv-panel')).toBeVisible()
-  await expect(tvModal.getByTestId('tv-open-day-link')).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(tvModal).toBeHidden()
+  // 2. 交易详情：同样有 TradingView 在线行情直跳链接，无内嵌面板
+  await page.goto(`/journal?trade=${target.id}`, { waitUntil: 'networkidle' })
+  const detail = page.locator('.trade-detail-modal')
+  await expect(detail).toBeVisible()
+  const detailTv = detail.getByTestId('tv-open-day-link')
+  await expect(detailTv).toBeVisible()
+  await expect(detailTv).toContainText('TradingView 在线行情')
+  await expect(detailTv).toHaveAttribute('target', '_blank')
+  await expect(detail.locator('.tv-fold-card')).toHaveCount(0)
+  await expect(detail.locator('iframe.tv-iframe')).toHaveCount(0)
+  expect(tvEmbeddedRequests).toBe(0)
 })

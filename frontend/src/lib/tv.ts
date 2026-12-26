@@ -1,25 +1,8 @@
 /**
- * TradingView 独立行情组件工具（纯函数）。
- * 品种默认使用 OANDA 外汇/CFD 报价（点位更贴近 MT5 券商），可切换官方指数/现货源。
+ * TradingView 跳转链接工具（纯函数）：项目内不内嵌 TV 在线图表，统一在新标签页打开 TradingView 当天行情。
  */
 
 export type TvSource = 'oanda' | 'official'
-
-export const TV_SOURCE_OPTIONS: Array<{ label: string; value: TvSource }> = [
-  { label: 'OANDA 报价（贴近券商）', value: 'oanda' },
-  { label: '官方指数 / 现货源', value: 'official' }
-]
-
-export const TV_INTERVAL_OPTIONS: Array<{ label: string; value: string }> = [
-  { label: '1 分钟', value: '1min' },
-  { label: '5 分钟', value: '5min' },
-  { label: '15 分钟', value: '15min' },
-  { label: '30 分钟', value: '30min' },
-  { label: '1 小时', value: '1h' }
-]
-
-export const TV_WIDGET_PRIMARY_HOST = 'https://www.tradingview-widget.com'
-export const TV_WIDGET_FALLBACK_HOST = 'https://s.tradingview.com'
 
 function normalizeSymbol(symbol: string): string {
   return String(symbol || '')
@@ -61,38 +44,23 @@ const OANDA_MAP: Record<string, string> = {
   ETHUSD: 'OANDA:ETHUSD'
 }
 
-const OFFICIAL_MAP: Record<string, string> = {
-  XAUUSD: 'TVC:GOLD',
-  GOLD: 'TVC:GOLD',
-  XAGUSD: 'TVC:SILVER',
-  SILVER: 'TVC:SILVER',
-  NAS100: 'TVC:NDX',
-  US100: 'TVC:NDX',
-  NDX: 'NASDAQ:NDX',
-  NASDAQ100: 'NASDAQ:NDX',
-  US30: 'TVC:DJI',
-  DJI: 'TVC:DJI',
-  DJIA: 'TVC:DJI',
-  SPX500: 'TVC:SPX',
-  US500: 'TVC:SPX',
-  SPX: 'TVC:SPX',
-  USOIL: 'TVC:USOIL',
-  BTCUSD: 'COINBASE:BTCUSD',
-  ETHUSD: 'COINBASE:ETHUSD'
-}
-
-/** 日志品种 → TradingView 完整代码（如 OANDA:XAUUSD）。若传入已带冒号的完整 TV 代码则原样使用。 */
+/** 日志品种 → TradingView 完整代码（默认 OANDA 报价，贴近 MT5 券商点位；已带冒号则原样返回）。 */
 export function tvSymbolFor(symbolInput: string, source: TvSource = 'oanda'): string {
   const raw = String(symbolInput || '').trim()
   if (raw.includes(':')) return raw.toUpperCase()
   const symbol = normalizeSymbol(raw)
-  if (!symbol) return source === 'oanda' ? 'OANDA:XAUUSD' : 'TVC:GOLD'
-  if (source === 'oanda') {
-    if (OANDA_MAP[symbol]) return OANDA_MAP[symbol]
-    return `OANDA:${symbol}`
+  if (!symbol) return 'OANDA:XAUUSD'
+  if (source === 'official') {
+    const officialMap: Record<string, string> = {
+      XAUUSD: 'TVC:GOLD',
+      NAS100: 'TVC:NDX',
+      US30: 'TVC:DJI',
+      SPX500: 'TVC:SPX'
+    }
+    if (officialMap[symbol]) return officialMap[symbol]
+    if (/^[A-Z]{6}$/.test(symbol)) return `FX_IDC:${symbol}`
   }
-  if (OFFICIAL_MAP[symbol]) return OFFICIAL_MAP[symbol]
-  if (/^[A-Z]{6}$/.test(symbol)) return `FX_IDC:${symbol}`
+  if (OANDA_MAP[symbol]) return OANDA_MAP[symbol]
   return `OANDA:${symbol}`
 }
 
@@ -115,56 +83,16 @@ export function tvIntervalValue(interval: string | null | undefined): string {
   return '5'
 }
 
-export interface TvWidgetOptions {
-  symbol: string
-  interval?: string
-  timezone?: string
-  theme?: 'light' | 'dark'
-  source?: TvSource
-  host?: string
-  locale?: string
-}
-
-/**
- * 按 TV 官方 embed-widget-advanced-chart.js 的规则构造 iframe src：
- * query 带 locale，hash = encodeURIComponent(JSON.stringify(settings))（跳过 locale/customer）。
- */
-export function buildTvWidgetIframeSrc(options: TvWidgetOptions): string {
-  const host = options.host || TV_WIDGET_PRIMARY_HOST
-  const locale = options.locale || 'zh_CN'
-  const settings = {
-    autosize: true,
-    symbol: tvSymbolFor(options.symbol, options.source || 'oanda'),
-    interval: tvIntervalValue(options.interval),
-    timezone: options.timezone || 'Asia/Shanghai',
-    theme: options.theme || 'light',
-    style: '1',
-    locale,
-    allow_symbol_change: true,
-    hide_top_toolbar: false,
-    hide_side_toolbar: false,
-    save_image: false,
-    hide_volume: true,
-    withdateranges: true,
-    support_host: 'https://www.tradingview.com'
-  }
-  const hashObj: Record<string, unknown> = {}
-  for (const key of Object.keys(settings) as Array<keyof typeof settings>) {
-    if (key !== 'locale') hashObj[key] = settings[key]
-  }
-  return `${host}/embed-widget/advanced-chart/?locale=${encodeURIComponent(locale)}#${encodeURIComponent(JSON.stringify(hashObj))}`
-}
-
 export interface TvChartUrlOptions {
   symbol: string
   interval?: string
   date: string
-  /** 可选定位时间（HH:mm 或 YYYY-MM-DD HH:mm[:ss]），不传则用当天中午 12:00 定位 */
+  /** 可选参考时刻（HH:mm 或 YYYY-MM-DD HH:mm[:ss]），不传则用当天中午 12:00 定位 */
   timeText?: string | null
   source?: TvSource
 }
 
-/** 构造 TV 网页版图表跳转链接（新标签页打开），带品种、周期和日期时间戳参数。 */
+/** 构造 TV 网页版当天行情跳转链接（新标签页打开），带 symbol / interval / date 时间戳参数。 */
 export function buildTvChartUrl(options: TvChartUrlOptions): string {
   const symbol = tvSymbolFor(options.symbol, options.source || 'oanda')
   const interval = tvIntervalValue(options.interval)
