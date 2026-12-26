@@ -3,6 +3,7 @@ import type { AppEnv } from '../app-types'
 import { isValidDateKey } from '../lib/stats'
 import {
   buildFallbackReview,
+  buildKlineFlags,
   buildMarketContext,
   buildMarkdown,
   buildPrompt,
@@ -19,7 +20,11 @@ import { yafAddMemo, yafDeleteMemo, checkYafConnection, type ServiceHealthResult
 import { sha256Text } from '../lib/crypto'
 import { z } from 'zod'
 import { normalizeMistakeTags } from '../lib/trades'
+type CritiqueVerdict = 'good' | 'mixed' | 'mistake' | 'unclear'
 import { queryDisciplineOverview } from '../services/discipline-overview'
+import { readDisciplineSettings, saveDisciplineSettings } from '../services/discipline-settings'
+import { computeNeurons, extractUsageTokens, recordAiUsage, readAiUsageSummary } from '../services/ai-usage'
+import { resolveBeijingTimes } from '../lib/market-time'
 
 interface ReviewRow {
   trade_date: string
@@ -151,12 +156,28 @@ export function resetDisciplineServiceStatusCache(): void {
 async function requestAiReview(
   env: AppEnv['Bindings'],
   system: string,
-  user: string
+  user: string,
+  options: { maxTokens?: number; timeoutMs?: number } = {}
 ): Promise<{ raw: unknown; model: string; error?: string }> {
   const models = [env.AI_MODEL_PRIMARY || PRIMARY_MODEL, env.AI_MODEL_FALLBACK || FALLBACK_MODEL, THIRD_MODEL]
-  if (!env.AI) return { raw: null, model: '规则降级', error: 'Workers AI 未绑定' }
+  if (!env.AI) {
+    await recordAiUsage(env.DB, {
+      model: '规则降级',
+      tokensIn: 0,
+      tokensOut: 0,
+      neurons: 0,
+      success: false,
+      estimated: true,
+      countCall: false,
+      usedRuleFallback: true
+    })
+    return { raw: null, model: '规则降级', error: 'Workers AI 未绑定' }
+  }
+  const maxTokens = options.maxTokens ?? 4096
+  const timeoutMs = options.timeoutMs ?? 32_000
   let lastError = 'AI 未返回结果'
   for (const model of models) {
+    let payload: any = null
     try {
       const result = await Promise.race([
         (env.AI.run as any)(model, {
@@ -165,11 +186,11 @@ async function requestAiReview(
             { role: 'user', content: user }
           ],
           temperature: 0.15,
-          max_tokens: 4096
+          max_tokens: maxTokens
         }),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('AI 调用超时')), 32_000))
+        new Promise((_, reject) => setTimeout(() => reject(new Error('AI 调用超时')), timeoutMs))
       ])
-      const payload = result as any
+      payload = result as any
       let raw: unknown = null
       if (payload && typeof payload === 'object' && typeof payload.response === 'object') raw = payload.response
       const text =
@@ -183,12 +204,40 @@ async function requestAiReview(
                 ? payload.result.response
                 : ''
       if (!raw) raw = extractJsonObject(text)
+      const u = extractUsageTokens(payload, system, user)
+      await recordAiUsage(env.DB, {
+        model,
+        tokensIn: u.tokensIn,
+        tokensOut: u.tokensOut,
+        neurons: computeNeurons(model, u.tokensIn, u.tokensOut),
+        success: Boolean(raw),
+        estimated: u.estimated
+      })
       if (raw) return { raw, model }
       lastError = `${model} 返回内容无法解析为 JSON`
     } catch (error) {
       lastError = error instanceof Error ? error.message : 'AI 调用失败'
+      const u = extractUsageTokens(payload, system, user)
+      await recordAiUsage(env.DB, {
+        model,
+        tokensIn: u.tokensIn,
+        tokensOut: u.tokensOut,
+        neurons: computeNeurons(model, u.tokensIn, u.tokensOut),
+        success: false,
+        estimated: true
+      })
     }
   }
+  await recordAiUsage(env.DB, {
+    model: '规则降级',
+    tokensIn: 0,
+    tokensOut: 0,
+    neurons: 0,
+    success: false,
+    estimated: true,
+    countCall: false,
+    usedRuleFallback: true
+  })
   return { raw: null, model: '规则降级', error: lastError }
 }
 
@@ -222,7 +271,246 @@ async function deleteOldNote(env: AppEnv['Bindings'], memoId: string): Promise<{
   return { ok: false, error: lastError.slice(0, 200) }
 }
 
+function buildSingleRuleCritique(
+  trade: ReviewTrade,
+  market: ReturnType<typeof buildTradeMarketContext>,
+  flags: string[]
+): { verdict: CritiqueVerdict; issues: string[]; comment: string } {
+  const ret = Number(trade.return_amount || 0)
+  const hold = market.hold_seconds
+  const isFastExit = hold !== null && hold <= 120
+  let verdict: CritiqueVerdict = 'mixed'
+  if (flags.length >= 2 || (hold !== null && hold <= 30)) verdict = 'mistake'
+  else if (flags.length === 0 && ret >= 0) verdict = 'good'
+  const issues = (flags.length ? flags : [ret < 0 ? '单笔亏损需复盘入场依据' : '关注入场信号一致性']).slice(0, 3)
+  const parts: string[] = []
+  if (hold !== null) parts.push(`持仓 ${hold} 秒`)
+  if (market.range_position_pct !== null) parts.push(`入场处于当日区间 ${market.range_position_pct}% 位置`)
+  if (market.mfe_pct_60m !== null && market.mae_pct_60m !== null) {
+    parts.push(`入场后60分钟最大浮盈/浮亏约 ${market.mfe_pct_60m}% / ${market.mae_pct_60m}%`)
+  }
+  const summaryEvidence = parts.length
+    ? parts.join('，')
+    : `盈亏 ${ret.toFixed(2)}，${isFastExit ? '快速离场' : '常规持仓'}`
+  const advice =
+    verdict === 'mistake'
+      ? '建议这类形态下次先列入冷静观察名单，连续出现两次前不再开仓'
+      : verdict === 'mixed'
+        ? '建议下次开仓前把止损位和入场理由先写下来再下单'
+        : '本次执行较稳，继续保持按既定信号进出场'
+  return {
+    verdict,
+    issues,
+    comment: `${summaryEvidence}；本笔结果 ${ret >= 0 ? '+' : ''}${ret.toFixed(2)}（AI 暂不可用，规则简评），${advice}。`
+  }
+}
+
 export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
+  app.get('/api/discipline/settings', async (context) => {
+    const settings = await readDisciplineSettings(context.env.DB)
+    const ai_usage = await readAiUsageSummary(context.env.DB)
+    return context.json(
+      {
+        settings,
+        ai_usage,
+        models: [
+          context.env.AI_MODEL_PRIMARY || PRIMARY_MODEL,
+          context.env.AI_MODEL_FALLBACK || FALLBACK_MODEL,
+          THIRD_MODEL
+        ]
+      },
+      200,
+      { 'Cache-Control': 'no-store' }
+    )
+  })
+
+  app.put('/api/discipline/settings', async (context) => {
+    const raw = await context.req.json().catch(() => ({}))
+    try {
+      const settings = await saveDisciplineSettings(context.env.DB, raw)
+      return context.json({ settings })
+    } catch (error) {
+      const msg = error instanceof z.ZodError ? '开关参数格式不正确（仅接受布尔值字段）' : '保存设置失败'
+      return context.json({ error: msg }, 400)
+    }
+  })
+
+  // 单笔交易 AI 立即分析：只针对这一笔交易出逐笔指正，合并回当天复盘记录，不改写 YAF 笔记。
+  app.post('/api/discipline/trades/:id/analyze', async (context) => {
+    const id = Number(context.req.param('id'))
+    if (!Number.isInteger(id) || id <= 0) return context.json({ error: '交易 ID 无效' }, 400)
+    const settings = await readDisciplineSettings(context.env.DB)
+    if (!settings.single_analysis_enabled) {
+      return context.json({ error: '单笔立即分析已在「设置 → 纪律复盘」中关闭' }, 403)
+    }
+
+    const trade = await context.env.DB.prepare(
+      `SELECT id,symbol,direction,entry_time,exit_time,entry_price,exit_price,lots,return_amount,
+              risk_reward_ratio,result,timeframe,trade_type,patterns,exit_type,review,mistake_tags
+       FROM trades WHERE id=?`
+    )
+      .bind(id)
+      .first<Record<string, any>>()
+    if (!trade) return context.json({ error: '交易不存在' }, 404)
+
+    const entryTime = String(trade.entry_time || '')
+    const date = entryTime.slice(0, 10)
+    const reviewTrade: ReviewTrade = {
+      id: Number(trade.id),
+      symbol: String(trade.symbol || ''),
+      direction: String(trade.direction || ''),
+      entry_time: entryTime,
+      exit_time: trade.exit_time ? String(trade.exit_time) : null,
+      entry_price: trade.entry_price == null ? null : Number(trade.entry_price),
+      exit_price: trade.exit_price == null ? null : Number(trade.exit_price),
+      lots: trade.lots == null ? null : Number(trade.lots),
+      return_amount: trade.return_amount == null ? null : Number(trade.return_amount),
+      risk_reward_ratio: trade.risk_reward_ratio == null ? null : Number(trade.risk_reward_ratio),
+      result: trade.result ? String(trade.result) : null,
+      timeframe: trade.timeframe ? String(trade.timeframe) : null,
+      trade_type: trade.trade_type ? String(trade.trade_type) : null,
+      patterns: trade.patterns ? String(trade.patterns) : null,
+      exit_type: trade.exit_type ? String(trade.exit_type) : null,
+      review: trade.review ? String(trade.review) : null,
+      mistake_tags: trade.mistake_tags ? String(trade.mistake_tags) : null
+    }
+
+    const symbols = [reviewTrade.symbol]
+    const fetched = await fetchKlinesForSymbols(symbols, date, {
+      auth: context.env.FX_MCP_AUTH,
+      url: context.env.FX_MCP_URL,
+      days: 1,
+      includeNextDayTail: true
+    })
+    const bars = fetched.symbols[reviewTrade.symbol.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()]?.bars || []
+    const market = buildTradeMarketContext(reviewTrade, bars, { alignMt5: true })
+    const flags = buildKlineFlags(reviewTrade, market)
+    const aligned = resolveBeijingTimes(reviewTrade, 'mt5_auto')
+
+    const memoryRows = await context.env.DB.prepare(
+      'SELECT kind, content, pinned FROM discipline_memories ORDER BY pinned DESC, updated_at DESC LIMIT 15'
+    ).all()
+
+    const system = [
+      '你是一名严格、简洁的交易纪律复盘教练，只针对这一笔交易做具体逐笔指正。',
+      '只根据提供的成交数据、对齐后的 K 线特征和历史记忆分析，严禁编造行情点位或指标，不预测下一笔涨跌。',
+      'verdict 只能是 good（执行合规）、mixed（有瑕疵）、mistake（纪律失误）、unclear（证据不足）。',
+      '只输出一个 JSON 对象：{"verdict":"good|mixed|mistake|unclear","issues":["不超过3个简短问题标签，每个12字内"],"comment":"40-80字具体点评，至少引用一个真实数据（如持仓秒数、当日区间位置、MFE/MAE、价格/盈亏或复盘反馈），并给一条可执行改进"}'
+    ].join('\n')
+    const userPayload = {
+      trade: {
+        trade_id: reviewTrade.id,
+        symbol: reviewTrade.symbol,
+        direction: reviewTrade.direction,
+        entry_price: reviewTrade.entry_price,
+        exit_price: reviewTrade.exit_price,
+        lots: reviewTrade.lots,
+        return_amount: reviewTrade.return_amount,
+        risk_reward_ratio: reviewTrade.risk_reward_ratio,
+        result: reviewTrade.result,
+        exit_type: reviewTrade.exit_type,
+        mistake_tags: reviewTrade.mistake_tags,
+        review_note: reviewTrade.review,
+        entry_time_recorded: reviewTrade.entry_time,
+        exit_time_recorded: reviewTrade.exit_time,
+        entry_beijing: aligned.entryBeijing,
+        exit_beijing: aligned.exitBeijing
+      },
+      kline_market: { ...market, flags, bars_matched: bars.length > 0 }
+    }
+    const ai = await requestAiReview(context.env, system, JSON.stringify(userPayload), {
+      maxTokens: 800,
+      timeoutMs: 22_000
+    })
+
+    const rawObj: any = ai.raw && typeof ai.raw === 'object' ? ai.raw : null
+    const itemRaw = Array.isArray(rawObj?.trades) && rawObj.trades.length ? rawObj.trades[0] : rawObj
+    let verdict: CritiqueVerdict | '' = (
+      ['good', 'mixed', 'mistake', 'unclear'].includes(String(itemRaw?.verdict || '').trim())
+        ? String(itemRaw?.verdict).trim()
+        : ''
+    ) as CritiqueVerdict | ''
+    let issues: string[] = []
+    if (Array.isArray(itemRaw?.issues)) {
+      issues = itemRaw.issues.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+    } else if (typeof itemRaw?.issues === 'string' && itemRaw.issues.trim()) {
+      issues = itemRaw.issues
+        .split(/[,，、]/)
+        .map((x: string) => x.trim())
+        .filter(Boolean)
+    }
+    issues = issues.slice(0, 3).map((s) => s.slice(0, 24))
+    let comment = typeof itemRaw?.comment === 'string' ? itemRaw.comment.trim().slice(0, 300) : ''
+
+    const usedFallback = !ai.raw || !verdict || !comment
+    if (usedFallback) {
+      const fb = buildSingleRuleCritique(reviewTrade, market, flags)
+      verdict = verdict || fb.verdict
+      if (!issues.length) issues = fb.issues
+      if (!comment) comment = fb.comment
+    }
+    const finalVerdict: CritiqueVerdict = verdict || 'unclear'
+
+    const item = { trade_id: id, verdict: finalVerdict, issues, comment }
+    const existing = await readReview(context.env.DB, date)
+    let savedRow: ReviewRow | null = null
+    if (existing) {
+      const prevReview = parseJson<DisciplineReview>(existing.review_json, {
+        summary: existing.summary || '',
+        verdict: existing.verdict || '一般',
+        problems: [],
+        trades: [],
+        tomorrow_rules: [],
+        cooling_line: ''
+      })
+      const list = Array.isArray(prevReview.trades) ? [...prevReview.trades] : []
+      const idx = list.findIndex((t) => Number(t.trade_id) === id)
+      if (idx >= 0) list[idx] = item
+      else list.push(item)
+      const merged: DisciplineReview = { ...prevReview, trades: list }
+      await context.env.DB.prepare(
+        "UPDATE discipline_reviews SET review_json=?, model=CASE WHEN model IS NULL OR model='' THEN ? ELSE model END, updated_at=datetime('now') WHERE trade_date=?"
+      )
+        .bind(JSON.stringify(merged), ai.model, date)
+        .run()
+      savedRow = await readReview(context.env.DB, date)
+    } else {
+      const dayVerdict = verdict === 'good' ? '合规' : verdict === 'mistake' ? '较差' : '一般'
+      const reviewDoc: DisciplineReview = {
+        summary: `${date} 单笔 AI 分析（尚未生成整日总结）`,
+        verdict: dayVerdict,
+        problems: [],
+        trades: [item],
+        tomorrow_rules: [],
+        cooling_line: '单笔分析仅更新当前交易点评，完整日评请在纪律页生成。'
+      }
+      const md = `## 单笔逐笔指正（交易 ${id}）\n\n- 判定：${verdict}\n- 问题：${issues.join('、') || '无'}\n- 点评：${comment}\n\n#交易日志/纪律复盘`
+      await context.env.DB.prepare(
+        `INSERT INTO discipline_reviews (trade_date,status,summary,verdict,review_json,markdown,model,data_source,kline_meta,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))`
+      )
+        .bind(
+          date,
+          'completed',
+          reviewDoc.summary,
+          dayVerdict,
+          JSON.stringify(reviewDoc),
+          md,
+          ai.model,
+          bars.length ? '行情 MCP（1 分钟）' : '仅交易记录',
+          JSON.stringify({ single_trade_id: id })
+        )
+        .run()
+      savedRow = await readReview(context.env.DB, date)
+    }
+
+    return context.json({
+      critique: item,
+      updated_at: formatBeijingTimestamp(savedRow?.updated_at || ''),
+      model: usedFallback ? '规则兜底' : ai.model,
+      used_fallback: usedFallback
+    })
+  })
   app.get('/api/discipline/context', async (context) => {
     const date = context.req.query('date') || beijingToday()
     if (!isValidDateKey(date)) return context.json({ error: 'date 必须是有效的 YYYY-MM-DD 日期' }, 400)
@@ -311,6 +599,10 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
   })
 
   app.post('/api/discipline/reviews', async (context) => {
+    const settings = await readDisciplineSettings(context.env.DB)
+    if (!settings.ai_review_enabled) {
+      return context.json({ error: 'AI 纪律复盘已在「设置 → 纪律复盘」中关闭' }, 403)
+    }
     const body = (await context.req.json().catch(() => ({}))) as { date?: string }
     const date = body.date || beijingToday()
     if (!isValidDateKey(date)) return context.json({ error: 'date 必须是有效的 YYYY-MM-DD 日期' }, 400)
@@ -403,7 +695,7 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
       })
     )
 
-    const shouldUpload = !existing?.note_memo_id || existing.markdown !== markdown
+    const shouldUpload = settings.auto_upload_note && (!existing?.note_memo_id || existing.markdown !== markdown)
     let memoId = existing?.note_memo_id || null
     let noteUploadedAt = existing?.note_uploaded_at || null
     let noteError: string | null = existing?.note_error || null
@@ -484,6 +776,7 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
       note_uploaded: Boolean(memoId),
       note_upload_failed: Boolean(shouldUpload && noteError),
       note_warning: noteWarning,
+      note_skipped: !settings.auto_upload_note,
       note_tag: NOTE_TAG
     })
   })

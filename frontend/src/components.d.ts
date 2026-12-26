@@ -19,6 +19,7 @@ declare module 'vue' {
     DisciplineCritiqueCalendar: typeof import('./components/DisciplineCritiqueCalendar.vue')['default']
     DisciplineOverview: typeof import('./components/DisciplineOverview.vue')['default']
     DisciplineReviewPanel: typeof import('./components/DisciplineReviewPanel.vue')['default']
+    DisciplineSettingsPanel: typeof import('./components/DisciplineSettingsPanel.vue')['default']
     EquityChart: typeof import('./components/EquityChart.vue')['default']
     ImageLightbox: typeof import('./components/ImageLightbox.vue')['default']
     NAlert: typeof import('naive-ui')['NAlert']

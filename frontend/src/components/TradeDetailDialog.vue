@@ -36,6 +36,9 @@ const emit = defineEmits<{
 const message = useMessage()
 const loading = ref(false)
 const analyzing = ref(false)
+const analyzingSingle = ref(false)
+const singleAnalysisEnabled = ref(true)
+const aiReviewEnabled = ref(true)
 const failure = ref('')
 const detail = ref<TradeDetail | null>(null)
 const dayReview = ref<DayReviewPayload | null>(null)
@@ -177,6 +180,7 @@ async function loadDetail() {
   dayReview.value = null
   publicCharts.value = []
   failure.value = ''
+  if (props.show) void loadDisciplineSwitches()
   if (!props.show) return
   if (props.publicTrade) {
     detail.value = { ...props.publicTrade }
@@ -210,6 +214,48 @@ async function loadDetail() {
     failure.value = error instanceof Error ? error.message : '交易详情加载失败'
   } finally {
     if (seq === requestSeq) loading.value = false
+  }
+}
+
+async function loadDisciplineSwitches() {
+  if (isPublic.value) return
+  try {
+    const data = await api.get<{ settings?: { single_analysis_enabled?: boolean; ai_review_enabled?: boolean } }>(
+      '/discipline/settings'
+    )
+    if (data?.settings) {
+      if (typeof data.settings.single_analysis_enabled === 'boolean')
+        singleAnalysisEnabled.value = data.settings.single_analysis_enabled
+      if (typeof data.settings.ai_review_enabled === 'boolean') aiReviewEnabled.value = data.settings.ai_review_enabled
+    }
+  } catch {
+    // 读取失败保留默认开启
+  }
+}
+
+async function analyzeSingleTrade() {
+  if (!detail.value || analyzingSingle.value || !singleAnalysisEnabled.value) return
+  const id = detail.value.id
+  const date = detail.value.entry_time.slice(0, 10)
+  analyzingSingle.value = true
+  try {
+    const res = await api.post<{ critique: CritiqueItem; updated_at: string }>(`/discipline/trades/${id}/analyze`, {})
+    const prevTrades = Array.isArray(dayReview.value?.review?.trades) ? [...dayReview.value!.review!.trades!] : []
+    const idx = prevTrades.findIndex((t) => Number(t.trade_id) === Number(id))
+    if (idx >= 0) prevTrades[idx] = res.critique
+    else prevTrades.push(res.critique)
+    dayReview.value = {
+      ...(dayReview.value || {}),
+      date,
+      review: { ...(dayReview.value?.review || {}), trades: prevTrades },
+      updated_at: res.updated_at
+    }
+    emit('reviewed', date)
+    message.success('已完成本笔交易 AI 立即分析')
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : '本笔交易 AI 分析失败')
+  } finally {
+    analyzingSingle.value = false
   }
 }
 
@@ -276,9 +322,22 @@ watch(
       <div v-if="!isPublic" class="wide ai-critique-card" :class="`verdict-${critique?.verdict || 'none'}`">
         <div class="ai-critique-head">
           <span>AI 逐笔指正</span>
-          <n-tag v-if="critique" size="small" :type="critiqueType(critique.verdict)" round>{{
-            critiqueLabel(critique.verdict)
-          }}</n-tag>
+          <div class="ai-critique-head-right">
+            <n-tag v-if="critique" size="small" :type="critiqueType(critique.verdict)" round>{{
+              critiqueLabel(critique.verdict)
+            }}</n-tag>
+            <n-button
+              size="small"
+              type="primary"
+              secondary
+              class="single-analyze-btn"
+              :loading="analyzingSingle"
+              :disabled="!singleAnalysisEnabled || !detail"
+              title="只针对当前这一笔交易进行 AI 分析"
+              @click="analyzeSingleTrade"
+              >立即分析</n-button
+            >
+          </div>
         </div>
         <template v-if="critique">
           <div v-if="critique.issues.length" class="ai-critique-issues">
@@ -288,9 +347,15 @@ watch(
           <small v-if="dayReview?.updated_at" class="ai-critique-time">{{ dayReview.updated_at }} 生成</small>
         </template>
         <div v-else class="ai-critique-empty">
-          <p>这笔交易还没有 AI 逐笔指正。</p>
-          <n-button size="small" type="primary" secondary :loading="analyzing" @click="analyzeDay"
-            >生成本日逐笔指正</n-button
+          <p>
+            {{
+              singleAnalysisEnabled
+                ? '这笔交易还没有 AI 逐笔指正，可点上方「立即分析」单独分析本笔。'
+                : '单笔立即分析已在「设置 → 纪律复盘」中关闭。'
+            }}
+          </p>
+          <n-button size="small" secondary :loading="analyzing" :disabled="!aiReviewEnabled" @click="analyzeDay"
+            >分析全天逐笔指正</n-button
           >
         </div>
       </div>

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useDialog, useMessage } from 'naive-ui'
 import SettingsBackupPanel from '../components/SettingsBackupPanel.vue'
+import DisciplineSettingsPanel from '../components/DisciplineSettingsPanel.vue'
 import { api } from '../services/api'
 import { useTheme, type ThemeMode } from '../stores/theme'
 import { useAuthStore } from '../stores/auth'
@@ -54,6 +55,7 @@ const categoryHints: Record<string, string> = {
 }
 const detailMeta: Record<string, { label: string; hint: string }> = {
   system: { label: '系统配置', hint: '应用名称、默认品种与 MCP 服务开关' },
+  discipline: { label: '纪律复盘', hint: 'AI 使用额度、功能开关与页面模块显示' },
   storage: { label: '图片存储', hint: '图片保存策略与 Telegram 备份设置' },
   appearance: { label: '外观', hint: '选择浅色、深色或跟随系统' },
   backup: { label: '数据备份', hint: '创建、导出、导入与恢复完整备份' },
@@ -66,7 +68,12 @@ const groups = [
     hint: '管理交易表单里可选的下拉选项',
     items: Object.keys(categories)
   },
-  { key: 'system', title: '系统', hint: '应用基础设置、图片存储与外观', items: ['system', 'storage', 'appearance'] },
+  {
+    key: 'system',
+    title: '系统',
+    hint: '应用基础设置、纪律复盘与图片存储',
+    items: ['system', 'discipline', 'storage', 'appearance']
+  },
   { key: 'data', title: '数据', hint: '完整备份与导入恢复', items: ['backup'] },
   { key: 'account', title: '账户', hint: '登录密码与安全', items: ['account'] }
 ]
@@ -695,6 +702,9 @@ onBeforeUnmount(() => {
               </p>
             </div>
           </div>
+
+          <!-- 纪律复盘设置 -->
+          <DisciplineSettingsPanel v-else-if="active === 'discipline'" />
 
           <!-- 数据备份 -->
           <SettingsBackupPanel v-else-if="active === 'backup'" />

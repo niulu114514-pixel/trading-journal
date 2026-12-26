@@ -1275,3 +1275,207 @@ test('TradingView 在线行情文案统一、无项目内嵌图表、点击直�
   expect(newTabUrl).toContain('https://www.tradingview.com/chart/')
   await pagesAfterDetail[pagesAfterDetail.length - 1].close()
 })
+
+test('图床上传区分类占位直接显示且输入框不再塌陷为0高度', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await login(page)
+  await page.goto('/images', { waitUntil: 'networkidle' })
+  const meta = page.locator('.upload-meta')
+  await expect(meta).toBeVisible()
+
+  const selects = meta.locator('.n-select')
+  await expect(selects.nth(0)).toContainText('放入文件夹（可选）')
+  await expect(selects.nth(1)).toContainText('选择分类（可选）')
+  // 不应处于空字符串被误判为已选中的状态
+  await expect(selects.nth(1).locator('.n-base-selection--selected')).toHaveCount(0)
+
+  const inputHeights = await meta
+    .locator('.n-input')
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))
+  expect(inputHeights.length).toBe(3)
+  for (const h of inputHeights) {
+    expect(h).toBeGreaterThanOrEqual(30)
+  }
+  // 可直接输入标签文本（之前因 display:none 完全无法输入）
+  await meta.locator('.n-input').first().locator('input').fill('黄金,5M')
+  await expect(meta.locator('.n-input').first().locator('input')).toHaveValue('黄金,5M')
+})
+
+test('纪律页模块定位支持点击展开后再点关闭，并与模块开关联动', async ({ page }) => {
+  await login(page)
+  let settingsOverride: Record<string, boolean> = {}
+  await page.route('**/api/discipline/settings', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    const res = await route.fetch()
+    const json = await res.json()
+    Object.assign(json.settings, settingsOverride)
+    await route.fulfill({ response: res, json })
+  })
+
+  await page.goto('/discipline', { waitUntil: 'networkidle' })
+  const idx = page.locator('.module-index')
+  await expect(idx).toBeVisible()
+
+  // 初始「错误档案」收起
+  const errItem = idx.locator('.module-index-item').filter({ hasText: '错误档案' })
+  const errSection = page.locator('#disc-sec-errors')
+  await expect(errItem).toHaveAttribute('aria-expanded', 'false')
+  await expect(errSection.locator('.collapse-pill')).toContainText('展开')
+
+  // 点第 1 次展开
+  await errItem.click()
+  await expect(errItem).toHaveAttribute('aria-expanded', 'true')
+  await expect(errSection.locator('.collapse-pill')).toContainText('收起')
+
+  // 再点第 2 次关闭（核心 bug 验证）
+  await errItem.click()
+  await expect(errItem).toHaveAttribute('aria-expanded', 'false')
+  await expect(errSection.locator('.collapse-pill')).toContainText('展开')
+
+  // 默认展开的「降温卡」同样可先点后收起、再点展开
+  const coolItem = idx.locator('.module-index-item').filter({ hasText: '降温卡' })
+  await expect(coolItem).toHaveAttribute('aria-expanded', 'true')
+  await coolItem.click()
+  await expect(coolItem).toHaveAttribute('aria-expanded', 'false')
+  await coolItem.click()
+  await expect(coolItem).toHaveAttribute('aria-expanded', 'true')
+
+  // 设置中关闭「错误档案」模块后定位格与模块隐藏
+  settingsOverride = { errors_enabled: false }
+  await page.goto('/discipline', { waitUntil: 'networkidle' })
+  await expect(page.locator('.module-index .module-index-item').filter({ hasText: '错误档案' })).toHaveCount(0)
+  await expect(page.locator('#disc-sec-errors')).toHaveCount(0)
+})
+
+test('交易详情 AI 逐笔指正提供单独立即分析按钮且只分析当前一笔', async ({ page, context }) => {
+  await login(page)
+  const list = (await (await context.request.get('/api/trades?limit=200')).json()) as {
+    trades: Array<{ id: number }>
+  }
+  const id = list.trades[0].id
+  let singleCalls = 0
+  let batchCalls = 0
+
+  await page.route(`**/api/discipline/trades/${id}/analyze`, async (route) => {
+    singleCalls += 1
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        critique: {
+          trade_id: id,
+          verdict: 'mistake',
+          issues: ['情绪化追单', '持仓过短'],
+          comment: '单笔专属立即分析点评：这笔开仓后很快平仓。'
+        },
+        updated_at: '2026-12-26 12:00:00',
+        model: '@cf/test-model'
+      })
+    })
+  })
+  await page.route('**/api/discipline/reviews', async (route) => {
+    if (route.request().method() === 'POST') batchCalls += 1
+    return route.fallback()
+  })
+
+  await page.goto(`/journal?trade=${id}`, { waitUntil: 'networkidle' })
+  const card = page.locator('.ai-critique-card')
+  await expect(card).toBeVisible()
+  const btn = card.locator('.single-analyze-btn')
+  await expect(btn).toHaveText('立即分析')
+  await btn.click()
+
+  await expect(card).toContainText('单笔专属立即分析点评：这笔开仓后很快平仓。')
+  await expect(card).toContainText('情绪化追单')
+  await expect(card).toContainText('错误')
+  expect(singleCalls).toBe(1)
+  expect(batchCalls).toBe(0) // 未触发整天重跑接口
+})
+
+test('设置页包含纪律复盘入口、AI 额度展示与功能开关保存且不带退出登录卡片', async ({ page }) => {
+  await login(page)
+  const baseSettings = {
+    ai_review_enabled: true,
+    single_analysis_enabled: true,
+    auto_upload_note: true,
+    module_index_enabled: true,
+    calendar_enabled: true,
+    cooling_enabled: true,
+    errors_enabled: true,
+    recent_enabled: true,
+    memory_enabled: true,
+    label_enabled: true
+  }
+  const emptyDay = {
+    calls: 0,
+    success_calls: 0,
+    failed_calls: 0,
+    rule_fallbacks: 0,
+    tokens_in: 0,
+    tokens_out: 0,
+    neurons: 0,
+    has_estimated: false,
+    by_model: {}
+  }
+  const receivedPatches: Array<Record<string, boolean>> = []
+
+  await page.route('**/api/discipline/settings', async (route) => {
+    const req = route.request()
+    if (req.method() === 'PUT') {
+      const patch = req.postDataJSON() as Record<string, boolean>
+      receivedPatches.push(patch)
+      Object.assign(baseSettings, patch)
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ settings: baseSettings })
+      })
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        settings: baseSettings,
+        ai_usage: {
+          today_key: '2026-12-26',
+          free_quota_neurons: 10_000,
+          today: {
+            ...emptyDay,
+            calls: 3,
+            success_calls: 3,
+            neurons: 650,
+            tokens_in: 12000,
+            tokens_out: 2000,
+            by_model: { '@cf/meta/llama-3.3-70b-instruct-fp8-fast': 3 }
+          },
+          remaining_neurons: 9_350,
+          used_percent: 6.5,
+          total_calls_14d: 12,
+          days_7: [{ date: '2026-12-26', ...emptyDay, calls: 3, neurons: 650 }],
+          note: '测试用量说明'
+        }
+      })
+    })
+  })
+
+  // 从设置首页系统分组点击「纪律复盘」卡片进入
+  await page.goto('/settings', { waitUntil: 'networkidle' })
+  const cardEntry = page.locator('.settings-home-card').filter({ hasText: '纪律复盘' })
+  await expect(cardEntry).toBeVisible()
+  await cardEntry.click()
+  await expect(page).toHaveURL(/\/settings\/discipline/)
+
+  await expect(page.getByText('AI 使用额度（Workers AI）')).toBeVisible()
+  await expect(page.locator('.ai-neurons-num')).toHaveText('650')
+  await expect(page.locator('.ai-remain-box b')).toContainText('9,350')
+  await expect(page.locator('.settings-logout')).toHaveCount(0)
+
+  // 关闭「模块定位卡片」开关 -> 调用 PUT 保存
+  const switchRow = page.locator('.disc-switch-row').filter({ hasText: '模块定位卡片' })
+  await switchRow.locator('.n-switch').click()
+  await expect.poll(() => receivedPatches.length).toBeGreaterThan(0)
+  expect(receivedPatches[0]).toEqual({ module_index_enabled: false })
+  await expect(switchRow.locator('.n-switch')).toHaveAttribute('aria-checked', 'false')
+  await expect(page.locator('.settings-logout')).toHaveCount(0)
+})

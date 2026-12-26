@@ -76,7 +76,7 @@ const categorySummary = reactive({ total: 0, unclassified: 0 }),
   shareTarget = ref<ShareTarget | null>(null)
 const uploadMeta = reactive({
     caption: '',
-    category: '',
+    category: null as string | null,
     tags: '',
     resource_url: '',
     folder_id: null as number | null
@@ -84,7 +84,7 @@ const uploadMeta = reactive({
   editForm = reactive({
     display_name: '',
     caption: '',
-    category: '',
+    category: null as string | null,
     tags: '',
     resource_url: '',
     folder_id: null as number | null
@@ -196,7 +196,7 @@ async function uploadFiles(files: File[], folderId: number | null = uploadMeta.f
       const body = new FormData()
       body.append('file', file)
       body.append('caption', uploadMeta.caption)
-      body.append('category', uploadMeta.category)
+      if (uploadMeta.category) body.append('category', uploadMeta.category)
       body.append('tags', uploadMeta.tags)
       body.append('resource_url', uploadMeta.resource_url)
       if (folderId) body.append('folder_id', String(folderId))
@@ -247,7 +247,7 @@ function openEdit(item: ImageItem) {
   Object.assign(editForm, {
     display_name: item.display_name || item.filename || '',
     caption: item.caption || '',
-    category: item.category || '',
+    category: item.category || null,
     tags: item.tags || '',
     resource_url: item.resource_url || '',
     folder_id: item.folder_id || null
@@ -256,7 +256,11 @@ function openEdit(item: ImageItem) {
 }
 async function saveEdit() {
   if (!editing.value) return
-  await api.put(`/images/${editing.value.id}`, { ...editForm, folder_id: editForm.folder_id || null })
+  await api.put(`/images/${editing.value.id}`, {
+    ...editForm,
+    category: editForm.category || '',
+    folder_id: editForm.folder_id || null
+  })
   message.success('图片信息已更新')
   showEdit.value = false
   await refresh()

@@ -73,10 +73,21 @@ interface OverviewData {
   label_trades: LabelTrade[]
 }
 
-const props = withDefaults(defineProps<{ date: string; reviewing?: boolean; refreshKey?: number }>(), {
-  reviewing: false,
-  refreshKey: 0
-})
+const props = withDefaults(
+  defineProps<{
+    date: string
+    reviewing?: boolean
+    refreshKey?: number
+    moduleIndexEnabled?: boolean
+    enabledModules?: Partial<Record<SectionKey, boolean>>
+  }>(),
+  {
+    reviewing: false,
+    refreshKey: 0,
+    moduleIndexEnabled: true,
+    enabledModules: () => ({})
+  }
+)
 const emit = defineEmits<{ (event: 'reanalyze'): void }>()
 
 const message = useMessage()
@@ -101,13 +112,33 @@ function toggleSection(key: SectionKey) {
   openSections[key] = !openSections[key]
 }
 function openSection(key: SectionKey) {
+  // 切换模式：未展开 -> 展开并跳转；已展开 -> 再点一次即收起。
+  if (openSections[key]) {
+    openSections[key] = false
+    return
+  }
   openSections[key] = true
   void nextTick(() => {
     document.getElementById(SECTION_IDS[key])?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   })
 }
+function isSectionEnabled(key: SectionKey): boolean {
+  return props.enabledModules[key] !== false
+}
+const indexItems = computed(() => {
+  const all: Array<{ key: SectionKey; badge: string; label: string }> = [
+    { key: 'cooling', badge: '降', label: '降温卡' },
+    { key: 'errors', badge: '错', label: '错误档案' },
+    { key: 'recent', badge: '严', label: '近期错误' },
+    { key: 'memory', badge: '忆', label: 'AI 记忆' },
+    { key: 'label', badge: '标', label: '历史补标' }
+  ]
+  return all.filter((item) => isSectionEnabled(item.key))
+})
 function setAllSections(open: boolean) {
-  for (const key of Object.keys(openSections) as SectionKey[]) openSections[key] = open
+  for (const key of Object.keys(openSections) as SectionKey[]) {
+    if (isSectionEnabled(key)) openSections[key] = open
+  }
 }
 defineExpose({ openSection, setAllSections })
 
@@ -313,9 +344,9 @@ watch(
 
 <template>
   <div class="discipline-overview">
-    <section class="panel module-index" aria-label="纪律模块快速定位">
+    <section v-if="moduleIndexEnabled && indexItems.length" class="panel module-index" aria-label="纪律模块快速定位">
       <header class="module-index-head">
-        <div><strong>模块定位</strong><small>点击展开并跳到对应模块</small></div>
+        <div><strong>模块定位</strong><small>点击展开并跳转，再点一次收起</small></div>
         <div class="module-index-actions">
           <button type="button" @click="setAllSections(true)">全展开</button>
           <button type="button" @click="setAllSections(false)">全收起</button>
@@ -323,17 +354,12 @@ watch(
       </header>
       <div class="module-index-grid">
         <button
-          v-for="item in [
-            { key: 'cooling', badge: '降', label: '降温卡' },
-            { key: 'errors', badge: '错', label: '错误档案' },
-            { key: 'recent', badge: '严', label: '近期错误' },
-            { key: 'memory', badge: '忆', label: 'AI 记忆' },
-            { key: 'label', badge: '标', label: '历史补标' }
-          ]"
+          v-for="item in indexItems"
           :key="item.key"
           type="button"
           class="module-index-item"
           :class="{ open: openSections[item.key as SectionKey] }"
+          :aria-expanded="openSections[item.key as SectionKey]"
           @click="openSection(item.key as SectionKey)"
         >
           <i>{{ item.badge }}</i>
@@ -348,7 +374,7 @@ watch(
     </div>
 
     <template v-else-if="overview">
-      <section id="disc-sec-cooling" class="panel discipline-block cooling-card">
+      <section v-if="isSectionEnabled('cooling')" id="disc-sec-cooling" class="panel discipline-block cooling-card">
         <header>
           <button
             type="button"
@@ -398,7 +424,7 @@ watch(
         </div>
       </section>
 
-      <section id="disc-sec-errors" class="panel discipline-block">
+      <section v-if="isSectionEnabled('errors')" id="disc-sec-errors" class="panel discipline-block">
         <header>
           <button
             type="button"
@@ -472,7 +498,11 @@ watch(
         </div>
       </section>
 
-      <section id="disc-sec-recent" class="panel discipline-block recent-mistake-block">
+      <section
+        v-if="isSectionEnabled('recent')"
+        id="disc-sec-recent"
+        class="panel discipline-block recent-mistake-block"
+      >
         <header>
           <button
             type="button"
@@ -523,7 +553,7 @@ watch(
         </div>
       </section>
 
-      <section id="disc-sec-memory" class="panel discipline-block">
+      <section v-if="isSectionEnabled('memory')" id="disc-sec-memory" class="panel discipline-block">
         <header>
           <button
             type="button"
@@ -576,7 +606,7 @@ watch(
         </div>
       </section>
 
-      <section id="disc-sec-label" class="panel discipline-block">
+      <section v-if="isSectionEnabled('label')" id="disc-sec-label" class="panel discipline-block">
         <header>
           <button
             type="button"

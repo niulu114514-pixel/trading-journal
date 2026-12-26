@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useMessage, useDialog } from 'naive-ui'
 import { api } from '../services/api'
 import DisciplineOverview from './DisciplineOverview.vue'
@@ -300,9 +300,38 @@ async function retryUpload() {
   }
 }
 
+const disciplineSettings = reactive({
+  ai_review_enabled: true,
+  single_analysis_enabled: true,
+  auto_upload_note: true,
+  module_index_enabled: true,
+  calendar_enabled: true,
+  cooling_enabled: true,
+  errors_enabled: true,
+  recent_enabled: true,
+  memory_enabled: true,
+  label_enabled: true
+})
+const overviewEnabledModules = computed(() => ({
+  cooling: disciplineSettings.cooling_enabled,
+  errors: disciplineSettings.errors_enabled,
+  recent: disciplineSettings.recent_enabled,
+  memory: disciplineSettings.memory_enabled,
+  label: disciplineSettings.label_enabled
+}))
+async function loadDisciplineSettings() {
+  try {
+    const data = await api.get<{ settings: Partial<typeof disciplineSettings> }>('/discipline/settings')
+    if (data?.settings) Object.assign(disciplineSettings, data.settings)
+  } catch {
+    // 读取设置失败时保持默认开启，不影响复盘浏览
+  }
+}
+
 onMounted(() => {
   void load()
   void loadServiceStatus()
+  void loadDisciplineSettings()
 })
 watch(date, () => void load())
 </script>
@@ -344,10 +373,18 @@ watch(date, () => void load())
             <span>复盘日期</span>
             <input v-model="date" class="native-input" type="date" :max="today" aria-label="选择复盘日期" />
           </label>
-          <n-button type="primary" :loading="analyzing" :disabled="loading || !hasTrades" @click="analyze()">
+          <n-button
+            type="primary"
+            :loading="analyzing"
+            :disabled="loading || !hasTrades || !disciplineSettings.ai_review_enabled"
+            @click="analyze()"
+          >
             {{ review ? '重新分析' : '分析这一天' }}
           </n-button>
         </div>
+        <p v-if="!disciplineSettings.ai_review_enabled" class="ai-disabled-hint">
+          AI 纪律复盘已在「设置 → 纪律复盘」中关闭，开启后才能生成分析。
+        </p>
         <div v-if="recent.length" class="discipline-history">
           <span>已有复盘</span>
           <button
@@ -493,11 +530,22 @@ watch(date, () => void load())
           </div>
         </div>
       </template>
-      <DisciplineCritiqueCalendar :refresh-key="overviewRefresh" @reviewed="onCalendarReviewed" />
+      <DisciplineCritiqueCalendar
+        v-if="disciplineSettings.calendar_enabled"
+        :refresh-key="overviewRefresh"
+        @reviewed="onCalendarReviewed"
+      />
     </div>
 
     <div class="discipline-secondary">
-      <DisciplineOverview :date="date" :reviewing="analyzing" :refresh-key="overviewRefresh" @reanalyze="analyze()" />
+      <DisciplineOverview
+        :date="date"
+        :reviewing="analyzing"
+        :refresh-key="overviewRefresh"
+        :module-index-enabled="disciplineSettings.module_index_enabled"
+        :enabled-modules="overviewEnabledModules"
+        @reanalyze="analyze()"
+      />
     </div>
   </div>
 </template>
