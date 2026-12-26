@@ -261,7 +261,14 @@ const chart = computed(() => {
 
   const lastX = count ? xs[count - 1] : 0
   const lastY = count ? y(points[count - 1].value) : 0
-  const endLabel = count ? (props.options.hideAmounts ? '隐藏' : formatSigned(summary.value.net)) : ''
+  const endLabel =
+    props.options.currencySymbol && count
+      ? moneyText(summary.value.net)
+      : count
+        ? props.options.hideAmounts
+          ? '隐藏'
+          : formatSigned(summary.value.net)
+        : ''
   const pillW = props.options.hideAmounts ? 60 : Math.max(76, endLabel.length * 8 + 20)
   const pillH = 28
   const pillX = padL + plotW + 8

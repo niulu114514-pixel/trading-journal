@@ -93,6 +93,16 @@ function currentMonthKey(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
 }
 const calendarMonth = ref(currentMonthKey())
+const monthSelectOptions = computed(() => {
+  const [y, m] = currentMonthKey().split('-').map(Number)
+  const opts: Array<{ label: string; value: string }> = []
+  for (let i = 0; i < 24; i += 1) {
+    const d = new Date(Date.UTC(y, m - 1 - i, 1))
+    const val = d.toISOString().slice(0, 7)
+    opts.push({ label: `${d.getUTCFullYear()}年${d.getUTCMonth() + 1}月`, value: val })
+  }
+  return opts
+})
 const showAllReconcile = ref(false)
 
 async function loadOverview(options: { refresh?: boolean } = {}) {
@@ -756,8 +766,16 @@ function loadCnyPosterData(_options: PosterExportOptions): Promise<PosterData> {
 }
 .cny-kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(192px, 1fr));
   gap: 12px;
+}
+.cny-kpi-grid .metric-value {
+  font-size: 24px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.cny-month-select {
+  width: 134px;
 }
 .metric-note {
   margin-top: 6px;
@@ -983,9 +1001,6 @@ function loadCnyPosterData(_options: PosterExportOptions): Promise<PosterData> {
   }
   .cny-month-nav {
     justify-content: space-between;
-  }
-  .cny-month-input {
-    width: 132px;
   }
 }
 </style>
