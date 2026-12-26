@@ -1130,8 +1130,8 @@ const monthSummaryTiles = computed(() => {
           </header>
           <div v-if="monthlyItems.length" class="poster-hist">
             <div v-for="item in monthlyItems" :key="item.key" class="poster-hist-col">
-              <span class="poster-mono" :style="{ color: toneColor(item.total_return) }">
-                {{ options.hideAmounts ? '·' : formatAxis(item.total_return) }}
+              <span v-if="!options.hideAmounts" class="poster-mono" :style="{ color: toneColor(item.total_return) }">
+                {{ formatAxis(item.total_return) }}
               </span>
               <i
                 :style="{
