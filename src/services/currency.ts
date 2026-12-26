@@ -12,6 +12,8 @@ import type { Bindings } from '../app-types'
 import { beijingDateKey, callFxMcpTool, shiftDateKey } from './market'
 import { resolveBeijingTimes } from '../lib/market-time'
 import { formatBeijingTimestamp } from '../lib/discipline'
+import { avgRiskRewardSql, effectiveRiskRewardSql } from '../lib/stats'
+import { querySymbolStats, queryTradeOverview } from './stats'
 
 const SETTINGS_KEY = 'currency_settings'
 const CACHE_KEY = 'fx_usd_cny_cache'
@@ -19,8 +21,11 @@ const LATEST_TTL_MS = 30 * 60 * 1000
 const ER_API_URL = 'https://open.er-api.com/v6/latest/USD'
 
 export type CurrencyMode = 'latest' | 'daily' | 'fixed'
+export type DisplayCurrency = 'USD' | 'CNY'
 
 export interface CurrencySettings {
+  /** 数据看板显示币种：在「设置 → 币种与汇率」中切换，默认 USD。 */
+  display_currency: DisplayCurrency
   mode: CurrencyMode
   fixed_rate: number | null
 }
@@ -36,12 +41,11 @@ export interface FxCnyCache {
 
 export const currencySettingsPatchSchema = z
   .object({
+    display_currency: z.enum(['USD', 'CNY']).optional(),
     mode: z.enum(['latest', 'daily', 'fixed']).optional(),
     fixed_rate: z.union([z.number().min(1, '汇率需在 1–50 之间').max(50, '汇率需在 1–50 之间'), z.null()]).optional()
   })
   .strict()
-
-const DEFAULT_SETTINGS: CurrencySettings = { mode: 'latest', fixed_rate: null }
 
 async function readConfig<T>(db: D1Database, key: string): Promise<T | null> {
   try {
@@ -67,18 +71,20 @@ async function writeConfig(db: D1Database, key: string, value: unknown, descript
 
 export async function readCurrencySettings(db: D1Database): Promise<CurrencySettings> {
   const stored = await readConfig<Partial<CurrencySettings>>(db, SETTINGS_KEY)
+  const displayCurrency: DisplayCurrency = stored?.display_currency === 'CNY' ? 'CNY' : 'USD'
   const mode: CurrencyMode = stored?.mode === 'daily' || stored?.mode === 'fixed' ? stored.mode : 'latest'
   const fixedRate =
     typeof stored?.fixed_rate === 'number' && Number.isFinite(stored.fixed_rate) && stored.fixed_rate > 0
       ? stored.fixed_rate
       : null
-  return { mode, fixed_rate: fixedRate }
+  return { display_currency: displayCurrency, mode, fixed_rate: fixedRate }
 }
 
 export async function saveCurrencySettings(db: D1Database, patch: unknown): Promise<CurrencySettings> {
   const parsed = currencySettingsPatchSchema.parse(patch || {})
   const current = await readCurrencySettings(db)
   const next: CurrencySettings = {
+    display_currency: parsed.display_currency ?? current.display_currency,
     mode: parsed.mode ?? current.mode,
     fixed_rate: parsed.fixed_rate !== undefined ? parsed.fixed_rate : current.fixed_rate
   }
@@ -284,6 +290,8 @@ interface CurrencyTradeRow {
   entry_time: string
   exit_time: string | null
   return_amount: number | null
+  risk_reward_ratio: number | null
+  effective_rr: number | null
   result: string | null
   timeframe: string | null
   trade_type: string | null
@@ -293,7 +301,42 @@ interface CurrencyTradeRow {
   review: string | null
 }
 
-/** 人民币看板汇总数据：trades 的 return_amount 为折算后的 CNY 金额，附 usd_amount 原值；手数/胜率不变。 */
+function sumCents(values: number[]): number {
+  let cents = 0
+  for (const value of values) cents += Math.round(value * 100)
+  return cents / 100
+}
+
+function summarizeMoney(values: number[]) {
+  const positive = values.filter((value) => value > 0)
+  const negative = values.filter((value) => value < 0)
+  const grossProfit = sumCents(positive)
+  const negativeNet = sumCents(negative)
+  let best = 0
+  let worst = 0
+  values.forEach((value, index) => {
+    if (index === 0 || value > best) best = value
+    if (index === 0 || value < worst) worst = value
+  })
+  const net = sumCents(values)
+  return {
+    total_return: net,
+    expectancy: values.length ? round2(net / values.length) : 0,
+    gross_profit: grossProfit,
+    gross_loss: round2(Math.abs(negativeNet)),
+    best_trade: round2(best),
+    worst_trade: round2(worst),
+    avg_win: positive.length ? round2(grossProfit / positive.length) : 0,
+    avg_loss: negative.length ? round2(negativeNet / negative.length) : 0
+  }
+}
+
+/**
+ * 人民币折算汇总数据：
+ * - trades：已出结果交易按汇率折算后的 CNY 金额（附 usd_amount 原值），供收益曲线与海报使用；
+ * - overview / symbols / daily_series / day_summaries / day_trades：与原版 USD 看板各统计接口完全同口径，
+ *   笔数、胜负平、手数、RR 直接沿用原 SQL 统计，仅金额字段替换为 CNY，保证看板原版布局可无缝切换币种。
+ */
 export async function getCurrencyOverview(
   env: Pick<Bindings, 'DB' | 'FX_MCP_AUTH' | 'FX_MCP_URL'>,
   options: { refresh?: boolean; fetchImpl?: typeof fetch; nowMs?: number } = {}
@@ -301,27 +344,33 @@ export async function getCurrencyOverview(
   const settings = await readCurrencySettings(env.DB)
   const { cache, warning: cacheWarning } = await ensureRatesCache(env, settings, options)
 
-  const rows = await env.DB.prepare(
-    `SELECT id, symbol, direction, lots, entry_time, exit_time, return_amount, result,
-            timeframe, trade_type, market_cycle, patterns, exit_type, review
-     FROM trades WHERE return_amount IS NOT NULL
-     ORDER BY entry_time ASC, id ASC LIMIT 50000`
-  ).all<CurrencyTradeRow>()
+  const [rows, baseOverview, baseSymbols, dailyAvgRrRows] = await Promise.all([
+    env.DB.prepare(
+      `SELECT id, symbol, direction, lots, entry_time, exit_time, return_amount, risk_reward_ratio,
+              ${effectiveRiskRewardSql()} as effective_rr,
+              result, timeframe, trade_type, market_cycle, patterns, exit_type, review
+       FROM trades ORDER BY entry_time ASC, id ASC LIMIT 50000`
+    ).all<CurrencyTradeRow>(),
+    queryTradeOverview(env.DB),
+    querySymbolStats(env.DB),
+    env.DB.prepare(
+      `SELECT strftime('%Y-%m-%d', entry_time) as period, (${avgRiskRewardSql()}) as avg_rr
+       FROM trades WHERE entry_time IS NOT NULL AND entry_time != ''
+       GROUP BY strftime('%Y-%m-%d', entry_time)`
+    ).all<{ period: string; avg_rr: number | null }>()
+  ])
 
   const latestRate = cache.latest_rate ?? settings.fixed_rate ?? null
   const warnings: string[] = []
   if (cacheWarning && settings.mode !== 'fixed') warnings.push(cacheWarning)
 
   const fixedFallbackUsed = settings.mode === 'fixed' && settings.fixed_rate === null
-  if (fixedFallbackUsed) warnings.push('尚未填写有效固定汇率，本页暂用最新汇率显示；请填入固定汇率保存。')
+  if (fixedFallbackUsed) warnings.push('尚未填写有效固定汇率，暂用最新汇率显示；请填入固定汇率保存。')
 
-  let usdTotal = 0
-  let cnyTotal = 0
   const fallbackDateSet = new Set<string>()
-
-  const trades = (rows.results || []).map((t) => {
-    const usd = Number(t.return_amount || 0)
-    usdTotal += usd
+  const allTrades = (rows.results || []).map((t) => {
+    const hasResult = t.return_amount !== null && t.return_amount !== undefined
+    const usd = hasResult ? Number(t.return_amount) : null
     let rate: number = latestRate ?? 0
     let rateDate: string | null = cache.latest_date
 
@@ -337,20 +386,19 @@ export async function getCurrencyOverview(
       } else if (latestRate !== null) {
         rate = latestRate
         rateDate = cache.latest_date
-        fallbackDateSet.add(exitDate)
+        if (hasResult) fallbackDateSet.add(exitDate)
       } else {
         rate = 0
       }
     }
-    const cny = round2(usd * rate)
-    cnyTotal += cny
     if (settings.mode === 'latest' && latestRate === null) rateDate = null
+    const cny = usd === null ? null : round2(usd * rate)
 
     return {
       id: t.id,
       symbol: t.symbol,
       direction: t.direction,
-      lots: t.lots,
+      lots: Number(t.lots || 0),
       entry_time: t.entry_time,
       exit_time: t.exit_time,
       result: t.result,
@@ -359,12 +407,19 @@ export async function getCurrencyOverview(
       market_cycle: t.market_cycle,
       patterns: t.patterns,
       exit_type: t.exit_type,
+      risk_reward_ratio: t.risk_reward_ratio,
+      effective_rr: t.effective_rr,
       return_amount: cny,
-      usd_amount: round2(usd),
+      usd_amount: usd === null ? null : round2(usd),
       rate_used: rate,
       rate_date: rateDate
     }
   })
+
+  const trades = allTrades
+    .filter((t) => t.return_amount !== null)
+    .map((t) => ({ ...t, return_amount: Number(t.return_amount), usd_amount: Number(t.usd_amount) }))
+
   if (settings.mode === 'daily' && fallbackDateSet.size > 0) {
     warnings.push(
       `有 ${fallbackDateSet.size} 个平仓日期未取到对应历史汇率，已暂用最新汇率折算（点「刷新汇率」可重试）。`
@@ -374,14 +429,122 @@ export async function getCurrencyOverview(
     warnings.push('当前未获取到可用汇率，人民币金额暂显示为 0，请点击「刷新汇率」或在设置中填写固定汇率。')
   }
 
-  // 按 entry_time 自然日归组（与原 USD 看板 strftime('%Y-%m-%d', entry_time) 完全一致），保证同一日期 USD 合计分毫不差
-  const dayMap = new Map<
+  // 1) 原看板 overview：非金额字段直接用原 SQL 汇总（含未平仓单计数），金额字段用折算后金额汇总。
+  const settledCnyValues = trades.map((t) => t.return_amount)
+  const money = summarizeMoney(settledCnyValues)
+  const overview = {
+    total: Number(baseOverview?.total || 0),
+    wins: Number(baseOverview?.wins || 0),
+    losses: Number(baseOverview?.losses || 0),
+    breakevens: Number(baseOverview?.breakevens || 0),
+    avg_rr: baseOverview?.avg_rr === null || baseOverview?.avg_rr === undefined ? null : Number(baseOverview.avg_rr),
+    total_lots: Number(baseOverview?.total_lots || 0),
+    rr_count: Number(baseOverview?.rr_count || 0),
+    total_return: money.total_return,
+    expectancy: money.expectancy,
+    gross_profit: money.gross_profit,
+    gross_loss: money.gross_loss,
+    best_trade: money.best_trade,
+    worst_trade: money.worst_trade,
+    avg_win: money.avg_win,
+    avg_loss: money.avg_loss
+  }
+
+  // 2) 品种统计：笔数/胜数/avg_rr/排序沿用 querySymbolStats，合计盈亏替换为 CNY。
+  const symbolCnyCents = new Map<string, number>()
+  for (const t of allTrades) {
+    if (t.return_amount === null) continue
+    symbolCnyCents.set(t.symbol, (symbolCnyCents.get(t.symbol) || 0) + Math.round(t.return_amount * 100))
+  }
+  const symbols = (baseSymbols.results || []).map((row) => {
+    const item = row as Record<string, unknown>
+    return {
+      symbol: String(item.symbol || ''),
+      trades: Number(item.trades || 0),
+      wins: Number(item.wins || 0),
+      total_return: (symbolCnyCents.get(String(item.symbol || '')) || 0) / 100,
+      avg_rr: item.avg_rr === null || item.avg_rr === undefined ? null : Number(item.avg_rr)
+    }
+  })
+
+  // 3) 自然日聚合：与原 /stats/series、/stats/day 一样按 strftime('%Y-%m-%d', entry_time) 归组并包含当日全部交易。
+  const avgRrByDay = new Map<string, number | null>()
+  for (const row of dailyAvgRrRows.results || []) {
+    avgRrByDay.set(row.period, row.avg_rr === null || row.avg_rr === undefined ? null : Number(row.avg_rr))
+  }
+  const rowsByDay = new Map<string, typeof allTrades>()
+  for (const t of allTrades) {
+    const day = String(t.entry_time || '').slice(0, 10)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue
+    const list = rowsByDay.get(day)
+    if (list) list.push(t)
+    else rowsByDay.set(day, [t])
+  }
+
+  const day_summaries: Record<
+    string,
+    {
+      total: number
+      wins: number
+      losses: number
+      breakevens: number
+      total_return: number
+      total_lots: number
+      expectancy: number
+      avg_win: number
+      avg_loss: number
+      best_trade: number
+      worst_trade: number
+      avg_rr: number | null
+    }
+  > = {}
+  for (const [day, list] of rowsByDay) {
+    const amounts = list.filter((t) => t.return_amount !== null).map((t) => Number(t.return_amount))
+    const m = summarizeMoney(amounts)
+    const totalLots = Math.round(list.reduce((sum, t) => sum + Number(t.lots || 0), 0) * 100) / 100
+    day_summaries[day] = {
+      total: list.length,
+      wins: list.filter((t) => t.result === '胜').length,
+      losses: list.filter((t) => t.result === '败').length,
+      breakevens: list.filter((t) => t.result === '平').length,
+      total_return: m.total_return,
+      total_lots: totalLots,
+      expectancy: m.expectancy,
+      avg_win: m.avg_win,
+      avg_loss: m.avg_loss,
+      best_trade: m.best_trade,
+      worst_trade: m.worst_trade,
+      avg_rr: avgRrByDay.get(day) ?? null
+    }
+  }
+
+  const daily_series = Object.keys(day_summaries)
+    .sort((a, b) => b.localeCompare(a))
+    .map((day) => {
+      const summary = day_summaries[day]
+      return {
+        period: day,
+        trades: summary.total,
+        wins: summary.wins,
+        losses: summary.losses,
+        total_return: summary.total_return
+      }
+    })
+
+  const day_trades = [...allTrades].sort((a, b) => {
+    const left = String(a.entry_time || '')
+    const right = String(b.entry_time || '')
+    return left < right ? 1 : left > right ? -1 : b.id - a.id
+  })
+
+  // 汇率对账明细（设置页折叠展示）：按 entry_time 自然日归组，只统计已出结果交易，合计与收益曲线分毫不差。
+  const reconcileMap = new Map<
     string,
     {
       date: string
       trade_count: number
-      usd_net: number
-      cny_net: number
+      usd_cents: number
+      cny_cents: number
       rates: Set<number>
       lastRate: number
       wins: number
@@ -390,30 +553,30 @@ export async function getCurrencyOverview(
   >()
   for (const t of trades) {
     const day = String(t.entry_time).slice(0, 10)
-    const item = dayMap.get(day) || {
+    const item = reconcileMap.get(day) || {
       date: day,
       trade_count: 0,
-      usd_net: 0,
-      cny_net: 0,
+      usd_cents: 0,
+      cny_cents: 0,
       rates: new Set<number>(),
       lastRate: t.rate_used,
       wins: 0,
       losses: 0
     }
     item.trade_count += 1
-    item.usd_net += t.usd_amount
-    item.cny_net += t.return_amount
+    item.usd_cents += Math.round(t.usd_amount * 100)
+    item.cny_cents += Math.round(t.return_amount * 100)
     item.rates.add(t.rate_used)
     item.lastRate = t.rate_used
-    if (Number(t.return_amount) > 0) item.wins += 1
-    else if (Number(t.return_amount) < 0) item.losses += 1
-    dayMap.set(day, item)
+    if (t.return_amount > 0) item.wins += 1
+    else if (t.return_amount < 0) item.losses += 1
+    reconcileMap.set(day, item)
   }
-  const daily_reconcile = [...dayMap.values()]
+  const daily_reconcile = [...reconcileMap.values()]
     .sort((a, b) => b.date.localeCompare(a.date))
     .map((d) => {
-      const usdNet = round2(d.usd_net)
-      const cnyNet = round2(d.cny_net)
+      const usdNet = d.usd_cents / 100
+      const cnyNet = d.cny_cents / 100
       const uniformRate = settings.mode === 'fixed' ? settings.fixed_rate : latestRate
       const isUniform = settings.mode !== 'daily' && uniformRate !== null
       return {
@@ -458,6 +621,11 @@ export async function getCurrencyOverview(
       cached_days: Object.keys(cache.rates).length,
       warning: warnings.length ? warnings.join('；') : null
     },
+    overview,
+    symbols,
+    daily_series,
+    day_summaries,
+    day_trades,
     trades,
     daily_reconcile
   }

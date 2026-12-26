@@ -833,6 +833,7 @@ onMounted(load)
       :range="equityRange"
       :granularity="equityGranularity"
       :load-data="loadPosterData"
+      :currency-selectable="false"
     />
   </main>
 </template>

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 
 const PASSWORD = 'e2e-strong-password'
 const SETUP_TOKEN = 'e2e-setup-token'
@@ -13,7 +13,7 @@ test.beforeAll(async ({ request, baseURL }) => {
   }
 })
 
-async function login(page: import('@playwright/test').Page) {
+async function login(page: Page) {
   await page.goto('/login')
   await page.locator('input[type="password"]').first().fill(PASSWORD)
   await page.locator('button[type="submit"]').click()
@@ -21,131 +21,475 @@ async function login(page: import('@playwright/test').Page) {
   await page.waitForSelector('.equity-panel', { timeout: 30_000 })
 }
 
-test('数据看板 USD/CNY Tab 切换、刷新保持、三种口径切换、对账表与人民币海报导出', async ({ page }) => {
-  await login(page)
+function round2(value: number) {
+  return Math.round(value * 100) / 100
+}
 
-  // 状态化模拟后端汇率接口（按保存的 mode/fixed_rate 计算）
-  let serverMode: 'latest' | 'daily' | 'fixed' = 'latest'
-  let serverFixedRate: number | null = null
-  const baseDays = [
-    { date: '2026-12-23', usd: 100, rate: 6.7 },
-    { date: '2026-12-24', usd: -40, rate: 6.8 },
-    { date: '2026-12-25', usd: 60, rate: 6.78 }
+interface MockBaseTrade {
+  id: number
+  symbol: string
+  direction: string
+  lots: number
+  entry_time: string
+  exit_time: string | null
+  usd: number | null
+  result: string | null
+  dailyRate: number
+}
+
+/**
+ * 页面级接口模拟：让 USD 原看板与 CNY 折算返回同一批交易，验证原版看板组件直接复用与数值折算。
+ * 所有状态只保存在当前测试闭包中，不污染本地 E2E 数据库。
+ */
+async function installMockRoutes(page: Page) {
+  const ym = new Date().toISOString().slice(0, 7)
+  const localYm = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`
+  const month = localYm || ym
+  const d1 = `${month}-05`
+  const d2 = `${month}-06`
+  const d3 = `${month}-07`
+
+  const baseTrades: MockBaseTrade[] = [
+    {
+      id: 1,
+      symbol: 'XAUUSD',
+      direction: '多',
+      lots: 0.1,
+      entry_time: `${d1} 10:00:00`,
+      exit_time: `${d1} 10:30:00`,
+      usd: 100,
+      result: '胜',
+      dailyRate: 6.7
+    },
+    {
+      id: 2,
+      symbol: 'XAUUSD',
+      direction: '空',
+      lots: 0.1,
+      entry_time: `${d2} 11:00:00`,
+      exit_time: `${d2} 11:20:00`,
+      usd: -40,
+      result: '败',
+      dailyRate: 6.8
+    },
+    {
+      id: 3,
+      symbol: 'EURUSD',
+      direction: '多',
+      lots: 0.1,
+      entry_time: `${d3} 09:00:00`,
+      exit_time: `${d3} 09:20:00`,
+      usd: 60,
+      result: '胜',
+      dailyRate: 6.78
+    },
+    {
+      id: 4,
+      symbol: 'EURUSD',
+      direction: '多',
+      lots: 0.1,
+      entry_time: `${d3} 15:00:00`,
+      exit_time: null,
+      usd: null,
+      result: null,
+      dailyRate: 7.0
+    }
   ]
+
+  const serverSettings: {
+    display_currency: 'USD' | 'CNY'
+    mode: 'latest' | 'daily' | 'fixed'
+    fixed_rate: number | null
+  } = {
+    display_currency: 'USD',
+    mode: 'latest',
+    fixed_rate: null
+  }
+
+  const summaryOf = (rows: Array<{ return_amount: number | null; result: string | null; lots: number }>) => {
+    const settled = rows.filter((r) => r.return_amount !== null).map((r) => Number(r.return_amount))
+    const pos = settled.filter((v) => v > 0)
+    const neg = settled.filter((v) => v < 0)
+    const sum = round2(settled.reduce((s, v) => s + v, 0))
+    return {
+      total: rows.length,
+      wins: rows.filter((r) => r.result === '胜').length,
+      losses: rows.filter((r) => r.result === '败').length,
+      breakevens: rows.filter((r) => r.result === '平').length,
+      avg_rr: 2.5,
+      rr_count: 3,
+      total_lots: round2(rows.reduce((s, r) => s + Number(r.lots || 0), 0)),
+      total_return: sum,
+      expectancy: settled.length ? round2(sum / settled.length) : 0,
+      gross_profit: round2(pos.reduce((s, v) => s + v, 0)),
+      gross_loss: round2(Math.abs(neg.reduce((s, v) => s + v, 0))),
+      best_trade: settled.length ? Math.max(...settled) : 0,
+      worst_trade: settled.length ? Math.min(...settled) : 0,
+      avg_win: pos.length ? round2(pos.reduce((s, v) => s + v, 0) / pos.length) : 0,
+      avg_loss: neg.length ? round2(neg.reduce((s, v) => s + v, 0) / neg.length) : 0
+    }
+  }
+
+  const buildCurrencyPayload = () => {
+    const latestRate = 7.0
+    const converted = baseTrades.map((t) => {
+      const rate =
+        serverSettings.mode === 'fixed' && serverSettings.fixed_rate !== null
+          ? serverSettings.fixed_rate
+          : serverSettings.mode === 'daily'
+            ? t.dailyRate
+            : latestRate
+      const cny = t.usd === null ? null : round2(t.usd * rate)
+      return {
+        ...t,
+        return_amount: cny,
+        usd_amount: t.usd,
+        rate_used: rate,
+        rate_date: serverSettings.mode === 'fixed' ? null : t.entry_time.slice(0, 10),
+        timeframe: 'M15',
+        trade_type: '趋势',
+        market_cycle: '上升',
+        patterns: '突破',
+        risk_reward_ratio: 2.5,
+        effective_rr: 2.5
+      }
+    })
+    const settled = converted
+      .filter((t) => t.return_amount !== null)
+      .map((t) => ({ ...t, return_amount: Number(t.return_amount), usd_amount: Number(t.usd_amount) }))
+
+    const daySummaries: Record<string, ReturnType<typeof summaryOf>> = {}
+    for (const day of [d1, d2, d3]) {
+      const dayRows = converted.filter((t) => t.entry_time.startsWith(day))
+      daySummaries[day] = summaryOf(dayRows)
+    }
+
+    const dailySeries = Object.keys(daySummaries)
+      .sort((a, b) => b.localeCompare(a))
+      .map((day) => {
+        const s = daySummaries[day]
+        return { period: day, trades: s.total, wins: s.wins, losses: s.losses, total_return: s.total_return }
+      })
+
+    const reconcileDays = new Map<string, { usd: number; cny: number; count: number; wins: number; losses: number }>()
+    for (const t of settled) {
+      const day = t.entry_time.slice(0, 10)
+      const item = reconcileDays.get(day) || { usd: 0, cny: 0, count: 0, wins: 0, losses: 0 }
+      item.usd += t.usd_amount
+      item.cny += t.return_amount
+      item.count += 1
+      if (t.return_amount > 0) item.wins += 1
+      else if (t.return_amount < 0) item.losses += 1
+      reconcileDays.set(day, item)
+    }
+    const dailyReconcile = [...reconcileDays.entries()]
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([date, v]) => ({
+        date,
+        trade_count: v.count,
+        usd_net: round2(v.usd),
+        cny_net: round2(v.cny),
+        rate_avg:
+          serverSettings.mode === 'daily'
+            ? round2((v.cny / v.usd) * 10000) / 10000
+            : serverSettings.mode === 'fixed' && serverSettings.fixed_rate
+              ? serverSettings.fixed_rate
+              : latestRate,
+        mixed: serverSettings.mode === 'daily',
+        wins: v.wins,
+        losses: v.losses
+      }))
+
+    const symbols = [
+      {
+        symbol: 'XAUUSD',
+        trades: 2,
+        wins: 1,
+        total_return: settled.filter((t) => t.symbol === 'XAUUSD').reduce((s, t) => s + t.return_amount, 0),
+        avg_rr: 2.5
+      },
+      {
+        symbol: 'EURUSD',
+        trades: 2,
+        wins: 1,
+        total_return: round2(settled.filter((t) => t.symbol === 'EURUSD').reduce((s, t) => s + t.return_amount, 0)),
+        avg_rr: 2.5
+      }
+    ].map((s) => ({ ...s, total_return: round2(s.total_return) }))
+
+    const effectiveRate =
+      serverSettings.mode === 'fixed' && serverSettings.fixed_rate !== null ? serverSettings.fixed_rate : latestRate
+
+    return {
+      settings: { ...serverSettings },
+      rate_info: {
+        mode: serverSettings.mode,
+        effective_rate: effectiveRate,
+        source: serverSettings.mode === 'fixed' ? 'manual' : 'fx_mcp',
+        source_label:
+          serverSettings.mode === 'fixed'
+            ? '手动固定汇率'
+            : serverSettings.mode === 'daily'
+              ? '按平仓日历史汇率（USD/CNH 离岸日线收盘）'
+              : '最新汇率（FX USD/CNH 离岸人民币）',
+        rate_date: serverSettings.mode === 'fixed' ? null : '2026-12-26',
+        fetched_at: '2026-12-26 20:30:00',
+        cached_days: 60,
+        warning: null
+      },
+      overview: summaryOf(converted),
+      symbols,
+      daily_series: dailySeries,
+      day_summaries: daySummaries,
+      day_trades: [...converted].sort((a, b) => b.entry_time.localeCompare(a.entry_time) || b.id - a.id),
+      trades: settled,
+      daily_reconcile: dailyReconcile
+    }
+  }
+
   await page.route('**/api/currency/settings', async (route) => {
-    if (route.request().method() !== 'PUT') return route.fallback()
-    const body = route.request().postDataJSON() as { mode?: typeof serverMode; fixed_rate?: number }
-    if (body.mode) serverMode = body.mode
-    if (body.fixed_rate !== undefined) serverFixedRate = body.fixed_rate
+    if (route.request().method() === 'PUT') {
+      const patch = route.request().postDataJSON() as Partial<typeof serverSettings>
+      if (patch.display_currency === 'USD' || patch.display_currency === 'CNY') {
+        serverSettings.display_currency = patch.display_currency
+      }
+      if (patch.mode) serverSettings.mode = patch.mode
+      if (patch.fixed_rate !== undefined) serverSettings.fixed_rate = patch.fixed_rate
+    }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ settings: { mode: serverMode, fixed_rate: serverFixedRate } })
+      body: JSON.stringify({ settings: { ...serverSettings } })
     })
   })
 
   await page.route('**/api/currency/overview**', async (route) => {
-    const trades: any[] = []
-    const daily = baseDays.map((d, idx) => {
-      const rate = serverMode === 'fixed' && serverFixedRate ? serverFixedRate : serverMode === 'daily' ? d.rate : 7.0
-      const cny = Math.round(d.usd * rate * 100) / 100
-      trades.push({
-        id: idx + 1,
-        symbol: 'XAUUSD',
-        direction: d.usd >= 0 ? '多' : '空',
-        lots: 0.1,
-        entry_time: `${d.date} 10:00:00`,
-        exit_time: `${d.date} 10:30:00`,
-        return_amount: cny,
-        usd_amount: d.usd,
-        rate_used: rate,
-        rate_date: d.date,
-        result: d.usd >= 0 ? '胜' : '负'
-      })
-      return {
-        date: d.date,
-        trade_count: 1,
-        usd_net: d.usd,
-        cny_net: cny,
-        rate_avg: rate,
-        mixed: false,
-        wins: d.usd > 0 ? 1 : 0,
-        losses: d.usd < 0 ? 1 : 0
-      }
-    })
-    const totalCny = Math.round(daily.reduce((s, x) => s + x.cny_net, 0) * 100) / 100
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({
-        settings: { mode: serverMode, fixed_rate: serverFixedRate },
-        rate_info: {
-          mode: serverMode,
-          effective_rate: serverMode === 'fixed' && serverFixedRate ? serverFixedRate : 7.0,
-          source: serverMode === 'fixed' ? 'manual' : 'fx_mcp',
-          source_label: serverMode === 'fixed' ? '手动固定汇率' : '最新汇率（FX USD/CNH 离岸人民币）',
-          rate_date: '2026-12-26',
-          fetched_at: '2026-12-26 20:30:00',
-          cached_days: 30,
-          warning: null
-        },
-        trades,
-        daily_reconcile: daily.reverse(),
-        meta_total_cny: totalCny
-      })
+      body: JSON.stringify(buildCurrencyPayload())
     })
   })
 
-  await page.goto('/dashboard?currency=cny', { waitUntil: 'networkidle' })
-  const panel = page.locator('.cny-dashboard-panel')
-  await expect(panel).toBeVisible()
-  await expect(page.locator('.currency-tab-btn.cny-tab')).toHaveAttribute('aria-selected', 'true')
-
-  // 固定六项导航未被破坏：桌面侧边导航链接数仍为 6
-  const navCount = await page.locator('.mobile-tabbar > button, .mobile-tabbar > a').count()
-  expect(navCount).toBe(6)
-
-  // 默认口径 latest=7.0：USD 净盈亏 120 → CNY 840
-  await expect(panel.locator('.cny-kpi-grid .metric-card').first()).toContainText('+¥840.00')
-  await expect(panel.locator('.cny-kpi-grid .metric-card').first()).toContainText('+120.00 USD')
-  await expect(page.locator('.cny-reconcile-table tfoot')).toContainText('+¥840.00')
-
-  // 切换「按平仓日历史汇率」：100*6.7 + (-40)*6.8 + 60*6.78 = 670 - 272 + 406.8 = 804.8
-  await page.getByRole('button', { name: '按平仓日历史汇率' }).click()
-  await expect(panel.locator('.cny-kpi-grid .metric-card').first()).toContainText('+¥804.80')
-  expect(page.url()).toContain('currency=cny')
-
-  // 切换「手动固定汇率」并填入 7.5：120 * 7.5 = 900
-  await page.getByRole('button', { name: '手动固定汇率' }).click()
-  await page.locator('.cny-fixed-input').fill('7.5')
-  await page.getByRole('button', { name: '应用固定汇率' }).click()
-  await expect(panel.locator('.cny-kpi-grid .metric-card').first()).toContainText('+¥900.00')
-
-  // 刷新网页仍停留在人民币看板
-  await page.reload({ waitUntil: 'networkidle' })
-  await expect(page.locator('.cny-dashboard-panel')).toBeVisible()
-  await expect(page.locator('.currency-tab-btn.cny-tab')).toHaveAttribute('aria-selected', 'true')
-
-  // 下载人民币报告：预览生成并下载成功，且不请求私有 USD 统计接口
-  const usdPosterRequests: string[] = []
-  page.on('request', (req) => {
-    if (req.url().includes('/api/stats/series')) usdPosterRequests.push(req.url())
+  // 原 USD 看板接口使用同一批基础交易，验证 USD 原币显示精确还原。
+  await page.route('**/api/stats/**', async (route) => {
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    const usdRows = baseTrades.map((t) => ({
+      id: t.id,
+      symbol: t.symbol,
+      direction: t.direction,
+      lots: t.lots,
+      entry_time: t.entry_time,
+      exit_time: t.exit_time,
+      return_amount: t.usd,
+      result: t.result,
+      timeframe: 'M15',
+      exit_type: '止盈',
+      risk_reward_ratio: 2.5,
+      effective_rr: 2.5,
+      trade_type: '趋势',
+      market_cycle: '上升',
+      patterns: '突破'
+    }))
+    let body: unknown
+    if (path.endsWith('/stats/overview')) {
+      body = summaryOf(usdRows)
+    } else if (path.endsWith('/stats/symbols')) {
+      body = [
+        { symbol: 'XAUUSD', trades: 2, wins: 1, total_return: 60, avg_rr: 2.5 },
+        { symbol: 'EURUSD', trades: 2, wins: 1, total_return: 60, avg_rr: 2.5 }
+      ]
+    } else if (path.endsWith('/stats/series')) {
+      const from = url.searchParams.get('from') || ''
+      const to = url.searchParams.get('to') || '9999-12-31'
+      const byDay = new Map<string, typeof usdRows>()
+      for (const r of usdRows) {
+        const day = r.entry_time.slice(0, 10)
+        if (day < from || day >= to) continue
+        byDay.set(day, [...(byDay.get(day) || []), r])
+      }
+      const series = [...byDay.entries()]
+        .sort((a, b) => b[0].localeCompare(a[0]))
+        .map(([period, list]) => {
+          const s = summaryOf(list)
+          return { period, trades: s.total, wins: s.wins, losses: s.losses, total_return: s.total_return }
+        })
+      body = { granularity: 'day', series }
+    } else if (path.endsWith('/stats/equity')) {
+      body = { trades: usdRows.filter((r) => r.return_amount !== null) }
+    } else if (path.endsWith('/stats/day')) {
+      const date = url.searchParams.get('date') || ''
+      const list = usdRows.filter((r) => r.entry_time.startsWith(date))
+      body = { date, summary: summaryOf(list), trades: list }
+    } else {
+      await route.fallback()
+      return
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
   })
-  await page.locator('.cny-export-btn').click()
-  const dlg = page.locator('.dashboard-image-dialog')
-  await expect(dlg).toBeVisible()
-  await dlg.locator('.export-preview-img').waitFor({ state: 'visible', timeout: 30_000 })
-  await dlg.locator('.poster-preview-stage[data-syncing="0"]').waitFor({ state: 'attached', timeout: 30_000 })
-  expect(usdPosterRequests).toEqual([])
-  const dlPromise = page.waitForEvent('download', { timeout: 60_000 })
-  await dlg.getByRole('button', { name: '下载高清 PNG' }).click()
-  expect((await dlPromise).suggestedFilename()).toMatch(/\.png$/)
 
-  // 手机端无横向溢出检查
-  const mobilePage = await page.context().newPage()
-  await mobilePage.setViewportSize({ width: 390, height: 844 })
-  await mobilePage.goto('/dashboard?currency=cny', { waitUntil: 'networkidle' })
-  await expect(mobilePage.locator('.cny-dashboard-panel')).toBeVisible()
-  const overflow = await mobilePage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-  expect(overflow).toBeLessThanOrEqual(1)
+  return { serverSettings }
+}
+
+test('设置里切换 USD/CNY：看板始终复用原版结构与组件，汇率口径与对账表收在设置页', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 900 })
+  const { serverSettings } = await installMockRoutes(page)
+  await login(page)
+
+  // 1. 默认 USD：原版看板结构，无顶部 Tab、无独立 CNY 面板、无对账表。
+  await expect(page.locator('.page-head h1')).toHaveText('数据看板')
+  await expect(page.locator('.currency-tab-btn')).toHaveCount(0)
+  await expect(page.locator('.dashboard-currency-tabs')).toHaveCount(0)
+  await expect(page.locator('.cny-dashboard-panel')).toHaveCount(0)
+  await expect(page.locator('.cny-kpi-grid')).toHaveCount(0)
+  await expect(page.locator('.metric-grid .metric-card')).toHaveCount(7)
+  await expect(page.locator('.metric-card').first().locator('.metric-value')).toHaveText('+120.00')
+  await expect(page.locator('.equity-panel')).toBeVisible()
+  await expect(page.locator('.calendar-panel')).toBeVisible()
+  await expect(page.locator('.symbols-panel')).toBeVisible()
+  await expect(page.locator('.analysis-wrap')).toBeVisible()
+  expect(await page.locator('.mobile-tabbar > button').count()).toBe(6)
+
+  // 2. 从设置首页进入「币种与汇率」；对账表默认折叠、可展开。
+  await page.goto('/settings', { waitUntil: 'networkidle' })
+  await page.locator('.settings-home-card').filter({ hasText: '币种与汇率' }).click()
+  await expect(page).toHaveURL(/\/settings\/currency$/)
+  await expect(page.locator('.settings-logout')).toHaveCount(0)
+  await expect(page.locator('.currency-cny-btn')).toBeVisible()
+  await expect(page.locator('.currency-reconcile-table')).toHaveCount(0)
+  await page.locator('.reconcile-toggle-btn').click()
+  await expect(page.locator('.currency-reconcile-table')).toBeVisible()
+  await expect(page.locator('.currency-reconcile-table tfoot')).toContainText('+¥840.00')
+  await expect(page.locator('.currency-reconcile-table tfoot')).toContainText('+120.00')
+
+  // 3. 设置切到 CNY：跳回数据看板后 URL 无 currency 参数，全部原版组件原样保留，数值折算为 CNY。
+  await page.locator('.currency-cny-btn').click()
+  await expect(page.locator('.currency-cny-btn')).toHaveAttribute('aria-checked', 'true')
+  await page.locator('.open-dashboard-btn').click()
+  await expect(page).toHaveURL(/\/dashboard$/)
+  await expect(page.locator('.currency-tab-btn')).toHaveCount(0)
+  await expect(page.locator('.cny-dashboard-panel')).toHaveCount(0)
+  await expect(page.locator('.metric-grid .metric-card')).toHaveCount(7)
+  await expect(page.locator('.metric-card').first().locator('.metric-value')).toHaveText('+840.00')
+  await expect(page.locator('.page-head p')).toContainText('人民币 CNY')
+  await expect(page.locator('.equity-panel')).toBeVisible()
+  await expect(page.locator('.calendar-panel')).toBeVisible()
+  await expect(page.locator('.symbols-panel')).toBeVisible()
+  await expect(page.locator('.analysis-wrap')).toBeVisible()
+
+  // 日历格子金额与原版当日弹窗都用折算后金额，当日总笔数包含未出结果交易（与原口径一致）。
+  const dayCell = page.locator('.calendar-day').filter({ hasText: '+700.00' }).first()
+  await expect(dayCell).toBeVisible()
+  await dayCell.click()
+  await expect(page.locator('.day-modal')).toBeVisible()
+  await expect(page.locator('.day-modal .day-stats')).toContainText('+700.00')
+  await expect(page.locator('.day-modal .day-trade')).toHaveCount(1)
+  await expect(page.locator('.day-modal .day-trade').first()).toContainText('+700.00')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.day-modal')).toBeHidden()
+
+  // 4. 设置切汇率口径：按平仓日历史汇率 100*6.7 + (-40)*6.8 + 60*6.78 = 804.8；刷新保持。
+  await page.goto('/settings/currency', { waitUntil: 'networkidle' })
+  await page.locator('.currency-mode-btn[data-mode="daily"]').click()
+  await expect(page.locator('.currency-mode-btn[data-mode="daily"]')).toHaveAttribute('aria-checked', 'true')
+  expect(serverSettings.mode).toBe('daily')
+  await page.goto('/dashboard', { waitUntil: 'networkidle' })
+  await expect(page.locator('.metric-card').first().locator('.metric-value')).toHaveText('+804.80')
+  await page.reload({ waitUntil: 'networkidle' })
+  await expect(page.locator('.metric-card').first().locator('.metric-value')).toHaveText('+804.80')
+  await expect(page).toHaveURL(/\/dashboard$/)
+
+  // 5. 手动固定汇率 7.5 → 120 * 7.5 = 900。
+  await page.goto('/settings/currency', { waitUntil: 'networkidle' })
+  await page.locator('.currency-mode-btn[data-mode="fixed"]').click()
+  await expect(page.locator('.fixed-rate-input input')).toBeVisible()
+  await page.locator('.fixed-rate-input input').fill('7.5')
+  await page.locator('.save-fixed-rate-btn').click()
+  await expect(page.locator('.currency-mode-btn[data-mode="fixed"]')).toHaveAttribute('aria-checked', 'true')
+  await expect(page.locator('.fx-rate-card')).toContainText('7.5000')
+  await page.goto('/dashboard', { waitUntil: 'networkidle' })
+  await expect(page.locator('.metric-card').first().locator('.metric-value')).toHaveText('+900.00')
+
+  // 6. 切回 USD：原版美元数值与原版副标题原样恢复。
+  await page.goto('/settings/currency', { waitUntil: 'networkidle' })
+  await page.locator('.currency-usd-btn').click()
+  await expect(page.locator('.currency-usd-btn')).toHaveAttribute('aria-checked', 'true')
+  await page.goto('/dashboard', { waitUntil: 'networkidle' })
+  await expect(page.locator('.metric-card').first().locator('.metric-value')).toHaveText('+120.00')
+  await expect(page.locator('.page-head p')).toHaveText('交易绩效、收益曲线、盈亏日历与复盘洞察')
+
+  // 7. 手机端设置页（含展开的宽表格滚动容器）与看板均无页面级横向溢出。
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/settings/currency', { waitUntil: 'networkidle' })
+  await page.locator('.reconcile-toggle-btn').click()
+  await expect(page.locator('.currency-reconcile-table')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
+  await page.goto('/dashboard', { waitUntil: 'networkidle' })
+  await expect(page.locator('.equity-panel')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
+})
+
+test('下载图片弹窗内可独立选择 USD 或 CNY：默认跟随设置、实时预览切换、导出互不影响看板设置', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 900 })
+  const { serverSettings } = await installMockRoutes(page)
+  serverSettings.display_currency = 'CNY'
+  serverSettings.mode = 'latest'
+
+  let cnyOverviewRequests = 0
+  let usdEquityRequests = 0
+  page.on('request', (req) => {
+    if (req.url().includes('/api/currency/overview')) cnyOverviewRequests += 1
+    if (req.url().includes('/api/stats/equity')) usdEquityRequests += 1
+  })
+
+  await login(page)
+  await page.goto('/journal', { waitUntil: 'networkidle' })
+  await page.getByRole('button', { name: '下载图片' }).click()
+  await page.locator('.n-dropdown-option').filter({ hasText: '收益曲线（PNG）' }).click()
+
+  const dialog = page.locator('.dashboard-image-dialog')
+  await expect(dialog).toBeVisible()
+  const picker = dialog.locator('.poster-currency-picker')
+  await expect(picker).toBeVisible()
+  const usdBtn = dialog.locator('.poster-currency-btn.usd')
+  const cnyBtn = dialog.locator('.poster-currency-btn.cny')
+  const stage = dialog.locator('.poster-preview-stage')
+
+  // 未手动选过报告币种时，跟随设置中的看板币种 CNY。
+  await expect(cnyBtn).toHaveAttribute('aria-checked', 'true', { timeout: 15_000 })
+  await expect(dialog.locator('.poster-capital-field')).toContainText('CNY')
+  await expect(stage).toHaveAttribute('data-syncing', '0', { timeout: 30_000 })
+  await expect(dialog.locator('.export-preview-img')).toBeVisible()
+  expect(cnyOverviewRequests).toBeGreaterThan(0)
+
+  // CNY 报告下载：文件名带 -CNY 标识。
+  const cnyDownloadPromise = page.waitForEvent('download', { timeout: 60_000 })
+  await dialog.getByRole('button', { name: '下载高清 PNG' }).click()
+  const cnyFilename = (await cnyDownloadPromise).suggestedFilename()
+  expect(cnyFilename).toContain('-CNY-')
+  expect(cnyFilename.endsWith('.png')).toBe(true)
+
+  // 同一弹窗内切换到 USD：实时预览平滑更新，不再拉取 CNY 接口，文件名不带 -CNY。
+  const cnyCallsBeforeUsd = cnyOverviewRequests
+  await usdBtn.click()
+  await expect(usdBtn).toHaveAttribute('aria-checked', 'true')
+  await expect(dialog.locator('.poster-capital-field')).toContainText('USD')
+  await expect(stage).toHaveAttribute('data-syncing', '1')
+  await expect(stage).toHaveAttribute('data-syncing', '0', { timeout: 30_000 })
+  expect(usdEquityRequests).toBeGreaterThan(0)
+  expect(cnyOverviewRequests).toBe(cnyCallsBeforeUsd)
+
+  const usdDownloadPromise = page.waitForEvent('download', { timeout: 60_000 })
+  await dialog.getByRole('button', { name: '下载高清 PNG' }).click()
+  const usdFilename = (await usdDownloadPromise).suggestedFilename()
+  expect(usdFilename).not.toContain('-CNY')
+  expect(usdFilename).toMatch(/^收益曲线-.*\.png$/)
+
+  // 弹窗内选择 USD 不改动设置里的看板币种（仍为 CNY），也不跳转离开当前页面。
+  expect(serverSettings.display_currency).toBe('CNY')
+  expect(page.url()).toMatch(/\/journal$/)
+  await expect(page.locator('.poster-offscreen-host')).toHaveCount(0)
+  await dialog.locator('.poster-dialog-actions').getByRole('button', { name: '关闭' }).click()
+  await expect(dialog).toBeHidden()
 })

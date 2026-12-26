@@ -266,6 +266,8 @@ test('公开分享页免登录可查看、分页加载日志、查看当天详�
     await page.locator('.n-dropdown-option').filter({ hasText: '盈亏日历（PNG）' }).click()
     const dialog = page.locator('.dashboard-image-dialog')
     await expect(dialog).toBeVisible()
+    // 公开分享页免登录、不暴露私有汇率接口，只导出 USD 报告，不显示币种选择器。
+    await expect(dialog.locator('.poster-currency-picker')).toHaveCount(0)
     await selectCalendarMonths(dialog, [prev.label])
     await dialog.locator('.poster-preview-stage[data-syncing="0"]').waitFor({ state: 'attached', timeout: 30_000 })
     const download = page.waitForEvent('download')
@@ -503,7 +505,7 @@ test('手机底部导航为看板/日志/纪律/图床/设置/MCP，退出登录
     await expect(page.locator('.settings-logout').getByRole('button', { name: '退出登录' })).toBeVisible()
 
     // 退出登录卡片只在设置首页底部出现，账户安全、数据备份与选项分类等子页面均不显示。
-    for (const section of ['account', 'backup', 'timeframe', 'system', 'discipline']) {
+    for (const section of ['account', 'backup', 'currency', 'timeframe', 'system', 'discipline']) {
       await page.goto(`/settings/${section}`)
       await expect(page.locator('.settings-logout')).toHaveCount(0)
     }

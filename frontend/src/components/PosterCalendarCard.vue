@@ -186,7 +186,9 @@ function toneColor(value: number | null | undefined): string {
       <div>
         <h3 :style="{ color: t.text }">{{ monthTitle }} · 盈亏日历</h3>
         <p :style="{ color: t.muted }">
-          按开仓日期汇总，色阶越深代表当日盈亏幅度越大{{ currencySymbol ? `（金额单位：${currencySymbol}）` : '' }}
+          按开仓日期汇总，色阶越深代表当日盈亏幅度越大{{
+            currencySymbol ? `（金额单位：${currencySymbol === '¥' ? '人民币 ' : ''}${currencySymbol}）` : ''
+          }}
         </p>
       </div>
       <div class="poster-scale-legend">

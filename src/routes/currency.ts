@@ -1,12 +1,17 @@
 import type { Hono } from 'hono'
 import type { AppEnv } from '../app-types'
 import { z } from 'zod'
-import { currencySettingsPatchSchema, getCurrencyOverview, saveCurrencySettings } from '../services/currency'
+import {
+  currencySettingsPatchSchema,
+  getCurrencyOverview,
+  readCurrencySettings,
+  saveCurrencySettings
+} from '../services/currency'
 
 export function registerCurrencyRoutes(app: Hono<AppEnv>): void {
   // 挂在 registerAuthRoutes 的 app.use('/api/*') 之后，自动要求登录鉴权（公开分享页不可访问）。
   app.get('/api/currency/settings', async (context) => {
-    return context.json({ settings: await (await import('../services/currency')).readCurrencySettings(context.env.DB) })
+    return context.json({ settings: await readCurrencySettings(context.env.DB) })
   })
 
   app.put('/api/currency/settings', async (context) => {

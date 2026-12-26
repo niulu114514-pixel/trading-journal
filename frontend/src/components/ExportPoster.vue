@@ -248,13 +248,18 @@ const chart = computed(() => {
       highMark = {
         x: xs[hiIdx],
         y: y(points[hiIdx].value),
-        label: formatSigned(points[hiIdx].value),
+        label: props.options.currencySymbol ? moneyText(points[hiIdx].value) : formatSigned(points[hiIdx].value),
         above: true
       }
     }
     if (loIdx !== 0 && loIdx !== count - 1 && points[loIdx].value < 0 && xs[loIdx] < rightGuard) {
       if (!highMark || Math.abs(xs[loIdx] - highMark.x) > 110) {
-        lowMark = { x: xs[loIdx], y: y(points[loIdx].value), label: formatSigned(points[loIdx].value), above: false }
+        lowMark = {
+          x: xs[loIdx],
+          y: y(points[loIdx].value),
+          label: props.options.currencySymbol ? moneyText(points[loIdx].value) : formatSigned(points[loIdx].value),
+          above: false
+        }
       }
     }
   }
@@ -503,6 +508,13 @@ const overviewKpis = computed(() => {
               :style="{ background: t.accentSoft, borderColor: t.accentSoft, color: t.accent }"
             >
               金额单位：人民币 CNY（{{ options.currencySymbol }}）
+            </span>
+            <span
+              v-if="data.rateLabel"
+              class="poster-chip"
+              :style="{ background: t.softBg, borderColor: t.borderSoft, color: t.text2 }"
+            >
+              {{ data.rateLabel }}
             </span>
             <span class="poster-chip" :style="{ background: t.softBg, borderColor: t.borderSoft, color: t.muted }">
               生成于 {{ generatedAt }}（北京时间）

@@ -861,6 +861,7 @@ onMounted(async () => {
       :kind="imageKind"
       :months="calendarMonths"
       :month="calendarMonths[0]"
+      currency-selectable
     />
     <DailyChartAutoModal v-model:show="showAutoChart" :default-date="dailyChartDate" @saved="onAutoChartSaved" />
     <ImageLightbox v-model:show="showChartLightbox" :images="chartLightboxImages" :start-index="chartLightboxIndex" />

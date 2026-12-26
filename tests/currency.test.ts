@@ -204,10 +204,78 @@ describe('currency service (USD -> CNY conversion & caching)', () => {
     expect(ok.status).toBe(200)
     const get = await SELF.fetch('https://example.com/api/currency/settings', { headers })
     expect((await get.json<any>()).settings.mode).toBe('latest')
+
+    const cny = await SELF.fetch('https://example.com/api/currency/settings', {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ display_currency: 'CNY' })
+    })
+    expect(cny.status).toBe(200)
+    const saved = (await cny.json<any>()).settings
+    expect(saved.display_currency).toBe('CNY')
+    expect(saved.mode).toBe('latest')
+
+    const badCurrency = await SELF.fetch('https://example.com/api/currency/settings', {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ display_currency: 'EUR' })
+    })
+    expect(badCurrency.status).toBe(400)
+  })
+
+  it('produces original-dashboard-compatible CNY overview, symbols, daily series and day summaries', async () => {
+    const { fetchImpl } = mockFetchWithFx([{ date: '2026-12-26', close: 7 }])
+    await saveCurrencySettings(env.DB, { display_currency: 'CNY', mode: 'latest' })
+    await insertSettledTrade('2026-12-24', '10:00:00', '2026-12-24 10:30:00', 100)
+    await insertSettledTrade('2026-12-24', '11:00:00', '2026-12-24 11:20:00', -40)
+    await insertSettledTrade('2026-12-25', '09:00:00', '2026-12-25 09:20:00', 60)
+    // 未出结果交易：计入原看板笔数与日历笔数，但不计入金额均值、不进收益曲线。
+    await env.DB.prepare(
+      "INSERT INTO trades (symbol,direction,entry_time,lots,entry_price,return_amount,result) VALUES ('XAUUSD','多','2026-12-25 12:00:00',0.2,3600,NULL,NULL)"
+    ).run()
+
+    const res = await getCurrencyOverview({ ...(env as any), FX_MCP_AUTH: 'Basic test-auth' } as never, {
+      fetchImpl,
+      nowMs: Date.parse('2026-12-26T02:00:00Z')
+    })
+
+    expect(res.settings.display_currency).toBe('CNY')
+    expect(res.overview).toMatchObject({
+      total: 4,
+      total_return: 840, // (100 - 40 + 60) * 7
+      expectancy: 280, // 3 笔已出结果交易均值
+      gross_profit: 1120,
+      gross_loss: 280,
+      best_trade: 700,
+      worst_trade: -280,
+      total_lots: 0.5
+    })
+    expect(res.trades).toHaveLength(3)
+    expect(res.symbols).toHaveLength(1)
+    expect(res.symbols[0]).toMatchObject({ symbol: 'XAUUSD', trades: 4, total_return: 840 })
+    expect(res.daily_series.map((d) => [d.period, d.trades, d.total_return])).toEqual([
+      ['2026-12-25', 2, 420],
+      ['2026-12-24', 2, 420]
+    ])
+    expect(res.day_summaries['2026-12-25']).toMatchObject({
+      total: 2,
+      wins: 1,
+      total_return: 420,
+      expectancy: 420,
+      total_lots: 0.3
+    })
+    expect(res.day_trades).toHaveLength(4)
+    expect(res.day_trades[0].return_amount).toBeNull() // 12-25 12:00 未出结果单排在最新
+    expect(res.day_trades.some((t) => t.return_amount !== null)).toBe(true)
   })
 })
 
-import { computeCurrencyKpis, computeCnySymbolRows, formatCny } from '../frontend/src/lib/currency'
+import {
+  computeCurrencyKpis,
+  computeCnySymbolRows,
+  currencyRateSummaryLabel,
+  formatCny
+} from '../frontend/src/lib/currency'
 
 describe('currency frontend pure helpers', () => {
   it('computeCurrencyKpis keeps winRate/profitFactor/lots unchanged under uniform rate and computes CNY vs USD', () => {
@@ -262,5 +330,25 @@ describe('currency frontend pure helpers', () => {
     expect(rows[0].symbol).toBe('XAUUSD')
     expect(rows[0].netCny).toBe(350) // (100 - 50) * 7
     expect(rows[0].netUsd).toBe(50)
+  })
+
+  it('currencyRateSummaryLabel describes uniform, historical and fixed FX basis for CNY posters', () => {
+    const base = {
+      source: 'fx_mcp',
+      source_label: '最新汇率',
+      rate_date: '2026-12-26',
+      fetched_at: null,
+      cached_days: 30,
+      warning: null
+    }
+    expect(currencyRateSummaryLabel({ ...base, mode: 'latest', effective_rate: 6.68467 })).toBe(
+      '参考汇率 1 USD ≈ 6.6847 CNY'
+    )
+    expect(currencyRateSummaryLabel({ ...base, mode: 'daily', effective_rate: 6.7 })).toBe(
+      '汇率口径：按平仓日历史汇率折算'
+    )
+    expect(currencyRateSummaryLabel({ ...base, mode: 'fixed', effective_rate: 7.5 })).toBe(
+      '固定汇率 1 USD = 7.5000 CNY'
+    )
   })
 })
