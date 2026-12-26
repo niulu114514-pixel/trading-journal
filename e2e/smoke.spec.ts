@@ -487,12 +487,14 @@ test('手机底部导航为看板/日志/纪律/图床/设置/MCP，退出登录
     await expect(page.locator('.settings-logout')).toBeVisible()
     await expect(page.locator('.settings-logout').getByRole('button', { name: '退出登录' })).toBeVisible()
 
-    // 退出登录卡片只在设置首页与账户页出现，数据备份与选项分类页不重复显示。
-    for (const section of ['backup', 'timeframe', 'system']) {
+    // 退出登录卡片只在设置首页底部出现，账户安全、数据备份与选项分类等子页面均不显示。
+    for (const section of ['account', 'backup', 'timeframe', 'system', 'discipline']) {
       await page.goto(`/settings/${section}`)
       await expect(page.locator('.settings-logout')).toHaveCount(0)
     }
     await page.goto('/settings/account')
+    await expect(page.getByText('修改密码', { exact: true })).toBeVisible()
+    await page.goto('/settings')
     await expect(page.locator('.settings-logout')).toHaveCount(1)
     await expect(page.locator('.settings-logout')).toContainText('当前登录账号')
 
