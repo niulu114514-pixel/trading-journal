@@ -268,17 +268,14 @@ test('纪律设置页提供自动识别、规则验收、纪律红线与每日�
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({
-          settings: defaultSettings,
-          auto_daily_review_time: body.auto_daily_review_time || '06:30'
-        })
+        body: JSON.stringify({ settings: defaultSettings })
       })
       return
     }
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ settings: defaultSettings, auto_daily_review_time: '06:30', ai_usage: null })
+      body: JSON.stringify({ settings: defaultSettings, ai_usage: null })
     })
   })
 
@@ -292,7 +289,5 @@ test('纪律设置页提供自动识别、规则验收、纪律红线与每日�
   await expect.poll(() => putBodies.length).toBeGreaterThanOrEqual(1)
   expect(putBodies.at(-1)).toMatchObject({ auto_daily_review_enabled: true })
 
-  await page.locator('.n-radio-button').filter({ hasText: '23:30' }).click()
-  await expect.poll(() => putBodies.length).toBeGreaterThanOrEqual(2)
-  expect(putBodies.at(-1)).toMatchObject({ auto_daily_review_time: '23:30' })
+  await expect(page.getByText('触发时间：每日北京时间 02:00（固定）')).toBeVisible()
 })

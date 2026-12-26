@@ -19,7 +19,7 @@
     }
   },
   "triggers": {
-    "crons": ["0 18 * * *", "30 22 * * *", "30 15 * * *"]
+    "crons": ["0 18 * * *"]
   },
   "assets": {
     "directory": "./dist",

@@ -61,8 +61,6 @@ const settings = reactive<DisciplineSettingsData>({
 })
 const savingKeys = reactive<Record<string, boolean>>({})
 const aiUsage = ref<AiUsageSummary | null>(null)
-const autoDailyReviewTime = ref<'06:30' | '23:30'>('06:30')
-const scheduleSaving = ref(false)
 
 const aiSwitches: Array<{ key: keyof DisciplineSettingsData; label: string; desc: string }> = [
   {
@@ -142,11 +140,9 @@ async function load() {
   try {
     const data = await api.get<{
       settings: DisciplineSettingsData
-      auto_daily_review_time?: '06:30' | '23:30'
       ai_usage: AiUsageSummary
     }>('/discipline/settings')
     Object.assign(settings, data.settings)
-    if (data.auto_daily_review_time) autoDailyReviewTime.value = data.auto_daily_review_time
     aiUsage.value = data.ai_usage
   } catch (error) {
     message.error(error instanceof Error ? error.message : '加载纪律设置失败')
@@ -168,22 +164,6 @@ async function toggleSetting(key: keyof DisciplineSettingsData, value: boolean) 
     message.error(error instanceof Error ? error.message : '保存失败')
   } finally {
     savingKeys[key] = false
-  }
-}
-
-async function saveReviewTime(value: '06:30' | '23:30') {
-  if (scheduleSaving.value || autoDailyReviewTime.value === value) return
-  const prev = autoDailyReviewTime.value
-  autoDailyReviewTime.value = value
-  scheduleSaving.value = true
-  try {
-    await api.put('/discipline/settings', { auto_daily_review_time: value })
-    message.success('自动复盘时间已保存')
-  } catch (error) {
-    autoDailyReviewTime.value = prev
-    message.error(error instanceof Error ? error.message : '保存失败')
-  } finally {
-    scheduleSaving.value = false
   }
 }
 
@@ -337,19 +317,13 @@ onMounted(load)
       </div>
       <div class="auto-review-time-row">
         <div class="auto-review-time-info">
-          <strong>触发时间（北京时间）</strong>
-          <small>到点后由 Cloudflare Workflow 后台执行，刷新网页不影响，可在右下角任务中心查看进度</small>
+          <strong>触发时间：每日北京时间 02:00（固定）</strong>
+          <small
+            >复用系统原有的每日凌晨备份定时器（账户免费版 Cron
+            名额已满，不额外占用触发器）。到点后补做「刚结束的前一日」未复盘记录，由 Workflow
+            后台执行，可在右下角任务中心查看。</small
+          >
         </div>
-        <n-radio-group
-          :value="autoDailyReviewTime"
-          :disabled="scheduleSaving || !settings.auto_daily_review_enabled"
-          size="small"
-          aria-label="自动复盘触发时间"
-          @update:value="(v: string) => saveReviewTime(v as '06:30' | '23:30')"
-        >
-          <n-radio-button value="06:30">06:30（复盘昨日）</n-radio-button>
-          <n-radio-button value="23:30">23:30（复盘当天）</n-radio-button>
-        </n-radio-group>
       </div>
     </section>
 

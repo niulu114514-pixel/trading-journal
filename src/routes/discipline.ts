@@ -7,11 +7,7 @@ import { checkYafConnection, type ServiceHealthResult } from '../services/yaf'
 import { z } from 'zod'
 import { normalizeMistakeTags } from '../lib/trades'
 import { queryDisciplineOverview } from '../services/discipline-overview'
-import {
-  readAutoDailyReviewTime,
-  readDisciplineSettings,
-  saveDisciplineSettings
-} from '../services/discipline-settings'
+import { readDisciplineSettings, saveDisciplineSettings } from '../services/discipline-settings'
 import { isQuantifiedRule } from '../lib/discipline-rules'
 import { readAiUsageSummary } from '../services/ai-usage'
 import {
@@ -50,12 +46,10 @@ export function resetDisciplineServiceStatusCache(): void {
 export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
   app.get('/api/discipline/settings', async (context) => {
     const settings = await readDisciplineSettings(context.env.DB)
-    const auto_daily_review_time = await readAutoDailyReviewTime(context.env.DB)
     const ai_usage = await readAiUsageSummary(context.env.DB)
     return context.json(
       {
         settings,
-        auto_daily_review_time,
         ai_usage,
         models: [
           context.env.AI_MODEL_PRIMARY || PRIMARY_MODEL,
@@ -72,8 +66,7 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
     const raw = await context.req.json().catch(() => ({}))
     try {
       const settings = await saveDisciplineSettings(context.env.DB, raw)
-      const auto_daily_review_time = await readAutoDailyReviewTime(context.env.DB)
-      return context.json({ settings, auto_daily_review_time })
+      return context.json({ settings })
     } catch (error) {
       const msg = error instanceof z.ZodError ? '开关参数格式不正确（仅接受布尔值字段）' : '保存设置失败'
       return context.json({ error: msg }, 400)
