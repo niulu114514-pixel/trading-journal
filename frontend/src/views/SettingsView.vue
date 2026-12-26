@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useDialog, useMessage } from 'naive-ui'
 import SettingsBackupPanel from '../components/SettingsBackupPanel.vue'
 import DisciplineSettingsPanel from '../components/DisciplineSettingsPanel.vue'
+import CurrencySettingsPanel from '../components/CurrencySettingsPanel.vue'
 import { api } from '../services/api'
 import { useTheme, type ThemeMode } from '../stores/theme'
 import { useAuthStore } from '../stores/auth'
@@ -56,6 +57,7 @@ const categoryHints: Record<string, string> = {
 }
 const detailMeta: Record<string, { label: string; hint: string }> = {
   system: { label: '系统配置', hint: '应用名称、默认品种与 MCP 服务开关' },
+  currency: { label: '币种与汇率', hint: '数据看板显示 USD 或人民币、折算口径与汇率对账' },
   discipline: { label: '纪律复盘', hint: 'AI 使用额度、功能开关与页面模块显示' },
   storage: { label: '图片存储', hint: '图片保存策略与 Telegram 备份设置' },
   appearance: { label: '外观', hint: '选择浅色、深色或跟随系统' },
@@ -72,8 +74,8 @@ const groups = [
   {
     key: 'system',
     title: '系统',
-    hint: '应用基础设置、纪律复盘与图片存储',
-    items: ['system', 'discipline', 'storage', 'appearance']
+    hint: '应用基础设置、币种汇率、纪律复盘与图片存储',
+    items: ['system', 'currency', 'discipline', 'storage', 'appearance']
   },
   { key: 'data', title: '数据', hint: '完整备份与导入恢复', items: ['backup'] },
   { key: 'account', title: '账户', hint: '登录密码与安全', items: ['account'] }
@@ -450,7 +452,9 @@ onBeforeUnmount(() => {
                               ? '◐'
                               : key === 'storage'
                                 ? '▧'
-                                : '⚙'
+                                : key === 'currency'
+                                  ? '¥'
+                                  : '⚙'
                     }}</span>
                     <div>
                       <strong>{{ categories[key] || detailMeta[key]?.label }}</strong>
@@ -684,6 +688,9 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
+          <!-- 币种与汇率设置 -->
+          <CurrencySettingsPanel v-else-if="active === 'currency'" />
+
           <!-- 纪律复盘设置 -->
           <DisciplineSettingsPanel v-else-if="active === 'discipline'" />
 
@@ -691,7 +698,7 @@ onBeforeUnmount(() => {
           <SettingsBackupPanel v-else-if="active === 'backup'" />
 
           <!-- 账户安全 -->
-          <div v-else class="settings-card panel">
+          <div v-else-if="active === 'account'" class="settings-card panel">
             <header class="settings-card-head">
               <div>
                 <h3>修改密码</h3>

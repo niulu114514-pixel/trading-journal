@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
 import EquityChart from '../components/EquityChart.vue'
-import CnyDashboardPanel from '../components/CnyDashboardPanel.vue'
 import DashboardAnalysis from '../components/DashboardAnalysis.vue'
+import type { CurrencyOverviewResponse, DisplayCurrency } from '../lib/currency'
 import TradeDetailDialog from '../components/TradeDetailDialog.vue'
 import {
   buildEquityPoints,
@@ -23,7 +23,7 @@ interface Overview {
   wins: number
   losses: number
   breakevens: number
-  avg_rr: number
+  avg_rr: number | null
   expectancy: number
   gross_profit: number
   gross_loss: number
@@ -46,7 +46,7 @@ interface SymbolStat {
   trades: number
   wins: number
   total_return: number
-  avg_rr: number
+  avg_rr: number | null
 }
 interface DaySummary {
   total: number
@@ -60,7 +60,7 @@ interface DaySummary {
   avg_loss: number
   best_trade: number
   worst_trade: number
-  avg_rr: number
+  avg_rr: number | null
 }
 interface DayTrade {
   id: number
@@ -77,13 +77,11 @@ interface DayTrade {
 }
 
 const route = useRoute()
-const router = useRouter()
-const currencyTab = computed<'usd' | 'cny'>(() => (route.query.currency === 'cny' ? 'cny' : 'usd'))
-function setCurrencyTab(next: 'usd' | 'cny') {
-  if (currencyTab.value === next) return
-  router.replace({ query: { ...route.query, currency: next === 'cny' ? 'cny' : undefined } })
-}
 const message = useMessage()
+// 看板显示币种由「设置 → 币种与汇率」决定，页面本身不提供 Tab，版式始终是同一套原版看板。
+const displayCurrency = ref<DisplayCurrency>('USD')
+const isCny = computed(() => displayCurrency.value === 'CNY')
+const cnyData = ref<CurrencyOverviewResponse | null>(null)
 const today = new Date()
 const exporting = ref(false)
 const showAllMetrics = ref(window.innerWidth >= 1024)
@@ -292,6 +290,12 @@ async function openDay(key: string) {
   daySummary.value = null
   dayTrades.value = []
   const request = ++dayRequest
+  if (isCny.value && cnyData.value) {
+    daySummary.value = cnyData.value.day_summaries?.[key] || null
+    dayTrades.value = (cnyData.value.day_trades || []).filter((t) => String(t.entry_time || '').slice(0, 10) === key)
+    dayLoading.value = false
+    return
+  }
   try {
     const data = await api.get<{ summary: DaySummary; trades: DayTrade[] }>(`/stats/day?date=${key}`)
     if (request !== dayRequest) return
@@ -313,6 +317,14 @@ async function loadCalendar() {
   const request = ++calendarRequest
   calendarLoading.value = true
   const from = `${calendarMonth.value}-01`
+  if (isCny.value && cnyData.value) {
+    const to = `${nextMonthKey(calendarMonth.value)}-01`
+    series.value = (cnyData.value.daily_series || [])
+      .filter((item) => item.period >= from && item.period < to)
+      .sort((a, b) => b.period.localeCompare(a.period))
+    calendarLoading.value = false
+    return
+  }
   try {
     const result = await api.get<{ series: SeriesItem[] }>(
       `/stats/series?granularity=day&from=${from}&to=${nextMonthKey(calendarMonth.value)}-01&limit=31`
@@ -335,6 +347,45 @@ async function loadEquity() {
 async function load() {
   loading.value = true
   try {
+    let nextCurrency: DisplayCurrency = 'USD'
+    try {
+      const settingRes = await api.get<{ settings: { display_currency?: string } }>('/currency/settings')
+      nextCurrency = settingRes.settings?.display_currency === 'CNY' ? 'CNY' : 'USD'
+    } catch {
+      nextCurrency = 'USD'
+    }
+    displayCurrency.value = nextCurrency
+
+    if (nextCurrency === 'CNY') {
+      try {
+        const data = await api.get<CurrencyOverviewResponse>('/currency/overview')
+        cnyData.value = data
+        overview.value = { ...overview.value, ...data.overview }
+        symbols.value = data.symbols || []
+        equityFailed.value = false
+        equityTrades.value = (data.trades || []).map((t) => ({
+          id: t.id,
+          symbol: t.symbol,
+          direction: t.direction,
+          lots: Number(t.lots || 0),
+          entry_time: t.entry_time,
+          return_amount: t.return_amount,
+          result: t.result,
+          timeframe: t.timeframe,
+          trade_type: t.trade_type,
+          market_cycle: t.market_cycle,
+          patterns: t.patterns,
+          exit_type: t.exit_type
+        }))
+        await loadCalendar()
+      } catch (error) {
+        cnyData.value = null
+        message.error(error instanceof Error ? error.message : '人民币折算数据加载失败')
+      }
+      return
+    }
+
+    cnyData.value = null
     const [o, sy] = await Promise.all([
       api.get<Overview>('/stats/overview'),
       api.get<SymbolStat[]>('/stats/symbols'),
@@ -355,40 +406,13 @@ onMounted(load)
   <section class="page">
     <header class="page-head">
       <div>
-        <h1>{{ currencyTab === 'cny' ? '人民币看板（CNY）' : '数据看板' }}</h1>
+        <h1>数据看板</h1>
         <p>
-          {{
-            currencyTab === 'cny'
-              ? '美元盈亏按汇率折算为人民币 · 手数、点位与胜率保持不变'
-              : '交易绩效、收益曲线、盈亏日历与复盘洞察'
-          }}
+          {{ isCny ? '交易绩效、收益曲线、盈亏日历与复盘洞察 · 人民币 CNY' : '交易绩效、收益曲线、盈亏日历与复盘洞察' }}
         </p>
       </div>
     </header>
-    <div class="dashboard-currency-tabs" role="tablist" aria-label="看板币种切换">
-      <button
-        type="button"
-        role="tab"
-        class="currency-tab-btn usd-tab"
-        :class="{ active: currencyTab === 'usd' }"
-        :aria-selected="currencyTab === 'usd'"
-        @click="setCurrencyTab('usd')"
-      >
-        原币 USD 看板
-      </button>
-      <button
-        type="button"
-        role="tab"
-        class="currency-tab-btn cny-tab"
-        :class="{ active: currencyTab === 'cny' }"
-        :aria-selected="currencyTab === 'cny'"
-        @click="setCurrencyTab('cny')"
-      >
-        人民币 CNY 看板 ¥
-      </button>
-    </div>
-    <CnyDashboardPanel v-if="currencyTab === 'cny'" />
-    <div v-else-if="loading" class="loading-center"><n-spin size="large" /></div>
+    <div v-if="loading" class="loading-center"><n-spin size="large" /></div>
     <template v-else>
       <div class="dashboard-export" :class="{ 'is-exporting': exporting }">
         <div class="metrics-overview">
@@ -705,32 +729,3 @@ onMounted(load)
     <TradeDetailDialog v-model:show="showTradeDetail" :trade-id="detailTradeId" />
   </section>
 </template>
-
-<style scoped>
-.dashboard-currency-tabs {
-  display: inline-flex;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 12px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  margin-bottom: 14px;
-}
-.currency-tab-btn {
-  border: none;
-  background: transparent;
-  color: var(--text-2);
-  font-size: 13.5px;
-  font-weight: 600;
-  padding: 8px 16px;
-  border-radius: 9px;
-  cursor: pointer;
-  transition:
-    background 0.18s ease,
-    color 0.18s ease;
-}
-.currency-tab-btn.active {
-  background: var(--accent);
-  color: #ffffff;
-}
-</style>

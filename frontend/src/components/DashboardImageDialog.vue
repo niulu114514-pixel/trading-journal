@@ -18,6 +18,8 @@ import {
 } from '../lib/poster'
 import { downloadPosterPng, fetchPrivatePosterData, renderPosterBlob } from '../lib/poster-exporter'
 import type { EquityGranularity, EquityRange } from '../lib/equity'
+import { api } from '../services/api'
+import type { CurrencyMode, CurrencySettings, DisplayCurrency } from '../lib/currency'
 
 const props = withDefaults(
   defineProps<{
@@ -29,6 +31,8 @@ const props = withDefaults(
     months?: string[]
     loadData?: (options: PosterExportOptions) => Promise<PosterData>
     currencySymbol?: string
+    /** 是否允许在弹窗内选择 USD / CNY（私有入口开启；公开分享页保持 USD 不开启）。 */
+    currencySelectable?: boolean
   }>(),
   {
     range: 'all',
@@ -36,7 +40,8 @@ const props = withDefaults(
     month: '',
     months: () => [],
     loadData: undefined,
-    currencySymbol: ''
+    currencySymbol: '',
+    currencySelectable: false
   }
 )
 const emit = defineEmits<{
@@ -58,6 +63,7 @@ const granularityOptions: Array<{ label: string; value: EquityGranularity }> = [
 ]
 
 const form = reactive({
+  currency: 'USD' as DisplayCurrency,
   range: 'all' as EquityRange,
   granularity: 'day' as EquityGranularity,
   selectedMonths: [] as string[],
@@ -67,6 +73,22 @@ const form = reactive({
   hideAmounts: false,
   capital: null as number | null,
   markToday: false
+})
+const rateMode = ref<CurrencyMode>('latest')
+let currencyTouched = false
+
+const activeCurrency = computed<DisplayCurrency>(() => {
+  if (props.currencySelectable) return form.currency
+  return props.currencySymbol === '¥' ? 'CNY' : 'USD'
+})
+const rateModeLabel = computed(() =>
+  rateMode.value === 'daily' ? '按平仓日历史汇率' : rateMode.value === 'fixed' ? '手动固定汇率' : '按最新汇率统一折算'
+)
+const capitalLabel = computed(() => {
+  if (!props.currencySelectable) return '本金（可选，用于显示收益率 %）'
+  return form.currency === 'CNY'
+    ? '本金（人民币 CNY，可选，用于显示收益率 %）'
+    : '本金（美元 USD，可选，用于显示收益率 %）'
 })
 
 const visible = computed({ get: () => props.show, set: (value: boolean) => emit('update:show', value) })
@@ -106,7 +128,9 @@ const currentOptions = computed<PosterExportOptions>(() => {
     hideAmounts: form.hideAmounts,
     capital: form.capital && form.capital > 0 ? form.capital : null,
     markToday: form.markToday,
-    currencySymbol: props.currencySymbol || undefined
+    currency: activeCurrency.value,
+    currencySymbol:
+      activeCurrency.value === 'CNY' ? '¥' : props.currencySelectable ? undefined : props.currencySymbol || undefined
   }
 })
 
@@ -157,6 +181,7 @@ function optionsSnapshotKey(opts: PosterExportOptions): string {
     opts.hideAmounts,
     opts.capital,
     opts.markToday,
+    opts.currency || 'USD',
     opts.currencySymbol || ''
   ])
 }
@@ -366,34 +391,66 @@ watch(
     form.title = ''
     clearPreviewResources()
     previewError.value = ''
-    // 主题、隐藏金额、本金、标注今天记忆上次偏好，方便连续导出不同样式
+    // 主题、隐藏金额、本金、标注今天与报告币种记忆上次偏好；未选过币种时跟随设置里的看板币种
+    let savedCurrency = ''
     try {
       const saved = JSON.parse(localStorage.getItem('trading-journal:poster-prefs') || '{}')
       if (saved.theme === 'light' || saved.theme === 'dark') form.theme = saved.theme
       if (typeof saved.hideAmounts === 'boolean') form.hideAmounts = saved.hideAmounts
       if (typeof saved.capital === 'number') form.capital = saved.capital
       if (typeof saved.markToday === 'boolean') form.markToday = saved.markToday
+      if (saved.currency === 'USD' || saved.currency === 'CNY') {
+        form.currency = saved.currency
+        savedCurrency = saved.currency
+      } else {
+        form.currency = 'USD'
+      }
     } catch {
-      /* ignore */
+      form.currency = 'USD'
     }
+    currencyTouched = false
     schedulePreview(120)
+
+    if (props.currencySelectable) {
+      void api
+        .get<{ settings: CurrencySettings }>('/currency/settings')
+        .then((res) => {
+          rateMode.value =
+            res.settings?.mode === 'daily' || res.settings?.mode === 'fixed' ? res.settings.mode : 'latest'
+          if (!currencyTouched && !savedCurrency && props.show) {
+            form.currency = res.settings?.display_currency === 'CNY' ? 'CNY' : 'USD'
+          }
+        })
+        .catch(() => {
+          /* 读取默认币种失败时保持当前选择，不影响导出 */
+        })
+    }
   }
 )
 
 function persistPrefs() {
   try {
+    const prev = JSON.parse(localStorage.getItem('trading-journal:poster-prefs') || '{}')
     localStorage.setItem(
       'trading-journal:poster-prefs',
       JSON.stringify({
+        ...prev,
         theme: form.theme,
         hideAmounts: form.hideAmounts,
         capital: form.capital,
-        markToday: form.markToday
+        markToday: form.markToday,
+        currency: props.currencySelectable ? form.currency : prev.currency || 'USD'
       })
     )
   } catch {
     /* ignore */
   }
+}
+
+function selectCurrency(value: DisplayCurrency) {
+  currencyTouched = true
+  form.currency = value
+  persistPrefs()
 }
 
 function selectAll() {
@@ -455,6 +512,42 @@ onBeforeUnmount(() => {
     <div class="poster-dialog-grid">
       <div class="poster-dialog-form">
         <n-form label-placement="top" class="dashboard-image-form" @submit.prevent>
+          <n-form-item v-if="currencySelectable" label="报告币种">
+            <div class="currency-field-wrap">
+              <div class="poster-currency-picker" role="radiogroup" aria-label="报告币种">
+                <button
+                  type="button"
+                  class="poster-currency-btn usd"
+                  :class="{ active: form.currency === 'USD' }"
+                  role="radio"
+                  :aria-checked="form.currency === 'USD'"
+                  @click="selectCurrency('USD')"
+                >
+                  <strong>USD 美元</strong>
+                  <small>原始美元金额</small>
+                </button>
+                <button
+                  type="button"
+                  class="poster-currency-btn cny"
+                  :class="{ active: form.currency === 'CNY' }"
+                  role="radio"
+                  :aria-checked="form.currency === 'CNY'"
+                  @click="selectCurrency('CNY')"
+                >
+                  <strong>CNY 人民币 ¥</strong>
+                  <small>按设置汇率折算</small>
+                </button>
+              </div>
+              <p class="currency-field-hint">
+                {{
+                  form.currency === 'CNY'
+                    ? `当前按「${rateModeLabel}」换算；汇率口径可在「设置 → 币种与汇率」中调整。`
+                    : '使用原始美元盈亏生成报告，不做汇率换算。'
+                }}
+              </p>
+            </div>
+          </n-form-item>
+
           <div class="image-block-field">
             <div class="image-block-head">
               <span>导出内容（可多选，按报告版式合并）</span>
@@ -565,7 +658,7 @@ onBeforeUnmount(() => {
               <n-switch v-model:value="form.markToday" />
             </div>
             <label class="poster-capital-field">
-              <span>本金（可选，用于显示收益率 %）</span>
+              <span>{{ capitalLabel }}</span>
               <n-input-number
                 v-model:value="form.capital"
                 :min="0"
@@ -582,7 +675,10 @@ onBeforeUnmount(() => {
         <div class="poster-preview-head">
           <div>
             <strong>实时预览</strong>
-            <span>{{ form.theme === 'light' ? '浅色纸感' : '深色专业' }} · 高清 3x 导出（预览为快速缩略）</span>
+            <span
+              >{{ activeCurrency === 'CNY' ? '人民币 CNY' : '美元 USD' }} ·
+              {{ form.theme === 'light' ? '浅色纸感' : '深色专业' }} · 高清 3x 导出（预览为快速缩略）</span
+            >
           </div>
           <button type="button" class="poster-refresh-btn" :disabled="previewLoading" @click="requestPreviewNow">
             {{ previewLoading ? '平滑更新中…' : '刷新预览' }}
@@ -656,11 +752,52 @@ onBeforeUnmount(() => {
   padding-right: 4px;
   scrollbar-gutter: stable;
 }
+.poster-currency-picker,
 .poster-theme-picker {
   width: 100%;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
+}
+.currency-field-wrap {
+  width: 100%;
+}
+.poster-currency-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1.5px solid var(--line, #dfe6e1);
+  background: var(--panel, #fff);
+  color: var(--text, #1f2a24);
+  cursor: pointer;
+  text-align: left;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+.poster-currency-btn strong {
+  font-size: 13px;
+}
+.poster-currency-btn small {
+  font-size: 11px;
+  color: var(--muted, #87928b);
+}
+.poster-currency-btn.active {
+  border-color: var(--accent, #2f5d8a);
+  background: var(--accent-soft, rgba(47, 93, 138, 0.08));
+  box-shadow: 0 0 0 2px rgba(47, 93, 138, 0.1);
+}
+.poster-currency-btn.active strong {
+  color: var(--accent, #2f5d8a);
+}
+.currency-field-hint {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted, #87928b);
 }
 .poster-theme-btn {
   display: flex;

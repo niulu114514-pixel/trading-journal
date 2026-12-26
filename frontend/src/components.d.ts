@@ -12,7 +12,7 @@ export {}
 declare module 'vue' {
   export interface GlobalComponents {
     BreakdownList: typeof import('./components/BreakdownList.vue')['default']
-    CnyDashboardPanel: typeof import('./components/CnyDashboardPanel.vue')['default']
+    CurrencySettingsPanel: typeof import('./components/CurrencySettingsPanel.vue')['default']
     DailyChartAutoModal: typeof import('./components/DailyChartAutoModal.vue')['default']
     DashboardAnalysis: typeof import('./components/DashboardAnalysis.vue')['default']
     DashboardImageDialog: typeof import('./components/DashboardImageDialog.vue')['default']

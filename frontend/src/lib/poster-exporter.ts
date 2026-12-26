@@ -13,6 +13,7 @@ import { captureNodeToBlob, exportPixelRatio, saveBlobAsFile, timestampForFile }
 import { waitForPaint } from './dashboard-export'
 import type { EquityTrade } from './equity'
 import { ALL_EXPORT_BLOCKS, type DashboardExportBlock, type DashboardImageKind } from './dashboard-export'
+import { currencyRateSummaryLabel, type CurrencyOverviewResponse } from './currency'
 
 export const POSTER_LOGICAL_WIDTH = 1200
 
@@ -26,8 +27,36 @@ export function normalizePosterBlocks(
   return [...ALL_EXPORT_BLOCKS]
 }
 
-/** 私有看板导出数据：按连续月份段并行拉取所选日历月份序列，不依赖当前页面 DOM。 */
+/** 私有看板导出数据：USD 走原统计接口；CNY 走汇率折算接口并按当前设置口径换算，不依赖当前页面 DOM。 */
 export async function fetchPrivatePosterData(options: PosterExportOptions): Promise<PosterData> {
+  const currency = options.currency || (options.currencySymbol === '¥' ? 'CNY' : 'USD')
+  if (currency === 'CNY') {
+    const res = await api.get<CurrencyOverviewResponse>('/currency/overview')
+    const selectedMonths = new Set(resolveCalendarMonths(options))
+    return {
+      trades: (res.trades || [])
+        .filter((t) => t.return_amount !== null && t.return_amount !== undefined)
+        .map((t) => ({
+          id: Number(t.id),
+          symbol: String(t.symbol || ''),
+          direction: String(t.direction || ''),
+          lots: Number(t.lots || 0),
+          entry_time: String(t.entry_time || ''),
+          return_amount: Number(t.return_amount),
+          result: t.result ?? null,
+          timeframe: t.timeframe ?? null,
+          trade_type: t.trade_type ?? null,
+          market_cycle: t.market_cycle ?? null,
+          patterns: t.patterns ?? null,
+          exit_type: t.exit_type ?? null
+        })),
+      series: (res.daily_series || [])
+        .filter((item) => selectedMonths.has(item.period.slice(0, 7)))
+        .sort((a, b) => a.period.localeCompare(b.period)),
+      rateLabel: currencyRateSummaryLabel(res.rate_info)
+    }
+  }
+
   const needCalendar = options.blocks.includes('calendar')
   const tradesReq = api.get<{ trades?: EquityTrade[] }>('/stats/equity')
   const spans = needCalendar ? monthSpanBounds(resolveCalendarMonths(options)) : []
@@ -157,7 +186,8 @@ export function buildPosterFilename(options: PosterExportOptions): string {
     else if (blocks[0] === 'symbols') base = '品种统计'
     else base = '复盘洞察'
   }
-  return `${options.title.trim() || base}-${timestampForFile()}.png`
+  const isCny = options.currency === 'CNY' || (!options.currency && options.currencySymbol === '¥')
+  return `${options.title.trim() || base}${isCny ? '-CNY' : ''}-${timestampForFile()}.png`
 }
 
 export async function downloadPosterPng(
