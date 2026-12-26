@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { checkYafConnection } from '../src/services/yaf'
+import { checkYafConnection, yafDeleteMemo } from '../src/services/yaf'
 import { checkFxMarketConnection } from '../src/services/market'
 import { buildYafReviewTagUrl } from '../src/routes/discipline'
 
@@ -98,5 +98,42 @@ describe('service health checks', () => {
     expect(buildYafReviewTagUrl({ YAF_MCP_URL: 'https://notes.example.com:8443/mcp' })).toBe(
       `https://notes.example.com:8443/#tag=${encodeURIComponent('交易日志/纪律复盘')}`
     )
+  })
+})
+
+describe('yafDeleteMemo via MCP', () => {
+  it('calls delete_memo tool with id and handles errors', async () => {
+    const fetchOk = vi.fn(async (_url: any, init?: any) => {
+      const body = JSON.parse(String(init?.body))
+      expect(body.method).toBe('tools/call')
+      expect(body.params.name).toBe('delete_memo')
+      expect(body.params.arguments).toEqual({ id: 'memo-123' })
+      expect(init?.headers?.Authorization).toBe('Bearer write-token')
+      return mcpResponse({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { content: [{ type: 'text', text: '已删除 memo-123' }] }
+      })
+    })
+    const ok = await yafDeleteMemo('memo-123', { token: 'write-token', fetchImpl: fetchOk as any })
+    expect(ok).toEqual({ ok: true, text: '已删除 memo-123' })
+
+    const fetchMissing = vi.fn(async () =>
+      mcpResponse({
+        jsonrpc: '2.0',
+        id: 1,
+        result: { isError: true, content: [{ type: 'text', text: 'memo 不存在' }] }
+      })
+    )
+    await expect(yafDeleteMemo('gone-id', { token: 'write-token', fetchImpl: fetchMissing as any })).rejects.toThrow(
+      /memo 不存在/
+    )
+
+    const fetch401 = vi.fn(async () => new Response('unauthorized', { status: 401 }))
+    await expect(yafDeleteMemo('m1', { token: 'bad', fetchImpl: fetch401 as any })).rejects.toThrow(/401/)
+
+    const noFetch = vi.fn()
+    await expect(yafDeleteMemo('m1', { token: '', fetchImpl: noFetch as any })).rejects.toThrow(/YAF_MCP_TOKEN/)
+    expect(noFetch).not.toHaveBeenCalled()
   })
 })

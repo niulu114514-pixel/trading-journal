@@ -43,6 +43,6 @@ pnpm dev
 
 纪律复盘相关配置（均通过 `wrangler secret put` 设置，不进仓库）：
 
-- `YAF_MCP_TOKEN`：YAF 笔记 MCP Token（`https://yaf.benttey.de5.net/mcp`），用于上传复盘笔记与真实连通检测；可选 `YAF_MCP_URL` 覆盖默认地址。
+- `YAF_MCP_TOKEN`：YAF 笔记 MCP Token（`https://yaf.benttey.de5.net/mcp`），需具备 `memos:read` 与 `memos:write` 权限，用于上传复盘笔记、重新分析时先传新版再删旧版（`delete_memo` 替换旧笔记）与真实连通检测；可选 `YAF_MCP_URL` 覆盖默认地址。
 - `FX_MCP_AUTH`：FX 行情 MCP 的 Authorization 头（如 `Basic ...`），用于拉取 1 分钟 K 线与行情真实连通检测；可选 `FX_MCP_URL` 覆盖默认地址。
 - Workers AI：`wrangler.jsonc` 已配置 `ai: { "binding": "AI" }`；可选 `AI_MODEL_PRIMARY` / `AI_MODEL_FALLBACK` 环境变量覆盖默认模型。

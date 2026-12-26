@@ -92,6 +92,34 @@ export async function yafAddMemo(
   }
 }
 
+/**
+ * 通过 YAF MCP delete_memo 删除指定笔记（需要 Token 具备 memos:write 权限）。
+ * 注意：刚 add_memo 完立刻删同一 id 可能遇到 D1 只读副本延迟报「memo 不存在」，调用方应尽量避免刚建即删或做幂等重试。
+ */
+export async function yafDeleteMemo(
+  memoId: string,
+  options: { token?: string; url?: string; timeoutMs?: number; fetchImpl?: typeof fetch } = {}
+): Promise<{ ok: true; text: string }> {
+  if (!options.token) throw new Error('未配置 YAF_MCP_TOKEN，无法删除笔记')
+  if (!memoId) throw new Error('缺少笔记 memo id，无法删除')
+  try {
+    const result = await callYafTool(
+      'delete_memo',
+      { id: memoId },
+      { ...options, timeoutMs: options.timeoutMs ?? 15_000 }
+    )
+    const text =
+      result?.content
+        ?.map((item: any) => (typeof item?.text === 'string' ? item.text : ''))
+        .join(' ')
+        .trim() || '已删除'
+    return { ok: true, text }
+  } catch (error) {
+    if (error instanceof Error && error.name === 'AbortError') throw new Error('删除笔记超时，请稍后重试')
+    throw error
+  }
+}
+
 export interface ServiceHealthResult {
   ok: boolean
   configured: boolean

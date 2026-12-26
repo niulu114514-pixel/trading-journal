@@ -244,7 +244,8 @@ async function analyze(skipConfirm = false) {
     const confirmed = await new Promise<boolean>((resolve) => {
       dialog.info({
         title: '重新分析这一天？',
-        content: '将重新拉取 K 线并调用 AI；如果结果有变化，会在笔记里新增一条最新版本（笔记接口不支持覆盖旧笔记）。',
+        content:
+          '将重新拉取 K 线并调用 AI；若复盘有变化，会自动上传新版笔记并删除 YAF 中的旧版笔记（先传新版再删旧版）。',
         positiveText: '重新分析',
         negativeText: '取消',
         onPositiveClick: () => resolve(true),
@@ -258,14 +259,24 @@ async function analyze(skipConfirm = false) {
   analyzing.value = true
   failure.value = ''
   try {
-    await api.post<ReviewData>('/discipline/reviews', { date: date.value })
+    const hadNote = Boolean(review.value?.note_memo_id)
+    const saved = await api.post<{
+      note_warning?: string | null
+      note_upload_failed?: boolean
+      note_error?: string | null
+    }>('/discipline/reviews', { date: date.value })
     await load()
     overviewRefresh.value += 1
-    const failedNote = context.value?.review?.note_error
-    if (context.value?.review?.note_memo_id) message.success('AI 复盘完成，已上传到笔记')
-    else if (failedNote) message.warning('AI 复盘完成，但笔记上传失败：' + failedNote)
-    else message.success('AI 复盘完成')
-    void loadServiceStatus(Boolean(failedNote))
+    if (saved.note_warning) {
+      message.warning('AI 复盘完成：' + saved.note_warning)
+    } else if (saved.note_upload_failed) {
+      message.warning('AI 复盘完成，但新版笔记上传失败，已保留原笔记：' + (saved.note_error || '未知原因'))
+    } else if (context.value?.review?.note_memo_id) {
+      message.success(hadNote ? 'AI 复盘完成，已用新版笔记替换 YAF 旧笔记' : 'AI 复盘完成，已上传到笔记')
+    } else {
+      message.success('AI 复盘完成')
+    }
+    void loadServiceStatus(Boolean(saved.note_upload_failed || saved.note_warning))
   } catch (error) {
     failure.value = error instanceof Error ? error.message : 'AI 分析失败'
     message.error(failure.value)

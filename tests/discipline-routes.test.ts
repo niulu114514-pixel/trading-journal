@@ -1,5 +1,5 @@
 import { applyD1Migrations, env, SELF } from 'cloudflare:test'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetDisciplineServiceStatusCache } from '../src/routes/discipline'
 
 declare module 'cloudflare:test' {
@@ -25,6 +25,7 @@ beforeEach(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS)
   await env.DB.batch([
     env.DB.prepare('DELETE FROM trades'),
+    env.DB.prepare('DELETE FROM discipline_reviews'),
     env.DB.prepare('DELETE FROM discipline_memories'),
     env.DB.prepare('DELETE FROM sessions'),
     env.DB.prepare('DELETE FROM login_attempts'),
@@ -188,5 +189,102 @@ describe('discipline overview routes', () => {
       await SELF.fetch('https://example.com/api/discipline/service-status?refresh=1', { headers: { Cookie: cookie } })
     ).json<any>()
     expect(status3.cached).toBe(false)
+  })
+
+  it('replaces old YAF note via delete_memo after uploading new one and keeps old note if upload fails', async () => {
+    const cookie = await setupOwner()
+    const date = '2026-12-24'
+    const OLD_UUID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+    const NEW_UUID = '11111111-2222-4333-8444-555555555555'
+
+    await SELF.fetch('https://example.com/api/trades', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        symbol: 'XAUUSD',
+        entry_time: `${date} 09:00:05`,
+        direction: '多',
+        lots: 0.1,
+        return_amount: -20
+      })
+    })
+    await env.DB.prepare(
+      "INSERT INTO discipline_reviews (trade_date,status,summary,verdict,review_json,markdown,note_memo_id) VALUES (?,'completed','旧复盘','一般','{}','旧版笔记内容',?)"
+    )
+      .bind(date, OLD_UUID)
+      .run()
+
+    const sse = (payload: unknown) =>
+      new Response(`event: message\ndata: ${JSON.stringify(payload)}\n\n`, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' }
+      })
+
+    const originalFetch = globalThis.fetch.bind(globalThis)
+    const toolCalls: Array<{ name: string; args: Record<string, unknown> }> = []
+    let failAdd = false
+    ;(env as any).YAF_MCP_TOKEN = 'test-yaf-token'
+    vi.stubGlobal('fetch', async (input: any, init?: any) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url
+      if (!String(url).startsWith('https://yaf.benttey.de5.net')) return originalFetch(input, init)
+      const body = JSON.parse(String(init?.body || '{}'))
+      const tool = body.params?.name as string
+      toolCalls.push({ name: tool, args: body.params?.arguments || {} })
+      if (tool === 'add_memo') {
+        if (failAdd) return new Response('yaf unavailable', { status: 500 })
+        return sse({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { content: [{ type: 'text', text: `已记录 ${NEW_UUID} #交易日志/纪律复盘` }] }
+        })
+      }
+      if (tool === 'delete_memo') {
+        return sse({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { content: [{ type: 'text', text: `已删除 ${body.params.arguments.id}` }] }
+        })
+      }
+      return new Response('unexpected tool', { status: 400 })
+    })
+
+    try {
+      const res = await SELF.fetch('https://example.com/api/discipline/reviews', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ date })
+      })
+      expect(res.status).toBe(200)
+      const body = await res.json<any>()
+      expect(body.note_memo_id).toBe(NEW_UUID)
+      expect(body.note_upload_failed).toBe(false)
+      expect(body.note_warning).toBeNull()
+      expect(toolCalls.map((item) => item.name)).toEqual(['add_memo', 'delete_memo'])
+      expect(toolCalls[1].args).toEqual({ id: OLD_UUID })
+
+      // 第二次：让交易变化以触发重新上传，并模拟新版上传失败——绝不能删旧笔记。
+      toolCalls.length = 0
+      failAdd = true
+      await env.DB.prepare('UPDATE trades SET return_amount=-88 WHERE substr(entry_time,1,10)=?').bind(date).run()
+      const res2 = await SELF.fetch('https://example.com/api/discipline/reviews', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ date })
+      })
+      expect(res2.status).toBe(200)
+      const body2 = await res2.json<any>()
+      expect(body2.note_upload_failed).toBe(true)
+      expect(body2.note_memo_id).toBe(NEW_UUID)
+      expect(toolCalls.map((item) => item.name)).toEqual(['add_memo'])
+
+      const saved = await env.DB.prepare('SELECT note_memo_id,note_error FROM discipline_reviews WHERE trade_date=?')
+        .bind(date)
+        .first<any>()
+      expect(saved.note_memo_id).toBe(NEW_UUID)
+      expect(saved.note_error).toBeTruthy()
+    } finally {
+      vi.unstubAllGlobals()
+      delete (env as any).YAF_MCP_TOKEN
+    }
   })
 })

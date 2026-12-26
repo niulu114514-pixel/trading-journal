@@ -15,7 +15,7 @@ import {
   type ReviewTrade
 } from '../lib/discipline'
 import { fetchKlinesForSymbols, checkFxMarketConnection, type MarketHealthResult } from '../services/market'
-import { yafAddMemo, checkYafConnection, type ServiceHealthResult } from '../services/yaf'
+import { yafAddMemo, yafDeleteMemo, checkYafConnection, type ServiceHealthResult } from '../services/yaf'
 import { sha256Text } from '../lib/crypto'
 import { z } from 'zod'
 import { normalizeMistakeTags } from '../lib/trades'
@@ -205,6 +205,23 @@ async function uploadNote(
   }
 }
 
+/** 删除旧版复盘笔记：最多尝试 2 次；「memo 不存在」视为已删除（幂等），避免 D1 副本延迟造成误报。 */
+async function deleteOldNote(env: AppEnv['Bindings'], memoId: string): Promise<{ ok: boolean; error: string | null }> {
+  if (!env.YAF_MCP_TOKEN) return { ok: false, error: '未配置 YAF_MCP_TOKEN' }
+  let lastError = '删除旧笔记失败'
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 700))
+    try {
+      await yafDeleteMemo(memoId, { token: env.YAF_MCP_TOKEN, url: env.YAF_MCP_URL, timeoutMs: 12_000 })
+      return { ok: true, error: null }
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : '删除旧笔记失败'
+      if (attempt === 1 && lastError.includes('memo 不存在')) return { ok: true, error: null }
+    }
+  }
+  return { ok: false, error: lastError.slice(0, 200) }
+}
+
 export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
   app.get('/api/discipline/context', async (context) => {
     const date = context.req.query('date') || beijingToday()
@@ -383,15 +400,24 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
     let memoId = existing?.note_memo_id || null
     let noteUploadedAt = existing?.note_uploaded_at || null
     let noteError: string | null = existing?.note_error || null
+    let noteWarning: string | null = null
     if (shouldUpload) {
       const uploaded = await uploadNote(context.env, {
         ...(existing || ({} as ReviewRow)),
         markdown
       } as ReviewRow)
       if (uploaded.memoId) {
+        const previousMemoId = existing?.note_memo_id || null
         memoId = uploaded.memoId
         noteUploadedAt = new Date().toISOString().replace('T', ' ').slice(0, 19)
         noteError = null
+        // YAF MCP 已支持 delete_memo：先确保新版上传成功，再删除旧版，任何失败都不会两头丢笔记。
+        if (previousMemoId && previousMemoId !== uploaded.memoId) {
+          const removed = await deleteOldNote(context.env, previousMemoId)
+          if (!removed.ok) {
+            noteWarning = `新版笔记已上传，但旧版笔记删除失败（可在 YAF 手动清理）：${removed.error}`
+          }
+        }
       } else {
         noteError = uploaded.error
       }
@@ -449,6 +475,8 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
       stats: summary,
       ai_error: aiError || null,
       note_uploaded: Boolean(memoId),
+      note_upload_failed: Boolean(shouldUpload && noteError),
+      note_warning: noteWarning,
       note_tag: NOTE_TAG
     })
   })
