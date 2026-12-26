@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
 import ImageLightbox from './ImageLightbox.vue'
-import { buildTvChartUrl } from '../lib/tv'
+import { buildTvChartUrl, marketOpenBeijing } from '../lib/tv'
 import type { TradeDetailData } from '../lib/trade-detail'
 
 type TradeDetail = TradeDetailData
@@ -75,21 +75,41 @@ function imageLabel(index: number): string {
 }
 const showLightbox = ref(false)
 const lightboxIndex = ref(0)
-const detailTvUrl = computed(() => {
+const detailTvMeta = computed(() => {
   const d = detail.value
-  if (!d) return 'https://www.tradingview.com/chart/'
-  const dateStr = String(d.entry_time || '').slice(0, 10)
-  const timePart = String(d.entry_time || '').slice(11, 16)
-  return buildTvChartUrl({
-    symbol: d.symbol || 'XAUUSD',
-    interval: '5min',
-    date: dateStr,
-    timeText: timePart
-  })
+  const dateStr = String(d?.entry_time || '').slice(0, 10)
+  const symbol = d?.symbol || 'XAUUSD'
+  return {
+    url: buildTvChartUrl({ symbol, interval: '5min', date: dateStr }),
+    open: marketOpenBeijing(symbol, dateStr)
+  }
 })
+const detailTvUrl = computed(() => detailTvMeta.value.url)
+const detailTvTitle = computed(
+  () =>
+    `跳转 TradingView 查看 ${detailTvMeta.value.open.dateTimeText} 开盘行情（北京时间），已复制开盘时间供 Alt+G 直达`
+)
 const lightboxImages = computed(() =>
   chartImages.value.map((url, index) => ({ url, label: imageLabel(index) || '当日 K 线' }))
 )
+function onTvLinkClick() {
+  window.open(detailTvUrl.value, '_blank', 'noopener,noreferrer')
+  const meta = detailTvMeta.value
+  const text = meta.open.dateTimeText
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(
+      () => {
+        message.info(`已复制开盘时间 ${text}；若 TV 未自动定位，按 Alt+G → 粘贴 → 回车直达`, { duration: 7000 })
+      },
+      () => {
+        message.info(`开盘时间（北京）：${text}；可在 TV 按 Alt+G 输入直达`, { duration: 6000 })
+      }
+    )
+  } else {
+    message.info(`开盘时间（北京）：${text}；可在 TV 按 Alt+G 输入直达`, { duration: 6000 })
+  }
+}
+
 function openLightbox(index: number) {
   lightboxIndex.value = index
   showLightbox.value = true
@@ -310,13 +330,15 @@ watch(
         </div>
       </div>
       <div v-if="detail" class="wide tv-jump-bar">
-        <span class="tv-jump-tip">查看 {{ detail.symbol }} 清晰实时行情（跳转 TradingView 当天页面）</span>
+        <span class="tv-jump-tip">查看 {{ detail.symbol }} 当天开盘行情（{{ detailTvMeta.open.desc }} 北京）</span>
         <a
           class="tv-jump-link"
           :href="detailTvUrl"
           target="_blank"
           rel="noopener noreferrer"
+          :title="detailTvTitle"
           data-testid="tv-open-day-link"
+          @click.prevent="onTvLinkClick"
         >
           TradingView 在线行情 ↗
         </a>

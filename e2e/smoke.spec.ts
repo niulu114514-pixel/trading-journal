@@ -1233,13 +1233,19 @@ test('TradingView 在线行情文案统一、无项目内嵌图表、点击直�
   expect(href).toBeTruthy()
   const u = new URL(href!)
   expect(u.origin + u.pathname).toBe('https://www.tradingview.com/chart/')
-  expect(u.searchParams.get('date')).toBeTruthy()
+  const tsSec = Number(u.searchParams.get('date'))
+  expect(tsSec).toBeGreaterThan(0)
+  // 黄金默认对齐当天 MT5 开盘：2026-11-16 仍在冬令时（北京 06:00 = UTC 前一天 22:00）
+  expect(new Date(tsSec * 1000).toISOString()).toBe('2026-11-15T22:00:00.000Z')
 
-  // 点击直接在新标签页打开（项目内不出现弹窗或内嵌 iframe）
+  // 点击直接在新标签页打开，同时把开盘日期时间复制到剪贴板（Alt+G 粘贴直达）
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   const [popup] = await Promise.all([context.waitForEvent('page'), tvLink.click()])
   await popup.waitForLoadState('domcontentloaded')
   expect(popup.url()).toContain('https://www.tradingview.com/chart/')
   expect(popup.url()).toContain('date=')
+  const clipText = await page.evaluate(() => navigator.clipboard.readText())
+  expect(clipText).toBe('2026-11-16 06:00')
   expect(page.locator('.tv-modal-card')).toHaveCount(0)
   expect(page.locator('iframe.tv-iframe')).toHaveCount(0)
   await popup.close()
@@ -1255,4 +1261,17 @@ test('TradingView 在线行情文案统一、无项目内嵌图表、点击直�
   await expect(detail.locator('.tv-fold-card')).toHaveCount(0)
   await expect(detail.locator('iframe.tv-iframe')).toHaveCount(0)
   expect(tvEmbeddedRequests).toBe(0)
+
+  // 详情链接点击同样只开一个标签页，且剪贴板更新为该详情日期的开盘时间（不会开两个窗口或没触发复制）
+  await page.evaluate(() => navigator.clipboard.writeText('CLEARED'))
+  const pagesBeforeDetail = context.pages().length
+  await detailTv.click({ noWaitAfter: true })
+  await page.waitForTimeout(1000)
+  const pagesAfterDetail = context.pages()
+  expect(pagesAfterDetail.length).toBe(pagesBeforeDetail + 1) // 只新增 1 个标签页
+  const clipDetail = await page.evaluate(() => navigator.clipboard.readText())
+  expect(clipDetail).toMatch(/^2026-12-24 \d{2}:\d{2}$/) // 匹配目标日期（target 是 12-24 交易）
+  const newTabUrl = pagesAfterDetail[pagesAfterDetail.length - 1].url()
+  expect(newTabUrl).toContain('https://www.tradingview.com/chart/')
+  await pagesAfterDetail[pagesAfterDetail.length - 1].close()
 })

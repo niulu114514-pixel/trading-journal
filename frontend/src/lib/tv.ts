@@ -83,6 +83,30 @@ export function tvIntervalValue(interval: string | null | undefined): string {
   return '5'
 }
 
+import { beijingShiftHoursFromMt5, shiftWallClock } from '../../../src/lib/market-time'
+
+const INDEX_SYMBOLS = new Set(['NAS100', 'US100', 'NDX', 'US30', 'DJI', 'DJIA', 'SPX500', 'SPX', 'US500'])
+
+/** 计算某品种当天开盘时间（转换为北京时间 HH:mm），用于跳转与剪贴板直达定位。 */
+export function marketOpenBeijing(
+  symbolInput: string,
+  date: string
+): { time: string; dateTimeText: string; desc: string } {
+  const norm = normalizeSymbol(symbolInput)
+  const isIndex = INDEX_SYMBOLS.has(norm)
+  let hhmm = '06:00'
+  if (isIndex) {
+    // 美股常规开盘 09:30 ET：美东夏令时(UTC-4)对应北京 21:30，冬令时(UTC-5)对应北京 22:30
+    hhmm = beijingShiftHoursFromMt5(date) === 5 ? '21:30' : '22:30'
+  } else {
+    // MT5 交易日 00:00 开盘 -> 北京时间 05:00（夏令时）/ 06:00（冬令时）
+    const shifted = shiftWallClock(`${date} 00:00:00`, beijingShiftHoursFromMt5(date))
+    hhmm = shifted ? shifted.slice(11, 16) : '06:00'
+  }
+  const desc = isIndex ? `美股开盘 ${hhmm}` : `开盘 ${hhmm}`
+  return { time: hhmm, dateTimeText: `${date} ${hhmm}`, desc }
+}
+
 export interface TvChartUrlOptions {
   symbol: string
   interval?: string
@@ -96,7 +120,8 @@ export interface TvChartUrlOptions {
 export function buildTvChartUrl(options: TvChartUrlOptions): string {
   const symbol = tvSymbolFor(options.symbol, options.source || 'oanda')
   const interval = tvIntervalValue(options.interval)
-  let tsMs = Date.parse(`${options.date}T12:00:00+08:00`)
+  const open = marketOpenBeijing(options.symbol, options.date)
+  let tsMs = Date.parse(`${options.date}T${open.time}:00+08:00`)
   const rawTime = String(options.timeText || '').trim()
   if (rawTime) {
     if (/^\d{2}:\d{2}/.test(rawTime)) {

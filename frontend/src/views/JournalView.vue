@@ -10,7 +10,7 @@ import DashboardImageDialog from '../components/DashboardImageDialog.vue'
 import TradeDetailDialog from '../components/TradeDetailDialog.vue'
 import DailyChartAutoModal from '../components/DailyChartAutoModal.vue'
 import ImageLightbox from '../components/ImageLightbox.vue'
-import { buildTvChartUrl } from '../lib/tv'
+import { buildTvChartUrl, marketOpenBeijing } from '../lib/tv'
 import { uploadImageWithRetry } from '../lib/upload-image'
 import {
   DASHBOARD_IMAGE_OPTIONS,
@@ -432,6 +432,7 @@ const journalTvSymbol = computed(() => {
   const found = trades.value.find((t) => String(t.entry_time || '').slice(0, 10) === dailyChartDate.value && t.symbol)
   return found ? String(found.symbol) : 'XAUUSD'
 })
+const journalTvOpen = computed(() => marketOpenBeijing(journalTvSymbol.value, dailyChartDate.value))
 const journalTvUrl = computed(() =>
   buildTvChartUrl({
     symbol: journalTvSymbol.value,
@@ -439,6 +440,22 @@ const journalTvUrl = computed(() =>
     date: dailyChartDate.value
   })
 )
+function onJournalTvClick() {
+  window.open(journalTvUrl.value, '_blank', 'noopener,noreferrer')
+  const text = journalTvOpen.value.dateTimeText
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).then(
+      () => {
+        message.info(`已复制开盘时间 ${text}；若 TV 未自动定位，按 Alt+G → 粘贴 → 回车直达`, { duration: 7000 })
+      },
+      () => {
+        message.info(`开盘时间（北京）：${text}；可在 TV 按 Alt+G 输入直达`, { duration: 6000 })
+      }
+    )
+  } else {
+    message.info(`开盘时间（北京）：${text}；可在 TV 按 Alt+G 输入直达`, { duration: 6000 })
+  }
+}
 function openChartLightbox(index: number) {
   chartLightboxIndex.value = index
   showChartLightbox.value = true
@@ -621,7 +638,9 @@ onMounted(async () => {
             :href="journalTvUrl"
             target="_blank"
             rel="noopener noreferrer"
+            :title="`跳转 TradingView 查看 ${journalTvOpen.dateTimeText} 开盘行情（北京时间）`"
             data-testid="journal-tv-link"
+            @click.prevent="onJournalTvClick"
           >
             TradingView 在线行情
           </a>
