@@ -21,6 +21,15 @@ import { resolveBeijingTimes } from '../lib/market-time'
 import { readDisciplineSettings } from './discipline-settings'
 import { computeNeurons, extractUsageTokens, recordAiUsage } from './ai-usage'
 import { updateMaintenanceJob } from './maintenance-jobs'
+import {
+  ensureQuantifiedRules,
+  enrichCritiqueComment,
+  isQuantifiedRule,
+  marketForAi,
+  mustKeepRulesFromChecks,
+  synthesizeRuleChecks,
+  buildSingleCritiqueSystemPrompt
+} from '../lib/discipline-rules'
 import type { BackupWorkflowParams } from '../workflows/types'
 
 interface ReviewRow {
@@ -310,19 +319,33 @@ function buildSingleRuleCritique(
   if (market.mfe_pct_60m !== null && market.mae_pct_60m !== null) {
     parts.push(`入场后60分钟最大浮盈/浮亏约 ${market.mfe_pct_60m}% / ${market.mae_pct_60m}%`)
   }
+  const safeMarket = marketForAi(market)
+  if (hold !== null && hold > 3600) {
+    // 长持仓规则简评只引用持仓全程 MFE/MAE，剔除 60 分钟窗口片段，避免误评
+    const idx60 = parts.findIndex((p) => p.includes('60分钟'))
+    if (idx60 >= 0) parts.splice(idx60, 1)
+    if (market.mfe_pct_hold !== null && market.mae_pct_hold !== null) {
+      parts.push(
+        `持仓全程最大浮盈/浮亏约 ${market.mfe_pct_hold}% / ${market.mae_pct_hold}%${market.hold_window_complete === false ? '（部分区间参考）' : ''}`
+      )
+    }
+  } else if (safeMarket && safeMarket.mfe_pct_60m === null) {
+    const idx60 = parts.findIndex((p) => p.includes('60分钟'))
+    if (idx60 >= 0) parts.splice(idx60, 1)
+  }
   const summaryEvidence = parts.length
     ? parts.join('，')
     : `盈亏 ${ret.toFixed(2)}，${isFastExit ? '快速离场' : '常规持仓'}`
   const advice =
     verdict === 'mistake'
-      ? '建议这类形态下次先列入冷静观察名单，连续出现两次前不再开仓'
+      ? '建议这类形态下次先列入冷静观察名单，同类信号连续出现两次未改善前暂停该形态开仓'
       : verdict === 'mixed'
-        ? '建议下次开仓前把止损位和入场理由先写下来再下单'
+        ? '建议下次开仓前把止损位和入场理由先写下来再下单，单笔止损后至少等 3 分钟再决定是否重开'
         : '本次执行较稳，继续保持按既定信号进出场'
   return {
     verdict,
     issues,
-    comment: `${summaryEvidence}；本笔结果 ${ret >= 0 ? '+' : ''}${ret.toFixed(2)}（AI 暂不可用，规则简评），${advice}。`
+    comment: `本笔结果 ${ret >= 0 ? '+' : ''}${ret.toFixed(2)}，${summaryEvidence}（规则简评）。${advice}。`
   }
 }
 
@@ -368,8 +391,28 @@ export async function runDayReview(
         })
       )
       const memoryRows = await env.DB.prepare(
-        'SELECT kind, content, trigger_text, pinned FROM discipline_memories ORDER BY pinned DESC, updated_at DESC LIMIT 30'
+        "SELECT kind, content, trigger_text, pinned FROM discipline_memories WHERE pinned = 1 OR source = 'manual' OR content GLOB '*[0-9]*' ORDER BY pinned DESC, updated_at DESC LIMIT 30"
       ).all()
+      // 取最近一个更早、且定了非空明日规则的交易日作为「昨日规则」基准（跳过周末/未复盘日）
+      const prevRows = await env.DB.prepare(
+        'SELECT trade_date, review_json FROM discipline_reviews WHERE trade_date < ? ORDER BY trade_date DESC LIMIT 6'
+      )
+        .bind(date)
+        .all<{ trade_date: string; review_json: string }>()
+      let previousRules: { date: string; rules: string[] } | null = null
+      for (const row of prevRows.results || []) {
+        const doc = parseJson<Partial<DisciplineReview>>(row.review_json, {})
+        const rules = Array.isArray(doc.tomorrow_rules)
+          ? doc.tomorrow_rules
+              .map((r) => String(r || '').trim())
+              .filter(Boolean)
+              .slice(0, 3)
+          : []
+        if (rules.length) {
+          previousRules = { date: String(row.trade_date), rules }
+          break
+        }
+      }
       const promptMemories = (memoryRows.results || []).map((row: any) => ({
         kind: String(row.kind || 'insight'),
         content: String(row.content || ''),
@@ -400,6 +443,7 @@ export async function runDayReview(
         marketContexts,
         tradeContexts,
         promptMemories,
+        previousRules,
         warnings: fetched.warnings,
         provider: fetched.provider,
         dataSource,
@@ -415,6 +459,8 @@ export async function runDayReview(
     '复盘2-AI 生成复盘内容',
     { retries: { limit: 1, delay: '5 seconds' }, timeout: '6 minutes' },
     async () => {
+      const settingsForRules = await readDisciplineSettings(env.DB)
+      const effectivePreviousRules = settingsForRules.rule_check_enabled ? prepared.previousRules : null
       const prompt = buildPrompt(
         date,
         trades,
@@ -422,10 +468,11 @@ export async function runDayReview(
         prepared.marketContexts,
         prepared.tradeContexts,
         prepared.warnings,
-        prepared.promptMemories
+        prepared.promptMemories,
+        { previousRules: effectivePreviousRules }
       )
-      const ai = await requestAiReview(env, prompt.system, prompt.user)
-      let review = ai.raw ? normalizeReview(ai.raw, trades) : null
+      const ai = await requestAiReview(env, prompt.system, prompt.user, { maxTokens: 6144 })
+      let review = ai.raw ? normalizeReview(ai.raw, trades, prepared.tradeContexts) : null
       let model = ai.model
       let aiError = ai.error || ''
       if (!review) {
@@ -433,6 +480,26 @@ export async function runDayReview(
         model = '规则降级'
         aiError = aiError || 'AI 返回格式不可用'
       }
+      // 规则层统一质量兜底：昨日验收对齐、未达标规则优先保留迭代、明日规则 100% 含数字阈值且最多 3 条。
+      review.rule_checks = synthesizeRuleChecks(
+        effectivePreviousRules,
+        review.rule_checks,
+        settingsForRules.rule_check_enabled
+      )
+      if (review.rule_checks.length && effectivePreviousRules)
+        review.rule_check_source_date = effectivePreviousRules.date
+      review.tomorrow_rules = ensureQuantifiedRules(review.tomorrow_rules, prepared.summary, {
+        mustKeepRules: mustKeepRulesFromChecks(review.rule_checks)
+      })
+      review.trades = review.trades.map((item) => {
+        const trade = trades.find((t) => t.id === item.trade_id)
+        return trade
+          ? {
+              ...item,
+              comment: enrichCritiqueComment(item.comment, trade, prepared.tradeContexts[item.trade_id], item.verdict)
+            }
+          : item
+      })
       const markdown = buildMarkdown(date, review, prepared.summary, {
         model,
         dataSource: prepared.dataSource,
@@ -525,15 +592,18 @@ export async function runDayReview(
         .run()
 
       try {
-        const source = `review:${date}`
-        await env.DB.prepare('DELETE FROM discipline_memories WHERE source = ? AND pinned = 0').bind(source).run()
-        for (const problem of review.problems.slice(0, 4)) {
-          const content = `${problem.title}：${problem.fix || problem.detail}`.slice(0, 400)
+        // 自清洁：只保留置顶承诺、手动记录与量化规则；清掉历史按日期堆积的无数字口号记忆，防止套话喂回 AI。
+        await env.DB.prepare(
+          "DELETE FROM discipline_memories WHERE pinned = 0 AND (source = 'auto-rule' OR (source LIKE 'review:%' AND content NOT GLOB '*[0-9]*'))"
+        ).run()
+        const quantifiedRules = review.tomorrow_rules.filter((r) => isQuantifiedRule(r)).slice(0, 3)
+        const evidenceIds = [...new Set(review.problems.flatMap((p) => p.trade_ids || []))].slice(0, 10)
+        for (const rule of quantifiedRules) {
           await env.DB.prepare(
             `INSERT INTO discipline_memories (kind, content, trigger_text, pinned, source, evidence_trade_ids)
-             VALUES ('insight', ?, ?, 0, ?, ?)`
+             VALUES ('rule', ?, ?, 0, 'auto-rule', ?)`
           )
-            .bind(content, `${date} 复盘`, source, JSON.stringify(problem.trade_ids || []))
+            .bind(rule.slice(0, 200), `${date} 明日规则`, JSON.stringify(evidenceIds))
             .run()
         }
       } catch {
@@ -629,15 +699,10 @@ export async function runSingleTradeAnalysis(
       const aligned = resolveBeijingTimes(reviewTrade, 'mt5_auto')
 
       const memoryRows = await env.DB.prepare(
-        'SELECT kind, content, pinned FROM discipline_memories ORDER BY pinned DESC, updated_at DESC LIMIT 15'
+        "SELECT kind, content, pinned FROM discipline_memories WHERE pinned = 1 OR source = 'manual' OR content GLOB '*[0-9]*' ORDER BY pinned DESC, updated_at DESC LIMIT 15"
       ).all()
 
-      const system = [
-        '你是一名严格、简洁的交易纪律复盘教练，只针对这一笔交易做具体逐笔指正。',
-        '只根据提供的成交数据、对齐后的 K 线特征和历史记忆分析，严禁编造行情点位或指标，不预测下一笔涨跌。',
-        'verdict 只能是 good（执行合规）、mixed（有瑕疵）、mistake（纪律失误）、unclear（证据不足）。',
-        '只输出一个 JSON 对象：{"verdict":"good|mixed|mistake|unclear","issues":["不超过3个简短问题标签，每个12字内"],"comment":"40-80字具体点评，至少引用一个真实数据（如持仓秒数、当日区间位置、MFE/MAE、价格/盈亏或复盘反馈），并给一条可执行改进"}'
-      ].join('\n')
+      const system = buildSingleCritiqueSystemPrompt()
       const userPayload = {
         trade: {
           trade_id: reviewTrade.id,
@@ -657,11 +722,11 @@ export async function runSingleTradeAnalysis(
           entry_beijing: aligned.entryBeijing,
           exit_beijing: aligned.exitBeijing
         },
-        kline_market: { ...market, flags, bars_matched: bars.length > 0 }
+        kline_market: { ...(marketForAi(market) || market), flags, bars_matched: bars.length > 0 }
       }
       const ai = await requestAiReview(env, system, JSON.stringify(userPayload), {
-        maxTokens: 800,
-        timeoutMs: 22_000
+        maxTokens: 1200,
+        timeoutMs: 24_000
       })
 
       const rawObj: any = ai.raw && typeof ai.raw === 'object' ? ai.raw : null

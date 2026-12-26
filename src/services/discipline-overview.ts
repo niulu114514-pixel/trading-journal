@@ -6,6 +6,7 @@ import {
   type OverviewTrade
 } from '../lib/discipline-insights'
 import { formatBeijingTimestamp, type DisciplineReview } from '../lib/discipline'
+import { readDisciplineSettings } from './discipline-settings'
 
 function beijingToday(): string {
   return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10)
@@ -57,7 +58,7 @@ function toOverviewTrade(row: any): OverviewTrade {
  * 纪律总览查询：网页 /api/discipline/overview 与 MCP get_discipline_overview 共用同一实现，避免两处口径漂移。
  * 时间戳统一转为北京时间字符串。
  */
-export async function queryDisciplineOverview(db: D1Database, windowInput?: string | null) {
+export async function queryDisciplineOverview(db: D1Database, windowInput?: string | null, autoTagsOverride?: boolean) {
   const window = windowInput === '90d' || windowInput === 'all' ? windowInput : '30d'
   const today = beijingToday()
   const days = window === '30d' ? 30 : window === '90d' ? 90 : null
@@ -72,8 +73,10 @@ export async function queryDisciplineOverview(db: D1Database, windowInput?: stri
         .all()
     : await db.prepare(`SELECT ${OVERVIEW_TRADE_COLUMNS} FROM trades ORDER BY entry_time ASC, id ASC LIMIT 5000`).all()
 
+  const settings = await readDisciplineSettings(db)
+  const includeAutoRules = autoTagsOverride !== undefined ? autoTagsOverride : settings.auto_mistake_tags_enabled
   const windowTrades = (windowRows.results || []).map(toOverviewTrade)
-  const errors = aggregateMistakeErrors(windowTrades)
+  const errors = aggregateMistakeErrors(windowTrades, { includeAutoRules })
 
   const latestRow = await db
     .prepare(
@@ -83,16 +86,25 @@ export async function queryDisciplineOverview(db: D1Database, windowInput?: stri
   const parsedLatest = latestRow ? parseJson<Partial<DisciplineReview>>(latestRow.review_json, {}) : null
   let recentMistake = buildRecentMistake(latestRow, windowTrades)
   if (recentMistake) {
+    const dayRows = await db
+      .prepare(
+        `SELECT ${OVERVIEW_TRADE_COLUMNS} FROM trades WHERE substr(entry_time,1,10)=? ORDER BY entry_time ASC, id ASC LIMIT 500`
+      )
+      .bind(latestRow!.trade_date)
+      .all()
     const missingIds = recentMistake.trade_ids.filter((id) => !recentMistake!.trades.some((trade) => trade.id === id))
+    let extraRows: OverviewTrade[] = []
     if (missingIds.length) {
       const placeholders = missingIds.map(() => '?').join(',')
       const extra = await db
         .prepare(`SELECT ${OVERVIEW_TRADE_COLUMNS} FROM trades WHERE id IN (${placeholders})`)
         .bind(...missingIds)
         .all()
-      const combined = [...windowTrades, ...(extra.results || []).map(toOverviewTrade)]
-      recentMistake = buildRecentMistake(latestRow, combined) || recentMistake
+      extraRows = (extra.results || []).map(toOverviewTrade)
     }
+    const dayTrades = (dayRows.results || []).map(toOverviewTrade)
+    const contextTrades = [...windowTrades, ...dayTrades, ...extraRows]
+    recentMistake = buildRecentMistake(latestRow, contextTrades, contextTrades) || recentMistake
   }
   if (recentMistake) recentMistake.updated_at = formatBeijingTimestamp(recentMistake.updated_at)
 

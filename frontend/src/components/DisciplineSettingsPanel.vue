@@ -35,6 +35,10 @@ interface DisciplineSettingsData {
   recent_enabled: boolean
   memory_enabled: boolean
   label_enabled: boolean
+  auto_mistake_tags_enabled: boolean
+  rule_check_enabled: boolean
+  trade_reminder_enabled: boolean
+  auto_daily_review_enabled: boolean
 }
 
 const message = useMessage()
@@ -49,10 +53,16 @@ const settings = reactive<DisciplineSettingsData>({
   errors_enabled: true,
   recent_enabled: true,
   memory_enabled: true,
-  label_enabled: true
+  label_enabled: true,
+  auto_mistake_tags_enabled: true,
+  rule_check_enabled: true,
+  trade_reminder_enabled: true,
+  auto_daily_review_enabled: false
 })
 const savingKeys = reactive<Record<string, boolean>>({})
 const aiUsage = ref<AiUsageSummary | null>(null)
+const autoDailyReviewTime = ref<'06:30' | '23:30'>('06:30')
+const scheduleSaving = ref(false)
 
 const aiSwitches: Array<{ key: keyof DisciplineSettingsData; label: string; desc: string }> = [
   {
@@ -69,6 +79,21 @@ const aiSwitches: Array<{ key: keyof DisciplineSettingsData; label: string; desc
     key: 'auto_upload_note',
     label: '复盘后自动上传到 YAF 笔记',
     desc: '开启时日评完成后自动上传新版并替换旧版笔记；关闭则只保存在本站数据库。'
+  },
+  {
+    key: 'auto_mistake_tags_enabled',
+    label: '规则自动识别错误标签',
+    desc: '纯代码按客观行为（追单、重仓、频繁交易等）自动汇总错误档案，不额外消耗 AI 额度，也不改你的原始标签。'
+  },
+  {
+    key: 'rule_check_enabled',
+    label: '昨日规则今日验收',
+    desc: '生成日评时自动对照上一次定下的明日规则逐条判定遵守情况，未达标规则优先保留到明日继续执行。'
+  },
+  {
+    key: 'trade_reminder_enabled',
+    label: '新增交易显示纪律红线提醒',
+    desc: '在新增交易弹窗顶部显示昨日规则与置顶承诺的只读提醒，不影响保存交易。'
   }
 ]
 
@@ -115,8 +140,13 @@ function formatNum(n: number): string {
 async function load() {
   loading.value = true
   try {
-    const data = await api.get<{ settings: DisciplineSettingsData; ai_usage: AiUsageSummary }>('/discipline/settings')
+    const data = await api.get<{
+      settings: DisciplineSettingsData
+      auto_daily_review_time?: '06:30' | '23:30'
+      ai_usage: AiUsageSummary
+    }>('/discipline/settings')
     Object.assign(settings, data.settings)
+    if (data.auto_daily_review_time) autoDailyReviewTime.value = data.auto_daily_review_time
     aiUsage.value = data.ai_usage
   } catch (error) {
     message.error(error instanceof Error ? error.message : '加载纪律设置失败')
@@ -138,6 +168,22 @@ async function toggleSetting(key: keyof DisciplineSettingsData, value: boolean) 
     message.error(error instanceof Error ? error.message : '保存失败')
   } finally {
     savingKeys[key] = false
+  }
+}
+
+async function saveReviewTime(value: '06:30' | '23:30') {
+  if (scheduleSaving.value || autoDailyReviewTime.value === value) return
+  const prev = autoDailyReviewTime.value
+  autoDailyReviewTime.value = value
+  scheduleSaving.value = true
+  try {
+    await api.put('/discipline/settings', { auto_daily_review_time: value })
+    message.success('自动复盘时间已保存')
+  } catch (error) {
+    autoDailyReviewTime.value = prev
+    message.error(error instanceof Error ? error.message : '保存失败')
+  } finally {
+    scheduleSaving.value = false
   }
 }
 
@@ -264,6 +310,46 @@ onMounted(load)
             @update:value="(v: boolean) => toggleSetting(item.key, v)"
           />
         </div>
+      </div>
+    </section>
+
+    <!-- 每日自动复盘 -->
+    <section class="settings-card panel">
+      <header class="settings-card-head">
+        <div>
+          <h3>每日自动复盘（防忘点断档）</h3>
+          <p>开启后由定时任务在指定时间自动为「尚未生成复盘」的交易日补做 AI 日评并上传 YAF</p>
+        </div>
+      </header>
+      <div class="disc-switch-list">
+        <div class="disc-switch-row">
+          <div>
+            <strong>启用每日自动纪律复盘</strong>
+            <p>默认关闭。已有复盘的日期自动跳过不覆盖；当天无交易跳过；当日 Neurons 用量达 6,000 自动保护跳过。</p>
+          </div>
+          <n-switch
+            :value="settings.auto_daily_review_enabled"
+            :loading="Boolean(savingKeys.auto_daily_review_enabled)"
+            aria-label="启用每日自动纪律复盘"
+            @update:value="(v: boolean) => toggleSetting('auto_daily_review_enabled', v)"
+          />
+        </div>
+      </div>
+      <div class="auto-review-time-row">
+        <div class="auto-review-time-info">
+          <strong>触发时间（北京时间）</strong>
+          <small>到点后由 Cloudflare Workflow 后台执行，刷新网页不影响，可在右下角任务中心查看进度</small>
+        </div>
+        <n-radio-group
+          :value="autoDailyReviewTime"
+          :disabled="scheduleSaving || !settings.auto_daily_review_enabled"
+          size="small"
+          aria-label="自动复盘触发时间"
+          @update:value="(v: string) => saveReviewTime(v as '06:30' | '23:30')"
+        >
+          <n-radio-button value="06:30">06:30（复盘昨日）</n-radio-button>
+          <n-radio-button value="23:30">23:30（复盘当天）</n-radio-button>
+        </n-radio-group>
       </div>
     </section>
 

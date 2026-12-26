@@ -8,6 +8,12 @@ interface SampleTrade {
   symbol: string
   entry_time: string
   return_amount: number | null
+  lots?: number | null
+}
+interface EvidencePair {
+  label: string
+  from: SampleTrade
+  to: SampleTrade
 }
 interface ErrorStat {
   tag: string
@@ -18,6 +24,7 @@ interface ErrorStat {
   last_at: string
   trade_ids: number[]
   sample_trades: SampleTrade[]
+  auto_count?: number
 }
 interface RecentMistake {
   title: string
@@ -27,6 +34,7 @@ interface RecentMistake {
   fix: string
   trade_ids: number[]
   trades: SampleTrade[]
+  evidence_pairs?: EvidencePair[]
   confidence: '高' | '中' | '低'
   review_date: string
   updated_at: string
@@ -80,12 +88,14 @@ const props = withDefaults(
     refreshKey?: number
     moduleIndexEnabled?: boolean
     enabledModules?: Partial<Record<SectionKey, boolean>>
+    autoMistakeTagsEnabled?: boolean
   }>(),
   {
     reviewing: false,
     refreshKey: 0,
     moduleIndexEnabled: true,
-    enabledModules: () => ({})
+    enabledModules: () => ({}),
+    autoMistakeTagsEnabled: true
   }
 )
 const emit = defineEmits<{ (event: 'reanalyze'): void }>()
@@ -140,6 +150,10 @@ function setAllSections(open: boolean) {
     if (isSectionEnabled(key)) openSections[key] = open
   }
 }
+watch(
+  () => props.autoMistakeTagsEnabled,
+  () => void loadOverview()
+)
 defineExpose({ openSection, setAllSections })
 
 const overview = ref<OverviewData | null>(null)
@@ -229,7 +243,9 @@ async function loadOverview() {
   overviewLoading.value = true
   overviewError.value = ''
   try {
-    const result = await api.get<OverviewData>(`/discipline/overview?window=${windowFilter.value}`)
+    const result = await api.get<OverviewData>(
+      `/discipline/overview?window=${windowFilter.value}&auto_tags=${props.autoMistakeTagsEnabled ? '1' : '0'}`
+    )
     overview.value = result
     const nextEdits: Record<number, string[]> = {}
     const nextSaved: Record<number, string[]> = {}
@@ -245,6 +261,22 @@ async function loadOverview() {
   } finally {
     overviewLoading.value = false
   }
+}
+
+const unpairedRecentTrades = computed(() => {
+  const rm = overview.value?.recent_mistake
+  if (!rm) return []
+  const pairs = rm.evidence_pairs || []
+  if (!pairs.length) return rm.trades
+  const pairedIds = new Set<number>()
+  for (const p of pairs) {
+    pairedIds.add(p.from.id)
+    pairedIds.add(p.to.id)
+  }
+  return rm.trades.filter((item) => !pairedIds.has(item.id))
+})
+function pairTime(t: SampleTrade): string {
+  return t.entry_time.length >= 16 ? t.entry_time.slice(5, 16) : t.entry_time
 }
 
 function toggleTag(tradeId: number, tag: string) {
@@ -409,7 +441,7 @@ watch(
                 {{ overview.top_error.tag }} · {{ overview.top_error.count }} 次 ·
                 {{ lossMoney(overview.top_error.total_loss) }}
               </strong>
-              <strong v-else class="muted">补标后统计</strong>
+              <strong v-else class="muted">暂无统计数据</strong>
             </div>
           </div>
           <div class="cooling-action">
@@ -459,6 +491,9 @@ watch(
               </button>
             </div>
           </div>
+          <p v-if="autoMistakeTagsEnabled && overview.errors.length" class="auto-tag-source-note">
+            已自动合并规则引擎识别的客观行为标签（与手动标签按笔去重，不改动原始标签）；想写入手动标签可在下方「历史补标」确认保存。
+          </p>
           <div v-if="overview.errors.length" class="error-archive-list">
             <article v-for="error in overview.errors" :key="error.tag" class="error-archive-item">
               <button
@@ -468,7 +503,11 @@ watch(
                 @click="expandedTag = expandedTag === error.tag ? null : error.tag"
               >
                 <span class="error-tag">{{ error.tag }}</span>
-                <span class="error-count">{{ error.count }} 次</span>
+                <span class="error-count"
+                  >{{ error.count }} 次<small v-if="error.auto_count" class="auto-count-badge"
+                    >规则识别 {{ error.auto_count }}</small
+                  ></span
+                >
                 <span class="error-stat"
                   >累计 <b class="negative">{{ lossMoney(error.total_loss) }}</b></span
                 >
@@ -493,7 +532,13 @@ watch(
           </div>
           <div v-else class="empty-box compact">
             <strong>这个窗口内还没有错误标签</strong>
-            <p>到下方“历史补标”给历史交易打标签后，这里会自动汇总。</p>
+            <p>
+              {{
+                autoMistakeTagsEnabled
+                  ? '规则自动识别暂未命中明显异常，也可到下方“历史补标”手动补充标签。'
+                  : '规则自动识别已关闭；到下方“历史补标”打标签或在「设置 → 纪律复盘」开启自动识别。'
+              }}
+            </p>
           </div>
         </div>
       </section>
@@ -526,7 +571,7 @@ watch(
               <span class="confidence">置信度：{{ overview.recent_mistake.confidence }}</span>
             </div>
             <p v-if="overview.recent_mistake.evidence" class="mistake-evidence">
-              <b>亏损证据</b>{{ overview.recent_mistake.evidence }}
+              <b>错误证据</b>{{ overview.recent_mistake.evidence }}
             </p>
             <p v-if="overview.recent_mistake.fix" class="mistake-fix">
               <b>诊断建议</b>{{ overview.recent_mistake.fix }}
@@ -534,10 +579,31 @@ watch(
             <div v-if="overview.recent_mistake.trade_ids.length" class="mistake-trade-chips">
               <span v-for="id in overview.recent_mistake.trade_ids.slice(0, 16)" :key="id">#{{ id }}</span>
             </div>
-            <div v-if="overview.recent_mistake.trades.length" class="error-trade-list">
-              <div v-for="item in overview.recent_mistake.trades" :key="item.id" class="error-trade-row">
+            <div
+              v-if="overview.recent_mistake.evidence_pairs && overview.recent_mistake.evidence_pairs.length"
+              class="mistake-evidence-pairs"
+            >
+              <div v-for="(pair, pIdx) in overview.recent_mistake.evidence_pairs" :key="pIdx" class="mistake-pair-card">
+                <div class="mistake-pair-label">{{ pair.label }}</div>
+                <div class="mistake-pair-row">
+                  <div class="mistake-pair-node">
+                    <span>#{{ pair.from.id }} · {{ pair.from.symbol }}</span>
+                    <small>{{ pairTime(pair.from) }} · {{ pair.from.lots ?? '—' }} 手</small>
+                    <b :class="pnlClass(pair.from.return_amount)">{{ money(pair.from.return_amount) }}</b>
+                  </div>
+                  <span class="mistake-pair-arrow">→</span>
+                  <div class="mistake-pair-node to">
+                    <span>#{{ pair.to.id }} · {{ pair.to.symbol }}</span>
+                    <small>{{ pairTime(pair.to) }} · {{ pair.to.lots ?? '—' }} 手</small>
+                    <b :class="pnlClass(pair.to.return_amount)">{{ money(pair.to.return_amount) }}</b>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div v-if="unpairedRecentTrades.length" class="error-trade-list">
+              <div v-for="item in unpairedRecentTrades" :key="item.id" class="error-trade-row">
                 <span class="trade-id">#{{ item.id }}</span>
-                <span>{{ item.entry_time }}</span>
+                <span>{{ item.entry_time }} · {{ item.lots ?? '—' }}手</span>
                 <strong>{{ item.symbol }}</strong>
                 <b :class="pnlClass(item.return_amount)">{{ money(item.return_amount) }}</b>
               </div>

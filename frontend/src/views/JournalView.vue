@@ -9,6 +9,7 @@ import type { Trade } from '../types'
 import DashboardShareDialog from '../components/DashboardShareDialog.vue'
 import DashboardImageDialog from '../components/DashboardImageDialog.vue'
 import TradeDetailDialog from '../components/TradeDetailDialog.vue'
+import TradeDisciplineReminder from '../components/TradeDisciplineReminder.vue'
 import DailyChartAutoModal from '../components/DailyChartAutoModal.vue'
 import ImageLightbox from '../components/ImageLightbox.vue'
 import { buildTvChartUrl, marketOpenBeijing } from '../lib/tv'
@@ -745,8 +746,8 @@ onMounted(async () => {
       </div>
     </div>
     <n-modal v-model:show="showForm" preset="card" :title="editingId ? '编辑交易' : '新增交易'" class="trade-modal"
-      ><n-form label-placement="top"
-        ><n-grid responsive="screen" cols="1 s:2" :x-gap="12">
+      ><n-form label-placement="top">
+        <TradeDisciplineReminder v-if="showForm && !editingId" /><n-grid responsive="screen" cols="1 s:2" :x-gap="12">
           <n-form-item-gi label="品种代码"
             ><n-select
               v-model:value="form.symbol"
