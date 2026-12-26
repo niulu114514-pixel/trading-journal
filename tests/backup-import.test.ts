@@ -16,7 +16,7 @@ import {
   startImportUpload
 } from '../src/services/backup-import'
 import { concatBytes, crc32 } from '../src/lib/zip'
-import { omitLegacyColumns } from '../src/lib/backup-format'
+import { BACKUP_TABLES, omitLegacyColumns } from '../src/lib/backup-format'
 
 declare module 'cloudflare:test' {
   interface ProvidedEnv extends Env {
@@ -392,7 +392,7 @@ describe('从本地导出包导入备份', () => {
     expect(row).toMatchObject({
       status: 'completed',
       label: '导入 · 导出测试备份',
-      table_count: 11,
+      table_count: BACKUP_TABLES.length,
       row_count: 5,
       object_count: 2,
       reused_object_count: 0,

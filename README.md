@@ -12,12 +12,13 @@
 
 ## 功能
 
-- 交易记录：品种、方向、进出场、止损止盈、盈亏、复盘与交易形态；同一天的交易共用一张全天 K 线图。
-- 数据看板：胜率、盈亏比、利润因子、收益曲线、盈亏日历、品种表现，可生成只读分享链接，也可下载看板图片。
+- 交易记录：品种、方向、精确到秒的开/平仓时间、止损止盈、盈亏、错误标签（`mistake_tags`）、复盘与交易形态；同一天的交易共用一张全天 K 线图。
+- 数据看板：胜率、盈亏比、利润因子、收益曲线、盈亏日历、品种表现，可生成只读分享链接（手机端半屏原地弹详情），也可下载看板图片。
+- 纪律复盘：独立「纪律」页。用 Cloudflare Workers AI（主 `@cf/meta/llama-3.3-70b-instruct-fp8-fast`，失败自动降级）分析当天全部交易，并通过 FX MCP（`https://fx.312522.xyz/mcp`）临时拉取当天及前两天 1 分钟 K 线（K 线只在内存使用，不落库）；支持逐笔指正日历、交易详情内逐笔指正、历史错误档案、近期最严重错误、AI 记忆库与历史补标，以及 YAF 笔记上传与点击标题直达 `#交易日志/纪律复盘` 标签页。笔记/行情状态为实时真实连接检测。
 - 图片库：上传、文件夹、分类、只读分享（可设密码、限时、阅后即焚）。
 - 自定义选项：交易类型、市场周期、形态、出场方式、时间级别等。
-- 完整备份与恢复：后台快照 D1 与图片，可导出 ZIP 到本地，也可从 ZIP 导入。
-- MCP 接口：交易、统计、图片等常用工具，密钥分只读与读写两种权限。
+- 完整备份与恢复：后台快照 D1（含交易、纪律复盘 `discipline_reviews`、AI 记忆 `discipline_memories` 等全部业务表）与图片，可导出 ZIP 到本地，也可从 ZIP 导入。
+- MCP 接口（v2.8.0，共 13 个工具）：交易增删改查（含秒级时间、平仓时间与 `mistake_tags`）、统计、复盘洞察、图片，以及纪律复盘只读工具 `get_discipline_review`（按日查看 AI 复盘与逐笔指正）和 `get_discipline_overview`（错误档案、近期最严重错误与 AI 记忆库，用于降温自检）。密钥分只读（read）与读写（write）两种权限。
 
 ## 技术栈
 
@@ -39,3 +40,9 @@ pnpm dev
 
 已有数据库：`pnpm db:migrate` 应用增量迁移后 `pnpm deploy`，不要重新初始化。
 全新部署需先创建 D1、R2 并把资源 ID 写入 `wrangler.jsonc`，设置 `CONFIG_ENCRYPTION_KEY`、`SETUP_TOKEN` 两个 Secret，再 `pnpm db:init`（仅空库、仅一次）与 `pnpm deploy`。也可以用 `./deploy.sh` 一键预检、迁移、构建、部署。
+
+纪律复盘相关配置（均通过 `wrangler secret put` 设置，不进仓库）：
+
+- `YAF_MCP_TOKEN`：YAF 笔记 MCP Token（`https://yaf.benttey.de5.net/mcp`），用于上传复盘笔记与真实连通检测；可选 `YAF_MCP_URL` 覆盖默认地址。
+- `FX_MCP_AUTH`：FX 行情 MCP 的 Authorization 头（如 `Basic ...`），用于拉取 1 分钟 K 线与行情真实连通检测；可选 `FX_MCP_URL` 覆盖默认地址。
+- Workers AI：`wrangler.jsonc` 已配置 `ai: { "binding": "AI" }`；可选 `AI_MODEL_PRIMARY` / `AI_MODEL_FALLBACK` 环境变量覆盖默认模型。

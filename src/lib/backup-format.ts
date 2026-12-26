@@ -7,6 +7,8 @@ export const BACKUP_TABLES = [
   'settings',
   'trades',
   'monthly_stats',
+  'discipline_reviews',
+  'discipline_memories',
   'image_folders',
   'images',
   'daily_chart_images',

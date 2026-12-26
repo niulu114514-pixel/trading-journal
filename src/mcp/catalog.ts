@@ -10,8 +10,8 @@ export interface McpToolDef {
   /** 完整描述（tools/list 返回给 MCP 客户端，决定模型何时调用、怎么传参） */
   desc: string
   inputSchema?: Record<string, unknown>
-  /** 分组：交易 / 统计 / 图片 */
-  group: 'trades' | 'stats' | 'images'
+  /** 分组：交易 / 统计 / 纪律复盘 / 图片 */
+  group: 'trades' | 'stats' | 'discipline' | 'images'
   /** 写操作需要 write 或 admin 密钥 */
   write: boolean
   /** 破坏性操作（删除、覆盖），前端用红色标识 */
@@ -155,6 +155,34 @@ export const MCP_TOOLS: McpToolDef[] = [
       from: { type: 'string', description: '开仓时间 ≥ 该日期，YYYY-MM-DD（北京时间）' },
       to: { type: 'string', description: '开仓时间 < 该日期，YYYY-MM-DD（北京时间）' },
       limit: { type: 'integer', minimum: 1, maximum: 120, description: '最多返回期数，默认 30，最大 120' }
+    })
+  },
+
+  // ---------- 纪律复盘 ----------
+  {
+    name: 'get_discipline_review',
+    title: '当日纪律复盘',
+    group: 'discipline',
+    write: false,
+    idempotent: true,
+    desc: '按日期只读查询已生成的 AI 纪律复盘（不会触发重新分析）：日评级 verdict（合规/一般/较差）、今日结论 summary、主要问题 problems、逐笔指正 trades（其内 verdict 为 good 合规 / mixed 有瑕疵 / mistake 错误 / unclear 数据不足）、明日规则 tomorrow_rules、降温提醒 cooling_line，以及 YAF 笔记链接 note_url 与北京时间 updated_at。未生成复盘时 exists=false。',
+    inputSchema: objectSchema({
+      date: { type: 'string', description: '复盘日期 YYYY-MM-DD（北京时间），省略时默认今天' }
+    })
+  },
+  {
+    name: 'get_discipline_overview',
+    title: '纪律降温与错误档案',
+    group: 'discipline',
+    write: false,
+    idempotent: true,
+    desc: '获取纪律页总览（与网页降温卡、历史错误档案、近期最严重错误、AI 记忆库同源）：行动提醒 action_line、最近一次复盘 latest_review、各错误标签统计 errors（次数、累计亏损、单笔最大亏损、最近出现时间）、近期最严重错误 recent_mistake 与 AI 长期记忆 memories（含置顶纪律承诺）。适合交易前或连续亏损后做降温自检。',
+    inputSchema: objectSchema({
+      window: {
+        type: 'string',
+        enum: ['30d', '90d', 'all'],
+        description: '统计窗口：近 30 天（30d）/ 近 90 天（90d）/ 全部（all），默认 30d'
+      }
     })
   },
 

@@ -22,6 +22,8 @@ import {
 } from '../routes/images'
 import { normalizeMistakeTags } from '../lib/trades'
 import { tradeFieldsSchema } from '../routes/trades'
+import { queryDisciplineReview } from '../routes/discipline'
+import { queryDisciplineOverview } from '../services/discipline-overview'
 import { rebuildMonth, updateMonthlyStats } from '../services/monthly-stats'
 import { authenticateMcpRequest } from './auth'
 import { computeMcpInsights } from './insights'
@@ -723,6 +725,46 @@ async function executeMcpMethod(
             id
           )
         )
+      }
+
+      case 'get_discipline_review': {
+        const p = params || {}
+        const date = p.date ? String(p.date) : new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10)
+        if (!isValidDateKey(date)) {
+          return c.json(jsonRpcError(-32602, 'Invalid params: date must be YYYY-MM-DD', id), 400)
+        }
+        const review = await queryDisciplineReview(db, date, c.env)
+        if (!review) {
+          return c.json(jsonRpcResult({ date, exists: false, review: null, message: '这一天还没有纪律复盘记录' }, id))
+        }
+        return c.json(
+          jsonRpcResult(
+            {
+              exists: true,
+              date: review.date,
+              verdict: review.verdict,
+              summary: review.summary,
+              model: review.model,
+              data_source: review.data_source,
+              updated_at: review.updated_at,
+              note_memo_id: review.note_memo_id,
+              note_url: review.note_url,
+              review: review.review
+            },
+            id
+          )
+        )
+      }
+
+      case 'get_discipline_overview': {
+        const p = params || {}
+        const window = p.window === undefined || p.window === null || p.window === '' ? '30d' : String(p.window)
+        if (!['30d', '90d', 'all'].includes(window)) {
+          return c.json(jsonRpcError(-32602, 'Invalid params: window must be 30d, 90d or all', id), 400)
+        }
+        const overview = await queryDisciplineOverview(db, window)
+        const { label_trades: _labelTrades, ...result } = overview
+        return c.json(jsonRpcResult(result, id))
       }
 
       case 'get_stats': {

@@ -46,6 +46,11 @@ interface DayReviewPayload {
   updated_at?: string
 }
 
+const props = withDefaults(defineProps<{ refreshKey?: number }>(), { refreshKey: 0 })
+const emit = defineEmits<{
+  (event: 'reviewed', date: string): void
+}>()
+
 const message = useMessage()
 const weekdays = ['一', '二', '三', '四', '五', '六', '日']
 const loading = ref(false)
@@ -176,7 +181,8 @@ async function loadDayData(date: string, reset: boolean) {
     if (seq !== daySeq) return
     dayTrades.value = dayData.trades || []
     daySummary.value = dayData.summary || null
-    dayReview.value = review
+    // optional=1 在无复盘时也会返回 200 包裹对象（review 为 null），不能把包裹对象当成已复盘。
+    dayReview.value = review && review.review ? review : null
   } catch (error) {
     if (seq === daySeq) message.error(error instanceof Error ? error.message : '当天交易加载失败')
   } finally {
@@ -204,6 +210,7 @@ async function analyzeDay() {
   try {
     dayReview.value = await api.post<DayReviewPayload>('/discipline/reviews', { date: selectedDate.value })
     await loadMonth()
+    emit('reviewed', selectedDate.value)
     message.success('当天逐笔指正已生成')
   } catch (error) {
     message.error(error instanceof Error ? error.message : '生成逐笔指正失败')
@@ -214,10 +221,16 @@ async function analyzeDay() {
 function onTradeReviewed(date: string) {
   void loadMonth()
   if (date === selectedDate.value && showDay.value) void loadDayData(date, false)
+  emit('reviewed', date)
 }
 
 onMounted(loadMonth)
 watch(month, loadMonth)
+// 上方「重新分析」完成后同步刷新日历上的评级标记。
+watch(
+  () => props.refreshKey,
+  () => void loadMonth()
+)
 </script>
 
 <template>

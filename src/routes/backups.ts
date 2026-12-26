@@ -46,7 +46,13 @@ function backupLabelDate(date: Date = new Date()): string {
   return journalDateKey(date).replace(/-/g, '/')
 }
 
-async function runChunkedBackup(env: Bindings, step: WorkflowStep, id: string, labelValue: string, stepPrefix: string) {
+export async function runChunkedBackup(
+  env: Bindings,
+  step: WorkflowStep,
+  id: string,
+  labelValue: string,
+  stepPrefix: string
+) {
   const label = labelValue.trim().slice(0, 80) || `完整备份 ${backupLabelDate()}`
   const tableChunks: BackupTableChunk[] = [],
     objectChunks: BackupObjectChunk[] = []
@@ -800,11 +806,17 @@ async function deleteR2Prefix(bucket: R2Bucket, prefix: string): Promise<void> {
   } while (cursor)
 }
 
-async function restoreBackupTables(
+export async function restoreBackupTables(
   db: D1Database,
   tables: Record<BackupTable, Record<string, unknown>[]>
 ): Promise<void> {
-  const addedLater = new Set<BackupTable>(['image_folders', 'daily_chart_images', 'share_links'])
+  const addedLater = new Set<BackupTable>([
+    'image_folders',
+    'daily_chart_images',
+    'share_links',
+    'discipline_reviews',
+    'discipline_memories'
+  ])
   for (const table of BACKUP_TABLES)
     if (!Array.isArray(tables[table])) {
       if (addedLater.has(table)) tables[table] = []

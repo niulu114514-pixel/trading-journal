@@ -787,3 +787,80 @@ test('纪律页状态胶囊读取真实检测接口、删除多余提示文字�
   expect(Math.abs(alignment.tagInnerOffset)).toBeLessThanOrEqual(2)
   expect(Math.abs(alignment.tagTitleOffset)).toBeLessThanOrEqual(2)
 })
+
+test('纪律页日历弹窗生成指正后自动刷新上方复盘卡片', async ({ page }) => {
+  await login(page)
+  const today = beijingDateKey()
+  let generated = false
+  let contextRequests = 0
+
+  await page.route('**/api/discipline/context*', async (route) => {
+    contextRequests += 1
+    const review = generated
+      ? {
+          date: today,
+          status: 'completed',
+          summary: '日历生成的新结论',
+          verdict: '合规',
+          review: {
+            summary: '日历生成的新结论',
+            verdict: '合规',
+            problems: [],
+            trades: [],
+            tomorrow_rules: [],
+            cooling_line: '保持耐心'
+          },
+          markdown: '',
+          model: '@cf/test-model',
+          data_source: '无行情数据（仅交易记录）',
+          kline_meta: {},
+          note_memo_id: 'memo-from-calendar',
+          note_url: 'https://yaf.benttey.de5.net/#tag=test',
+          note_uploaded_at: '2026-12-26 00:41:34',
+          note_error: null,
+          updated_at: '2026-12-26 00:41:34'
+        }
+      : null
+    const response = await route.fetch()
+    const json = await response.json()
+    json.review = review
+    await route.fulfill({ response, json })
+  })
+
+  await page.route('**/api/discipline/reviews', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    generated = true
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        date: today,
+        verdict: '合规',
+        summary: '日历生成的新结论',
+        review: { summary: '日历生成的新结论', trades: [] },
+        updated_at: '2026-12-26 00:41:34'
+      })
+    })
+  })
+
+  await page.goto('/discipline')
+  await expect(page.locator('.discipline-prompt')).toBeVisible()
+
+  const todayDay = Number(today.slice(8, 10))
+  await page
+    .locator('.critique-calendar-panel .calendar-day:not([disabled])', {
+      has: page.locator('span', { hasText: new RegExp('^' + todayDay + '$') })
+    })
+    .first()
+    .click()
+
+  const dayModal = page.locator('.critique-day-modal')
+  await expect(dayModal.getByRole('button', { name: '生成本日逐笔指正' })).toBeVisible()
+  await dayModal.getByRole('button', { name: '生成本日逐笔指正' }).click()
+
+  // 无需刷新页面，上方当日复盘卡片即展示日历生成的新结论。
+  await expect(page.locator('.discipline-result-head')).toBeVisible()
+  await expect(page.locator('.discipline-summary')).toContainText('日历生成的新结论')
+  await expect(page.locator('.discipline-verdict-meta')).toContainText('2026-12-26 00:41:34')
+  expect(contextRequests).toBeGreaterThanOrEqual(2)
+})

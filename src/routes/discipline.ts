@@ -9,6 +9,7 @@ import {
   buildSummary,
   buildTradeMarketContext,
   extractJsonObject,
+  formatBeijingTimestamp,
   normalizeReview,
   type DisciplineReview,
   type ReviewTrade
@@ -18,13 +19,7 @@ import { yafAddMemo, checkYafConnection, type ServiceHealthResult } from '../ser
 import { sha256Text } from '../lib/crypto'
 import { z } from 'zod'
 import { normalizeMistakeTags } from '../lib/trades'
-import {
-  MISTAKE_TAGS,
-  aggregateMistakeErrors,
-  buildMistakeSuggestions,
-  buildRecentMistake,
-  type OverviewTrade
-} from '../lib/discipline-insights'
+import { queryDisciplineOverview } from '../services/discipline-overview'
 
 interface ReviewRow {
   trade_date: string
@@ -125,9 +120,16 @@ function serializeReview(row: ReviewRow, noteUrl = buildYafReviewTagUrl()) {
     note_url: noteUrl,
     note_uploaded_at: row.note_uploaded_at,
     note_error: row.note_error,
-    created_at: row.created_at,
-    updated_at: row.updated_at
+    created_at: formatBeijingTimestamp(row.created_at),
+    updated_at: formatBeijingTimestamp(row.updated_at)
   }
+}
+
+/** 按日期读取已保存的纪律复盘（供路由与 MCP get_discipline_review 共用）。 */
+export async function queryDisciplineReview(db: D1Database, date: string, env?: { YAF_MCP_URL?: string }) {
+  const row = await db.prepare('SELECT * FROM discipline_reviews WHERE trade_date=?').bind(date).first<ReviewRow>()
+  if (!row) return null
+  return serializeReview(row, buildYafReviewTagUrl(env))
 }
 
 interface CachedServiceStatus {
@@ -201,23 +203,6 @@ async function uploadNote(
   } catch (error) {
     return { memoId: null, error: error instanceof Error ? error.message : '上传笔记失败' }
   }
-}
-
-function shiftDayKeyText(dateKey: string, delta: number): string {
-  const date = new Date(`${dateKey}T00:00:00Z`)
-  date.setUTCDate(date.getUTCDate() + delta)
-  return date.toISOString().slice(0, 10)
-}
-
-function parseMistakeTagListText(value: string | null | undefined): string[] {
-  return [
-    ...new Set(
-      String(value || '')
-        .split(/[,，、]/)
-        .map((item) => item.trim())
-        .filter(Boolean)
-    )
-  ]
 }
 
 export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
@@ -505,116 +490,7 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
   const memoryUpdateSchema = memoryCreateSchema.partial()
 
   app.get('/api/discipline/overview', async (context) => {
-    const rawWindow = context.req.query('window') || '30d'
-    const window = rawWindow === '90d' || rawWindow === 'all' ? rawWindow : '30d'
-    const today = beijingToday()
-    const days = window === '30d' ? 30 : window === '90d' ? 90 : null
-    const start = days ? shiftDayKeyText(today, -(days - 1)) : null
-
-    const windowRows = start
-      ? await context.env.DB.prepare(
-          `SELECT id,symbol,direction,lots,entry_time,exit_time,return_amount,trade_logic,review,mistake_tags
-           FROM trades WHERE entry_time >= ? ORDER BY entry_time ASC, id ASC LIMIT 5000`
-        )
-          .bind(start)
-          .all()
-      : await context.env.DB.prepare(
-          `SELECT id,symbol,direction,lots,entry_time,exit_time,return_amount,trade_logic,review,mistake_tags
-           FROM trades ORDER BY entry_time ASC, id ASC LIMIT 5000`
-        ).all()
-
-    const toOverviewTrade = (row: any): OverviewTrade => ({
-      id: Number(row.id),
-      symbol: String(row.symbol || ''),
-      direction: String(row.direction || ''),
-      lots: row.lots === null || row.lots === undefined ? null : Number(row.lots),
-      entry_time: String(row.entry_time || ''),
-      exit_time: row.exit_time ? String(row.exit_time) : null,
-      return_amount: row.return_amount === null || row.return_amount === undefined ? null : Number(row.return_amount),
-      trade_logic: row.trade_logic ?? null,
-      review: row.review ?? null,
-      mistake_tags: row.mistake_tags ?? null
-    })
-
-    const windowTrades = (windowRows.results || []).map(toOverviewTrade)
-    const errors = aggregateMistakeErrors(windowTrades)
-
-    const latestRow = await context.env.DB.prepare(
-      'SELECT trade_date,summary,verdict,review_json,updated_at FROM discipline_reviews ORDER BY updated_at DESC, trade_date DESC LIMIT 1'
-    ).first<{ trade_date: string; summary: string; verdict: string; review_json: string; updated_at: string }>()
-    const parsedLatest = latestRow ? parseJson<Partial<DisciplineReview>>(latestRow.review_json, {}) : null
-    let recentMistake = buildRecentMistake(latestRow, windowTrades)
-    if (recentMistake) {
-      const missingIds = recentMistake.trade_ids.filter((id) => !recentMistake!.trades.some((trade) => trade.id === id))
-      if (missingIds.length) {
-        const placeholders = missingIds.map(() => '?').join(',')
-        const extra = await context.env.DB.prepare(
-          `SELECT id,symbol,direction,lots,entry_time,exit_time,return_amount,trade_logic,review,mistake_tags
-           FROM trades WHERE id IN (${placeholders})`
-        )
-          .bind(...missingIds)
-          .all()
-        const combined = [...windowTrades, ...(extra.results || []).map(toOverviewTrade)]
-        recentMistake = buildRecentMistake(latestRow, combined) || recentMistake
-      }
-    }
-
-    const memoryRows = await context.env.DB.prepare(
-      'SELECT * FROM discipline_memories ORDER BY pinned DESC, updated_at DESC, id DESC LIMIT 60'
-    ).all()
-    const memories = (memoryRows.results || []).map((row: any) => ({
-      id: Number(row.id),
-      kind: row.kind,
-      content: row.content,
-      trigger_text: row.trigger_text,
-      pinned: Boolean(row.pinned),
-      source: row.source,
-      evidence_trade_ids: parseJson<number[]>(row.evidence_trade_ids, []),
-      created_at: row.created_at,
-      updated_at: row.updated_at
-    }))
-    const pinnedMemory =
-      memories.find((item) => item.pinned && item.kind === 'commitment') || memories.find((item) => item.pinned)
-    const actionLine =
-      parsedLatest?.cooling_line ||
-      (pinnedMemory ? pinnedMemory.content : '') ||
-      '先按计划执行；连亏后先暂停，不要急着把亏损赚回来。'
-
-    // 历史补标：取最近 30 笔（不受窗口切换影响），建议只针对未打标的交易生成。
-    const recentTagRows = await context.env.DB.prepare(
-      `SELECT id,symbol,direction,lots,entry_time,exit_time,return_amount,trade_logic,review,mistake_tags
-       FROM trades ORDER BY entry_time DESC, id DESC LIMIT 30`
-    ).all()
-    const labelTradesRaw = (recentTagRows.results || []).map(toOverviewTrade)
-    const suggestions = buildMistakeSuggestions(labelTradesRaw)
-    const labelTrades = labelTradesRaw
-      .map((trade) => ({
-        ...trade,
-        tags: parseMistakeTagListText(trade.mistake_tags),
-        suggested_tags: suggestions[trade.id] || []
-      }))
-      .sort((left, right) => right.entry_time.localeCompare(left.entry_time) || right.id - left.id)
-
-    return context.json({
-      window,
-      today,
-      mistake_tag_options: MISTAKE_TAGS,
-      latest_review: latestRow
-        ? {
-            trade_date: latestRow.trade_date,
-            summary: latestRow.summary,
-            verdict: latestRow.verdict,
-            cooling_line: parsedLatest?.cooling_line || '',
-            updated_at: latestRow.updated_at
-          }
-        : null,
-      action_line: actionLine,
-      top_error: errors[0] || null,
-      recent_mistake: recentMistake,
-      errors,
-      memories,
-      label_trades: labelTrades
-    })
+    return context.json(await queryDisciplineOverview(context.env.DB, context.req.query('window')))
   })
 
   app.post('/api/discipline/memories', async (context) => {

@@ -48,9 +48,10 @@ interface Catalog {
 const GROUP_META: Record<string, { label: string; icon: string }> = {
   trades: { label: '交易', icon: '↗' },
   stats: { label: '统计', icon: '▥' },
+  discipline: { label: '纪律复盘', icon: '◈' },
   images: { label: '每日K线与图片', icon: '▧' }
 }
-const GROUP_ORDER = ['trades', 'stats', 'images']
+const GROUP_ORDER = ['trades', 'stats', 'discipline', 'images']
 
 const message = useMessage(),
   dialog = useDialog(),
@@ -142,7 +143,7 @@ onMounted(load)
     <header class="page-head">
       <div>
         <h1>MCP 服务</h1>
-        <p>用精简的核心工具管理交易、统计与每日 K 线</p>
+        <p>用精简的核心工具管理交易、统计、纪律复盘与每日 K 线</p>
       </div>
       <n-button type="primary" @click="showCreate = true">创建访问密钥</n-button>
     </header>

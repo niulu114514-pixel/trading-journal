@@ -5,6 +5,7 @@ import {
   buildSummary,
   buildTradeMarketContext,
   extractJsonObject,
+  formatBeijingTimestamp,
   normalizeReview,
   type KlineBarLike,
   type ReviewTrade
@@ -248,5 +249,15 @@ describe('proxy symbol price scaling', () => {
     expect(context.range_position_pct).not.toBeNull()
     expect(context.range_position_pct!).toBeLessThanOrEqual(100)
     expect(context.mfe_pct_60m).toBeLessThan(20)
+  })
+})
+
+describe('formatBeijingTimestamp', () => {
+  it('converts SQLite UTC datetime text and ISO strings to Beijing time', () => {
+    expect(formatBeijingTimestamp('2026-12-25 16:41:34')).toBe('2026-12-26 00:41:34')
+    expect(formatBeijingTimestamp('2026-12-25T16:41:34.000Z')).toBe('2026-12-26 00:41:34')
+    expect(formatBeijingTimestamp('2026-12-25T16:41:34+08:00')).toBe('2026-12-25 16:41:34')
+    expect(formatBeijingTimestamp(null)).toBe('')
+    expect(formatBeijingTimestamp('not-a-date')).toBe('not-a-date')
   })
 })

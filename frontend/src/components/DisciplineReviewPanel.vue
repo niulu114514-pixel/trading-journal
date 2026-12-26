@@ -209,6 +209,12 @@ function selectDate(next: string) {
   date.value = next
 }
 
+// 日历弹窗内重新生成逐笔指正后，同步刷新上方当日复盘卡片与降温/记忆模块。
+function onCalendarReviewed() {
+  void load()
+  overviewRefresh.value += 1
+}
+
 async function load() {
   loading.value = true
   failure.value = ''
@@ -476,7 +482,7 @@ watch(date, () => void load())
           </div>
         </div>
       </template>
-      <DisciplineCritiqueCalendar />
+      <DisciplineCritiqueCalendar :refresh-key="overviewRefresh" @reviewed="onCalendarReviewed" />
     </div>
 
     <div class="discipline-secondary">

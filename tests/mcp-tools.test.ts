@@ -41,11 +41,11 @@ async function call(
 
 describe('MCP catalog', () => {
   it('derives the write set from the catalog and annotates every tool', () => {
-    expect(MCP_TOOLS).toHaveLength(11)
+    expect(MCP_TOOLS).toHaveLength(13)
     for (const tool of MCP_TOOLS) {
       expect(tool.title).toBeTruthy()
       expect(tool.desc.length).toBeGreaterThan(10)
-      expect(['trades', 'stats', 'images']).toContain(tool.group)
+      expect(['trades', 'stats', 'discipline', 'images']).toContain(tool.group)
       expect(MCP_WRITE_METHODS.has(tool.name)).toBe(tool.write)
       if (tool.destructive) expect(tool.write).toBe(true)
       if (tool.inputSchema?.required) {
@@ -115,6 +115,8 @@ describe('MCP tools over JSON-RPC', () => {
     await applyD1Migrations(env.DB, env.TEST_MIGRATIONS)
     await env.DB.batch([
       env.DB.prepare('DELETE FROM trades'),
+      env.DB.prepare('DELETE FROM discipline_memories'),
+      env.DB.prepare('DELETE FROM discipline_reviews'),
       env.DB.prepare('DELETE FROM sessions'),
       env.DB.prepare('DELETE FROM login_attempts'),
       env.DB.prepare('DELETE FROM mcp_tokens'),
@@ -372,5 +374,69 @@ describe('MCP tools over JSON-RPC', () => {
     expect(result.data.sessions.find((item: Json) => item.label === '上午 06–12').trades).toBe(1)
     expect(result.data.streaks).toEqual({ max_win: 1, max_loss: 1, current_type: 'loss', current_count: 1 })
     expect(result.data.payoff).toEqual({ avg_win: 20, avg_loss: 10, payoff_ratio: 2 })
+  })
+
+  it('serves discipline review and discipline overview to read-only tokens via MCP', async () => {
+    await call(writer, 'add_trade', {
+      symbol: 'XAUUSD',
+      entry_time: '2026-12-24 09:00:05',
+      exit_time: '2026-12-24 09:02:30',
+      direction: '多',
+      timeframe: '5M',
+      return_amount: -30,
+      mistake_tags: '追单'
+    })
+    const tradeRow = await env.DB.prepare('SELECT id FROM trades LIMIT 1').first<{ id: number }>()
+    const reviewJson = JSON.stringify({
+      summary: '早盘追单导致亏损',
+      verdict: '较差',
+      problems: [
+        {
+          title: '追单入场',
+          severity: 'high',
+          trade_ids: [tradeRow?.id],
+          detail: '开盘后未等回踩直接追入',
+          fix: '等信号K线收盘后再进场'
+        }
+      ],
+      trades: [{ trade_id: tradeRow?.id, verdict: 'mistake', issues: ['追单'], comment: '入场太急' }],
+      tomorrow_rules: ['开盘前 15 分钟不下单'],
+      cooling_line: '先深呼吸 60 秒再看盘'
+    })
+    await env.DB.prepare(
+      "INSERT INTO discipline_reviews (trade_date,status,summary,verdict,review_json,markdown,model,note_memo_id,updated_at) VALUES ('2026-12-24','completed','早盘追单导致亏损','较差',?,'# md','@cf/test','memo-xyz','2026-12-25 16:41:34')"
+    )
+      .bind(reviewJson)
+      .run()
+    await env.DB.prepare(
+      "INSERT INTO discipline_memories (kind,content,trigger_text,pinned,source) VALUES ('commitment','连亏两笔停手 30 分钟','连亏后',1,'manual')"
+    ).run()
+
+    const detail = await call(reader, 'get_discipline_review', { date: '2026-12-24' })
+    expect(detail.isError).toBe(false)
+    expect(detail.data.exists).toBe(true)
+    expect(detail.data.verdict).toBe('较差')
+    expect(detail.data.updated_at).toBe('2026-12-26 00:41:34')
+    expect(detail.data.note_url).toContain('#tag=')
+    expect(detail.data.review.cooling_line).toBe('先深呼吸 60 秒再看盘')
+    expect(detail.data.review.trades[0]).toMatchObject({ trade_id: tradeRow?.id, verdict: 'mistake' })
+
+    // 未生成复盘日期返回 exists=false，不报错。
+    const missing = await call(reader, 'get_discipline_review', { date: '2026-12-20' })
+    expect(missing.isError).toBe(false)
+    expect(missing.data).toMatchObject({ exists: false, review: null })
+
+    // 非法日期按 MCP 规范返回 isError 结果，不返回成功复盘。
+    const invalid = await call(reader, 'get_discipline_review', { date: '2026-13-40' })
+    expect(invalid.isError).toBe(true)
+
+    const overview = await call(reader, 'get_discipline_overview', { window: '90d' })
+    expect(overview.isError).toBe(false)
+    expect(overview.data.window).toBe('90d')
+    expect(overview.data.action_line).toBe('先深呼吸 60 秒再看盘')
+    expect(overview.data.top_error).toMatchObject({ tag: '追单', count: 1 })
+    expect(overview.data.memories[0]).toMatchObject({ content: '连亏两笔停手 30 分钟', pinned: true })
+    expect(overview.data.latest_review).toMatchObject({ trade_date: '2026-12-24', verdict: '较差' })
+    expect(overview.data.label_trades).toBeUndefined()
   })
 })

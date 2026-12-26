@@ -970,3 +970,15 @@ export function buildMarkdown(
   // YAF 会把正文里的 #数字 识别成标签，统一把交易编号的 # 去掉，只保留最后的复盘标签。
   return lines.join('\n').replace(/#(\d+)\b/g, '交易 $1')
 }
+
+/** 将 SQLite datetime('now')（UTC，无 Z 后缀）或 ISO 时间转为北京时间 YYYY-MM-DD HH:mm:ss 展示。 */
+export function formatBeijingTimestamp(value: string | null | undefined): string {
+  const text = String(value || '').trim()
+  if (!text) return text
+  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(text)
+    ? `${text.replace(' ', 'T')}${text.length === 16 ? ':00' : ''}Z`
+    : text
+  const date = new Date(iso)
+  if (!Number.isFinite(date.getTime())) return text
+  return new Date(date.getTime() + 8 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 19)
+}

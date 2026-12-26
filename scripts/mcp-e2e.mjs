@@ -63,7 +63,11 @@ try {
   const listed = await rpc('tools/list')
   const tools = listed.body.result?.tools || []
   const names = tools.map((item) => item.name)
-  expect(tools.length === 10, `Expected 10 compact tools, received ${tools.length}`)
+  expect(tools.length === 13, `Expected 13 compact tools, received ${tools.length}`)
+  expect(
+    names.includes('get_discipline_review') && names.includes('get_discipline_overview'),
+    'Discipline review read tools are missing'
+  )
   expect(names.includes('upload_chart_image'), 'Daily chart upload tool is missing')
   expect(
     tools.find((item) => item.name === 'upload_chart_image')?.inputSchema?.required?.includes('trade_date'),
