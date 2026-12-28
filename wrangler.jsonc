@@ -19,7 +19,7 @@
     }
   },
   "triggers": {
-    "crons": ["0 18 * * *"]
+    "crons": ["* * * * *"]
   },
   "assets": {
     "directory": "./dist",
@@ -48,6 +48,13 @@
       "name": "trading-journal-backup",
       "binding": "BACKUP_WORKFLOW",
       "class_name": "BackupWorkflow"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "APP_KV",
+      "id": "d60accd7a17a445c882af3014bd713f0",
+      "preview_id": "d60accd7a17a445c882af3014bd713f0"
     }
   ]
 }

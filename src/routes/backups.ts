@@ -6,6 +6,7 @@ import { journalDateKey } from '../lib/stats'
 import { ensureSensitiveConfigEncrypted, getAllConfig } from '../services/config'
 import { createMaintenanceJob, updateMaintenanceJob } from '../services/maintenance-jobs'
 import { runDisciplineWorkflowAction } from '../services/discipline-jobs'
+import { executeScheduledTaskRun, type SchedulerBackupRunner } from '../services/scheduler-runner'
 import {
   exportDownloadResponse,
   isValidExportJobId,
@@ -702,6 +703,11 @@ export class BackupWorkflow extends WorkflowEntrypoint<Bindings, BackupWorkflowP
     ) {
       return runDisciplineWorkflowAction(this.env, step, params)
     }
+    if (action === 'scheduled_task') {
+      if (!params.scheduledRunId) throw new Error('定时任务运行参数无效')
+      // 内部自行捕获并写 failed 状态，不向 Workflow 抛异常，避免整体重跑导致重复备份或重复提醒。
+      return executeScheduledTaskRun(this.env, params.scheduledRunId, step, getSchedulerBackupRunner())
+    }
     if (action === 'verify_backup') {
       if (!params.jobId || !params.backupId) throw new Error('备份校验任务参数无效')
       try {
@@ -823,7 +829,8 @@ export async function restoreBackupTables(
     'daily_chart_images',
     'share_links',
     'discipline_reviews',
-    'discipline_memories'
+    'discipline_memories',
+    'scheduled_tasks'
   ])
   for (const table of BACKUP_TABLES)
     if (!Array.isArray(tables[table])) {
@@ -1246,4 +1253,55 @@ export function registerBackupRoutes(app: Hono<AppEnv>): void {
     await abortImport(c.env, jobId)
     return c.json({ success: true })
   })
+}
+
+/** 供统一调度器（Cron / 手动立即运行 / Workflow 分支）共用的完整备份+校验+保留+GC 执行器。 */
+export function getSchedulerBackupRunner(): SchedulerBackupRunner {
+  return {
+    async runBackupWithGc(env, step, input) {
+      const inlineStep = {
+        do: async (_name: string, a: any, b?: any) => (typeof a === 'function' ? a() : b())
+      } as unknown as WorkflowStep
+      const effStep = step || inlineStep
+      const label = `${input.labelPrefix} ${backupLabelDate(new Date())}`.slice(0, 80)
+      await effStep.do('登记定时备份', { retries: { limit: 3, delay: '2 seconds' }, timeout: '1 minute' }, async () => {
+        await env.DB.prepare(
+          'INSERT OR IGNORE INTO backups(id,label,status,manifest_key,backup_mode) VALUES(?,?,?,?,?)'
+        )
+          .bind(input.backupId, label, 'running', `${BACKUP_PREFIX}${input.backupId}/manifest.json`, 'incremental')
+          .run()
+        return { id: input.backupId }
+      })
+      try {
+        const result = await runChunkedBackup(env, effStep, input.backupId, label, '定时主备份')
+        await verifyBackupWithSteps(env, effStep, input.backupId, '定时备份校验')
+        await effStep.do(
+          '执行定时备份保留策略',
+          { retries: { limit: 2, delay: '5 seconds' }, timeout: '10 minutes' },
+          () => pruneBackups(env, input.retention)
+        )
+        let gcRemoved = 0
+        if (input.runGc) {
+          const gc = await effStep.do(
+            '定时备份对象回收',
+            { retries: { limit: 2, delay: '10 seconds' }, timeout: '20 minutes' },
+            () => runBackupObjectGc(env)
+          )
+          gcRemoved = Number((gc as any)?.deleted || 0)
+        }
+        return {
+          row_count: result.row_count,
+          table_count: result.table_count,
+          verified: true,
+          gc_removed: gcRemoved,
+          label
+        }
+      } catch (error) {
+        await env.DB.prepare("UPDATE backups SET status='failed',error=?,completed_at=datetime('now') WHERE id=?")
+          .bind(String(error instanceof Error ? error.message : error).slice(0, 500), input.backupId)
+          .run()
+        throw error
+      }
+    }
+  }
 }

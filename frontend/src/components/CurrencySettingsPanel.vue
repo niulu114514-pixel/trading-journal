@@ -885,13 +885,13 @@ onMounted(() => {
 
 @media (max-width: 380px) {
   .reconcile-cell {
-    padding: 5px 3px;
+    padding: 5px 2.5px;
   }
   .reconcile-cell-usd {
     font-size: 9.5px;
   }
   .reconcile-cell-cny {
-    font-size: 11px;
+    font-size: 10.5px;
   }
 }
 </style>

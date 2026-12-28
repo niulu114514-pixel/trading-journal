@@ -1,4 +1,5 @@
-import { test, expect, request as playwrightRequest, type APIRequestContext } from '@playwright/test'
+import { test, expect } from './fixtures'
+import { request as playwrightRequest, type APIRequestContext } from '@playwright/test'
 
 const PASSWORD = 'e2e-strong-password'
 const SETUP_TOKEN = 'e2e-setup-token'

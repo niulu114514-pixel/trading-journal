@@ -8,6 +8,7 @@
           <small>刷新网页任务继续执行，重新打开自动恢复进度</small>
         </div>
         <div class="task-center-head-actions">
+          <button type="button" class="task-link-btn sched-open-btn" @click="openSchedulerPage">定时</button>
           <button type="button" class="task-link-btn" @click="jobs.clearFinished()">清空已完成</button>
           <button type="button" class="task-close-btn" aria-label="关闭任务中心" @click="jobs.closePanel()">×</button>
         </div>
@@ -116,6 +117,11 @@ function statusText(status: TaskStatus) {
 function togglePanel() {
   if (jobs.panelOpen) jobs.closePanel()
   else jobs.openPanel()
+}
+
+function openSchedulerPage() {
+  jobs.closePanel()
+  router.push('/settings/scheduler')
 }
 
 function goDiscipline() {

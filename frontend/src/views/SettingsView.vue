@@ -5,6 +5,8 @@ import { useDialog, useMessage } from 'naive-ui'
 import SettingsBackupPanel from '../components/SettingsBackupPanel.vue'
 import DisciplineSettingsPanel from '../components/DisciplineSettingsPanel.vue'
 import CurrencySettingsPanel from '../components/CurrencySettingsPanel.vue'
+import AiModelsSettingsPanel from '../components/AiModelsSettingsPanel.vue'
+import SchedulerSettingsPanel from '../components/SchedulerSettingsPanel.vue'
 import { api } from '../services/api'
 import { useTheme, type ThemeMode } from '../stores/theme'
 import { useAuthStore } from '../stores/auth'
@@ -59,10 +61,21 @@ const detailMeta: Record<string, { label: string; hint: string }> = {
   system: { label: '系统配置', hint: '应用名称、默认品种与 MCP 服务开关' },
   currency: { label: '币种与汇率', hint: '看板币种与汇率折算' },
   discipline: { label: '纪律复盘', hint: 'AI 使用额度、功能开关与页面模块显示' },
+  'ai-models': { label: 'AI 模型接口', hint: '自定义 OpenAI 兼容接口与模型来源选择' },
+  scheduler: { label: '定时任务与提醒', hint: '单 Cron 多任务：定时备份、AI 复盘与提醒' },
   storage: { label: '图片存储', hint: '图片保存策略与 Telegram 备份设置' },
   appearance: { label: '外观', hint: '选择浅色、深色或跟随系统' },
   backup: { label: '数据备份', hint: '创建、导出、导入与恢复完整备份' },
   account: { label: '账户安全', hint: '修改登录密码，其他设备将退出登录' }
+}
+const detailIcons: Record<string, string> = {
+  currency: '¥',
+  backup: '⇅',
+  account: '⚿',
+  appearance: '◐',
+  storage: '▧',
+  'ai-models': 'AI',
+  scheduler: '⏰'
 }
 const groups = [
   {
@@ -74,10 +87,10 @@ const groups = [
   {
     key: 'system',
     title: '系统',
-    hint: '应用基础设置、币种汇率、纪律复盘与图片存储',
-    items: ['system', 'currency', 'discipline', 'storage', 'appearance']
+    hint: '应用基础设置、币种汇率、AI 模型、纪律复盘与图片存储',
+    items: ['system', 'currency', 'discipline', 'ai-models', 'storage', 'appearance']
   },
-  { key: 'data', title: '数据', hint: '完整备份与导入恢复', items: ['backup'] },
+  { key: 'data', title: '数据', hint: '完整备份、定时任务与导入恢复', items: ['backup', 'scheduler'] },
   { key: 'account', title: '账户', hint: '登录密码与安全', items: ['account'] }
 ]
 const allKeys = ['overview', ...groups.flatMap((group) => group.items)]
@@ -442,19 +455,7 @@ onBeforeUnmount(() => {
                 >
                   <div class="settings-home-card-top">
                     <span class="settings-home-icon" :class="categories[key] ? 'dot' : 'glyph'">{{
-                      categories[key]
-                        ? categoryIcons[key]
-                        : key === 'backup'
-                          ? '⇅'
-                          : key === 'account'
-                            ? '⚿'
-                            : key === 'appearance'
-                              ? '◐'
-                              : key === 'storage'
-                                ? '▧'
-                                : key === 'currency'
-                                  ? '¥'
-                                  : '⚙'
+                      categories[key] ? categoryIcons[key] : detailIcons[key] || '⚙'
                     }}</span>
                     <div>
                       <strong>{{ categories[key] || detailMeta[key]?.label }}</strong>
@@ -690,6 +691,12 @@ onBeforeUnmount(() => {
 
           <!-- 币种与汇率设置 -->
           <CurrencySettingsPanel v-else-if="active === 'currency'" />
+
+          <!-- AI 模型接口 -->
+          <AiModelsSettingsPanel v-else-if="active === 'ai-models'" />
+
+          <!-- 定时任务与提醒 -->
+          <SchedulerSettingsPanel v-else-if="active === 'scheduler'" />
 
           <!-- 纪律复盘设置 -->
           <DisciplineSettingsPanel v-else-if="active === 'discipline'" />

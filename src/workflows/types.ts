@@ -10,6 +10,7 @@ export type MaintenanceAction =
   | 'discipline_review'
   | 'discipline_single_analysis'
   | 'discipline_upload_note'
+  | 'scheduled_task'
 
 export type BackupWorkflowParams = {
   action?: MaintenanceAction
@@ -21,4 +22,5 @@ export type BackupWorkflowParams = {
   label?: string
   retention?: number
   scheduled?: boolean
+  scheduledRunId?: string
 }

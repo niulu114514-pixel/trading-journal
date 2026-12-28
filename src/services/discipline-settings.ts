@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { nextScheduleRun } from '../lib/schedule'
 
 const SETTINGS_CONFIG_KEY = 'discipline_settings'
 
@@ -75,5 +76,35 @@ export async function saveDisciplineSettings(db: D1Database, patch: unknown): Pr
     )
     .bind(SETTINGS_CONFIG_KEY, JSON.stringify(stored))
     .run()
+  // 双向同步统一调度器中的「每日 AI 纪律复盘」内置任务（仅值变化时写，避免循环更新）
+  if (typeof parsed.auto_daily_review_enabled === 'boolean') {
+    try {
+      const enabled = parsed.auto_daily_review_enabled
+      const taskRow = await db
+        .prepare("SELECT cron_expr,timezone,next_run,enabled FROM scheduled_tasks WHERE id='builtin-ai-daily-review'")
+        .first<{ cron_expr: string; timezone: string; next_run: number | null; enabled: number }>()
+      if (taskRow && Boolean(taskRow.enabled) !== enabled) {
+        const nowSec = Math.floor(Date.now() / 1000)
+        const nextRun = enabled
+          ? nextScheduleRun(
+              {
+                schedule_type: 'cron',
+                cron_expr: taskRow.cron_expr || '0 2 * * *',
+                timezone: taskRow.timezone || 'Asia/Shanghai'
+              },
+              nowSec
+            )
+          : null
+        await db
+          .prepare(
+            "UPDATE scheduled_tasks SET enabled=?, next_run=?, updated_at=datetime('now') WHERE id='builtin-ai-daily-review'"
+          )
+          .bind(enabled ? 1 : 0, nextRun)
+          .run()
+      }
+    } catch {
+      /* 调度表尚未迁移完成时不影响原纪律设置读写 */
+    }
+  }
   return next
 }

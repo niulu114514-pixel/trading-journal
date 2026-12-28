@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect } from './fixtures'
 
 const PASSWORD = 'e2e-strong-password'
 const SETUP_TOKEN = 'e2e-setup-token'
@@ -289,7 +289,7 @@ test('纪律设置页提供自动识别、规则验收、纪律红线与每日�
   await expect.poll(() => putBodies.length).toBeGreaterThanOrEqual(1)
   expect(putBodies.at(-1)).toMatchObject({ auto_daily_review_enabled: true })
 
-  await expect(page.getByText('触发时间：每日北京时间 02:00（固定）')).toBeVisible()
+  await expect(page.getByText('触发时间：默认每日北京时间 02:00（可自定义）')).toBeVisible()
 })
 
 test('持仓时长统一显示 天/小时/分钟/秒（8小时36分钟05秒），规则兜底与单笔占位不再伪装成「一般」', async ({ page }) => {

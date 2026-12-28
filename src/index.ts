@@ -1,5 +1,8 @@
 import { Hono } from 'hono'
-import { maybeRunScheduledDisciplineReview } from './services/discipline-cron'
+import { runSchedulerTick } from './services/scheduler'
+import { getSchedulerBackupRunner } from './routes/backups'
+import { registerAiModelRoutes } from './routes/ai-models'
+import { registerSchedulerRoutes } from './routes/scheduler'
 import type { AppEnv, Bindings } from './app-types'
 import { d1SessionConstraint, sessionBackedDatabase } from './lib/d1-session'
 import { registerSecurityMiddleware } from './middleware/security'
@@ -44,6 +47,8 @@ registerBackgroundTaskRoutes(app)
 registerDisciplineRoutes(app)
 registerMarketRoutes(app)
 registerCurrencyRoutes(app)
+registerAiModelRoutes(app)
+registerSchedulerRoutes(app)
 
 export default {
   async fetch(request: Request, env: Bindings, ctx: ExecutionContext) {
@@ -59,32 +64,14 @@ export default {
     if (bookmark) response.headers.set('X-D1-Bookmark', bookmark)
     return response
   },
+  // 借鉴 cloud-reminder：账户只挂这 1 个 Cron（* * * * * 每分钟心跳），在心跳内派发任意多个用户自定义定时任务。
+  // 默认任务仍包含每天北京时间 02:00 的完整备份与对象回收（配置存 D1 scheduled_tasks 表，时间可在设置页改）。
   async scheduled(controller: ScheduledController, env: Bindings, ctx: ExecutionContext) {
-    const id = `scheduled-${controller.scheduledTime}`
-    // 单个 cron 同时完成备份与未引用对象回收，避免占用额外的 cron 触发器额度。
+    const now = new Date(controller.scheduledTime || Date.now())
     ctx.waitUntil(
-      env.BACKUP_WORKFLOW.create({
-        id,
-        params: { backupId: id, scheduled: true, retention: 7 },
-        retention: { successRetention: '14 days', errorRetention: '30 days' },
-        locationHint: 'apac'
-      })
-    )
-    ctx.waitUntil(
-      env.BACKUP_WORKFLOW.create({
-        id: `gc-${id}`,
-        params: { action: 'gc_backup_objects' },
-        retention: { successRetention: '7 days', errorRetention: '30 days' },
-        locationHint: 'apac'
-      })
-    )
-    // 复用同一 Cron（北京 02:00）：检查开关并自动补做昨日未完成的纪律复盘（默认关闭，只创建 Workflow 立即返回）。
-    ctx.waitUntil(
-      maybeRunScheduledDisciplineReview(env, ctx).then((result) => {
-        if (result.started || result.reason !== 'disabled') {
-          console.info('[auto-discipline-review]', JSON.stringify(result))
-        }
-      })
+      runSchedulerTick(env, ctx, now, getSchedulerBackupRunner()).catch((err) =>
+        console.error('[scheduler-tick-error]', String(err instanceof Error ? err.message : err))
+      )
     )
   }
 }

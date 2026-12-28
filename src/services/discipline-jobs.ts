@@ -32,6 +32,8 @@ import {
   synthesizeRuleChecks,
   buildSingleCritiqueSystemPrompt
 } from '../lib/discipline-rules'
+import { callCustomOpenAiChat, DEFAULT_CUSTOM_AI_SETTINGS, readCustomAiSettings } from './custom-ai'
+import { estimateTokensFromText } from './ai-usage'
 import {
   buildDaySummaryPrompt,
   buildTradeBatchPrompt,
@@ -354,34 +356,88 @@ export async function requestAiReview(
   user: string,
   options: { maxTokens?: number; timeoutMs?: number; models?: string[]; isValid?: (raw: unknown) => boolean } = {}
 ): Promise<{ raw: unknown; model: string; error?: string }> {
-  const models = [
+  const cfModels = [
     ...new Set(
       options.models?.length
         ? options.models
         : [env.AI_MODEL_PRIMARY || PRIMARY_MODEL, env.AI_MODEL_FALLBACK || FALLBACK_MODEL, THIRD_MODEL]
     )
   ]
-  if (!env.AI) {
-    await recordAiUsage(env.DB, {
-      model: '规则降级',
-      tokensIn: 0,
-      tokensOut: 0,
-      neurons: 0,
-      success: false,
-      estimated: true,
-      countCall: false,
-      usedRuleFallback: true
-    })
-    return { raw: null, model: '规则降级', error: 'Workers AI 未绑定' }
+  const customSettings = await readCustomAiSettings(env.DB).catch(() => ({ ...DEFAULT_CUSTOM_AI_SETTINGS }))
+  const customTargets = customSettings.models.slice(0, 8).map((model) => ({ kind: 'custom' as const, model }))
+  const cfTargets = cfModels.map((model) => ({ kind: 'cf' as const, model }))
+
+  let targets: Array<{ kind: 'cf' | 'custom'; model: string }>
+  switch (customSettings.provider_mode) {
+    case 'custom_only':
+      targets = customTargets
+      break
+    case 'custom_first':
+      targets = [...customTargets, ...cfTargets]
+      break
+    case 'cf_first':
+      targets = [...cfTargets, ...customTargets]
+      break
+    default:
+      targets = cfTargets
   }
+
+  const errors: string[] = []
+  if (!targets.length) {
+    errors.push('未配置任何可用模型（自定义模式已开启但未填写接口或模型）')
+  }
+
   const maxTokens = options.maxTokens ?? 4096
   const timeoutMs = options.timeoutMs ?? 45_000
-  const errors: string[] = []
+  let cfSeen = 0
 
-  for (let modelIdx = 0; modelIdx < models.length; modelIdx += 1) {
-    const model = models[modelIdx]
-    // 主模型遇到瞬时非超时错误（如 5xx/限流抖动）最多原地快重试 1 次；超时不原地重试，直接换下一个模型避免双倍等待。
-    const maxAttemptsForModel = modelIdx === 0 ? 2 : 1
+  for (const target of targets) {
+    if (target.kind === 'custom') {
+      if (!customSettings.base_url) {
+        errors.push('自定义接口地址未填写')
+        continue
+      }
+      const customTimeout = Math.min(150_000, Math.max(timeoutMs, customSettings.timeout_ms || 60_000))
+      try {
+        const res = await callCustomOpenAiChat(env, target.model, system, user, {
+          maxTokens,
+          timeoutMs: customTimeout
+        })
+        const raw = extractAiPayloadContent({ response: res.text || undefined })
+        const valid = Boolean(raw) && (!options.isValid || options.isValid(raw))
+        await recordAiUsage(env.DB, {
+          model: `[自定义] ${target.model}`,
+          tokensIn: res.tokensIn,
+          tokensOut: res.tokensOut,
+          neurons: 0, // 自定义接口不消耗 Cloudflare Neurons 额度
+          success: valid,
+          estimated: res.estimated
+        })
+        if (valid) return { raw, model: `${target.model}（自定义）` }
+        errors.push(`[自定义]${target.model}：返回内容为空或缺少必需字段`)
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : '自定义模型调用失败'
+        await recordAiUsage(env.DB, {
+          model: `[自定义] ${target.model}`,
+          tokensIn: estimateTokensFromText(`${system}\n${user}`),
+          tokensOut: 0,
+          neurons: 0,
+          success: false,
+          estimated: true
+        })
+        errors.push(`[自定义]${target.model}：${msg.slice(0, 90)}`)
+      }
+      continue
+    }
+
+    // Cloudflare Workers AI 内置模型目标
+    if (!env.AI) {
+      if (!errors.includes('Workers AI 未绑定')) errors.push('Workers AI 未绑定')
+      continue
+    }
+    const model = target.model
+    cfSeen += 1
+    const maxAttemptsForModel = cfSeen === 1 ? 2 : 1
     for (let attempt = 0; attempt < maxAttemptsForModel; attempt += 1) {
       let payload: any = null
       try {
@@ -630,7 +686,7 @@ export async function runDayReview(
   const analyzed = await runStep(
     hooks.step,
     '复盘2-AI 生成复盘内容',
-    { retries: { limit: 1, delay: '5 seconds' }, timeout: '6 minutes' },
+    { retries: { limit: 1, delay: '5 seconds' }, timeout: '12 minutes' },
     async () => {
       const settingsForRules = await readDisciplineSettings(env.DB)
       const effectivePreviousRules = settingsForRules.rule_check_enabled ? prepared.previousRules : null
@@ -942,7 +998,7 @@ export async function runSingleTradeAnalysis(
   const analyzed = await runStep(
     hooks.step,
     '单笔1-拉取行情与 AI 分析',
-    { retries: { limit: 1, delay: '5 seconds' }, timeout: '4 minutes' },
+    { retries: { limit: 1, delay: '5 seconds' }, timeout: '8 minutes' },
     async () => {
       const trade = await env.DB.prepare(
         `SELECT id,symbol,direction,entry_time,exit_time,entry_price,exit_price,lots,return_amount,

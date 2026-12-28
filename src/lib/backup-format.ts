@@ -14,7 +14,8 @@ export const BACKUP_TABLES = [
   'daily_chart_images',
   'share_links',
   'dashboard_shares',
-  'mcp_tokens'
+  'mcp_tokens',
+  'scheduled_tasks'
 ] as const
 export const BACKUP_DELETE_ORDER = [...BACKUP_TABLES].reverse()
 export type BackupTable = (typeof BACKUP_TABLES)[number]

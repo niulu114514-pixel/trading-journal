@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test'
+import { test, expect, type Page } from './fixtures'
 
 const PASSWORD = 'e2e-strong-password'
 const SETUP_TOKEN = 'e2e-setup-token'

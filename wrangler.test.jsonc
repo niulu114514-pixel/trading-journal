@@ -16,5 +16,11 @@
       "binding": "BUCKET",
       "bucket_name": "trading-journal-test"
     }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "APP_KV",
+      "id": "00000000000000000000000000000001"
+    }
   ]
 }

@@ -11,6 +11,7 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    AiModelsSettingsPanel: typeof import('./components/AiModelsSettingsPanel.vue')['default']
     BreakdownList: typeof import('./components/BreakdownList.vue')['default']
     CurrencySettingsPanel: typeof import('./components/CurrencySettingsPanel.vue')['default']
     DailyChartAutoModal: typeof import('./components/DailyChartAutoModal.vue')['default']
@@ -52,6 +53,7 @@ declare module 'vue' {
     PosterCalendarCard: typeof import('./components/PosterCalendarCard.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
+    SchedulerSettingsPanel: typeof import('./components/SchedulerSettingsPanel.vue')['default']
     SettingsBackupPanel: typeof import('./components/SettingsBackupPanel.vue')['default']
     ShareDialog: typeof import('./components/ShareDialog.vue')['default']
     TaskCenterWidget: typeof import('./components/TaskCenterWidget.vue')['default']

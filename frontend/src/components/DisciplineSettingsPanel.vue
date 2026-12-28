@@ -179,7 +179,10 @@ onMounted(load)
           <h3>AI 使用额度（Workers AI）</h3>
           <p>免费额度 10,000 Neurons / 天，每日 UTC 00:00（北京时间早 8:00）重置</p>
         </div>
-        <n-button size="small" secondary :loading="loading" @click="load">刷新用量</n-button>
+        <div class="disc-head-actions">
+          <RouterLink to="/settings/ai-models" class="ai-models-settings-link">自定义模型接口 ›</RouterLink>
+          <n-button size="small" secondary :loading="loading" @click="load">刷新用量</n-button>
+        </div>
       </header>
 
       <div class="ai-quota-body">
@@ -317,12 +320,13 @@ onMounted(load)
       </div>
       <div class="auto-review-time-row">
         <div class="auto-review-time-info">
-          <strong>触发时间：每日北京时间 02:00（固定）</strong>
-          <small
-            >复用系统原有的每日凌晨备份定时器（账户免费版 Cron
-            名额已满，不额外占用触发器）。到点后补做「刚结束的前一日」未复盘记录，由 Workflow
-            后台执行，可在右下角任务中心查看。</small
-          >
+          <strong>触发时间：默认每日北京时间 02:00（可自定义）</strong>
+          <small>
+            已接入统一调度器（仍只占 1 个 Cron
+            触发器）。你可以自定义执行时间、复盘昨日或当日、跳过已有与额度保护阈值；到点由 Workflow
+            后台执行，可在右下角任务中心查看。
+          </small>
+          <RouterLink to="/settings/scheduler" class="scheduler-settings-link">修改自动复盘时间 ›</RouterLink>
         </div>
       </div>
     </section>
