@@ -5,6 +5,7 @@ import {
   wallClockToEpochSeconds,
   type TimeAlignMode
 } from '../../../src/lib/market-time'
+import { formatHoldDuration } from './hold-duration'
 
 export interface ChartBar {
   time: string
@@ -460,13 +461,7 @@ function fmtTradePrice(v: number | null | undefined): string {
 }
 
 function fmtDurationShort(sec: number | null): string {
-  if (sec === null || sec < 0) return '—'
-  if (sec < 60) return `${sec}秒`
-  const m = Math.floor(sec / 60)
-  const s = sec % 60
-  if (m < 60) return s ? `${m}分${s}秒` : `${m}分`
-  const h = Math.floor(m / 60)
-  return `${h}时${m % 60}分`
+  return formatHoldDuration(sec)
 }
 
 export interface DrawKlineResult {

@@ -165,7 +165,7 @@ export const MCP_TOOLS: McpToolDef[] = [
     group: 'discipline',
     write: false,
     idempotent: true,
-    desc: '按日期只读查询已生成的 AI 纪律复盘（不会触发重新分析）：日评级 verdict（合规/一般/较差）、今日结论 summary、主要问题 problems、逐笔指正 trades（其内 verdict 为 good 合规 / mixed 有瑕疵 / mistake 错误 / unclear 数据不足）、明日规则 tomorrow_rules、降温提醒 cooling_line，以及 YAF 笔记链接 note_url 与北京时间 updated_at。未生成复盘时 exists=false。',
+    desc: '按日期只读查询已生成的 AI 纪律复盘（不会触发重新分析）：日评级 verdict（合规/一般/较差；规则兜底为无法判断、仅单笔分析占位为部分指正，另附 is_fallback / is_partial 布尔标识）、今日结论 summary、主要问题 problems、逐笔指正 trades（其内 verdict 为 good 合规 / mixed 有瑕疵 / mistake 错误 / unclear 证据不足）、明日规则 tomorrow_rules、降温提醒 cooling_line，以及 YAF 笔记链接 note_url 与北京时间 updated_at。未生成复盘时 exists=false。',
     inputSchema: objectSchema({
       date: { type: 'string', description: '复盘日期 YYYY-MM-DD（北京时间），省略时默认今天' }
     })

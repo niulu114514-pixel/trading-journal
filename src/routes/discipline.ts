@@ -1,7 +1,7 @@
 import type { Hono } from 'hono'
 import type { AppEnv } from '../app-types'
 import { isValidDateKey } from '../lib/stats'
-import { buildSummary } from '../lib/discipline'
+import { buildSummary, computeHoldSeconds } from '../lib/discipline'
 import { checkFxMarketConnection, type MarketHealthResult } from '../services/market'
 import { checkYafConnection, type ServiceHealthResult } from '../services/yaf'
 import { z } from 'zod'
@@ -22,7 +22,8 @@ import {
   runDayReview,
   runSingleTradeAnalysis,
   runUploadNoteTask,
-  serializeReview
+  serializeReview,
+  serializeReviewListItem
 } from '../services/discipline-jobs'
 
 export { buildYafReviewTagUrl, queryDisciplineReview } from '../services/discipline-jobs'
@@ -93,18 +94,23 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
   app.get('/api/discipline/context', async (context) => {
     const date = context.req.query('date') || beijingToday()
     if (!isValidDateKey(date)) return context.json({ error: 'date 必须是有效的 YYYY-MM-DD 日期' }, 400)
-    const trades = await readTrades(context.env.DB, date)
+    const rawTrades = await readTrades(context.env.DB, date)
+    const trades = rawTrades.map((trade) => ({ ...trade, hold_seconds: computeHoldSeconds(trade) }))
     const existing = await readReview(context.env.DB, date)
     const recentRows = await context.env.DB.prepare(
-      'SELECT trade_date,verdict,summary,model,note_memo_id,updated_at FROM discipline_reviews ORDER BY trade_date DESC LIMIT 14'
+      'SELECT trade_date,verdict,summary,model,kline_meta,note_memo_id,updated_at FROM discipline_reviews ORDER BY trade_date DESC LIMIT 14'
     ).all()
+    const recent = (recentRows.results || []).map((row: any) => ({
+      ...serializeReviewListItem(row),
+      note_memo_id: row.note_memo_id || null
+    }))
     return context.json({
       date,
       today: beijingToday(),
       trades,
-      summary: buildSummary(trades),
+      summary: buildSummary(rawTrades),
       review: existing ? serializeReview(existing, buildYafReviewTagUrl(context.env)) : null,
-      recent: recentRows.results,
+      recent,
       config: {
         market: Boolean(context.env.FX_MCP_AUTH),
         yaf_note: Boolean(context.env.YAF_MCP_TOKEN)
@@ -122,21 +128,26 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
     const start = `${month}-01`
     const end = `${nextYear}-${String(nextMonth).padStart(2, '0')}-01`
     const rows = await context.env.DB.prepare(
-      'SELECT trade_date,verdict,summary,model,updated_at FROM discipline_reviews WHERE trade_date >= ? AND trade_date < ? ORDER BY trade_date ASC'
+      'SELECT trade_date,verdict,summary,model,kline_meta,updated_at FROM discipline_reviews WHERE trade_date >= ? AND trade_date < ? ORDER BY trade_date ASC'
     )
       .bind(start, end)
       .all()
-    return context.json({ month, reviews: rows.results })
+    return context.json({ month, reviews: (rows.results || []).map((row: any) => serializeReviewListItem(row)) })
   })
 
   app.get('/api/discipline/reviews', async (context) => {
     const limit = Math.max(1, Math.min(60, Number.parseInt(context.req.query('limit') || '20', 10) || 20))
     const rows = await context.env.DB.prepare(
-      'SELECT trade_date,verdict,summary,model,note_memo_id,updated_at FROM discipline_reviews ORDER BY trade_date DESC LIMIT ?'
+      'SELECT trade_date,verdict,summary,model,kline_meta,note_memo_id,updated_at FROM discipline_reviews ORDER BY trade_date DESC LIMIT ?'
     )
       .bind(limit)
       .all()
-    return context.json(rows.results)
+    return context.json(
+      (rows.results || []).map((row: any) => ({
+        ...serializeReviewListItem(row),
+        note_memo_id: row.note_memo_id || null
+      }))
+    )
   })
 
   app.get('/api/discipline/reviews/:date', async (context) => {
@@ -145,7 +156,16 @@ export function registerDisciplineRoutes(app: Hono<AppEnv>): void {
     const row = await readReview(context.env.DB, date)
     if (!row) {
       if (context.req.query('optional') === '1') {
-        return context.json({ date, summary: '', verdict: '', review: null, model: null, updated_at: null })
+        return context.json({
+          date,
+          summary: '',
+          verdict: '',
+          review: null,
+          model: null,
+          updated_at: null,
+          is_partial: false,
+          is_fallback: false
+        })
       }
       return context.json({ error: '这一天还没有复盘记录' }, 404)
     }

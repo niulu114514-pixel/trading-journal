@@ -4,6 +4,7 @@ import { useMessage } from 'naive-ui'
 import { api } from '../services/api'
 import { useJobsStore } from '../stores/jobs'
 import TradeDetailDialog from './TradeDetailDialog.vue'
+import { formatHoldDuration, resolveHoldSeconds } from '../lib/hold-duration'
 
 interface DayStat {
   period: string
@@ -18,6 +19,8 @@ interface ReviewMark {
   summary: string
   model: string | null
   updated_at: string
+  is_partial?: boolean
+  is_fallback?: boolean
 }
 interface DayTrade {
   id: number
@@ -26,6 +29,7 @@ interface DayTrade {
   lots: number
   entry_time: string
   exit_time?: string | null
+  hold_seconds?: number | null
   return_amount: number | null
   result: string | null
 }
@@ -41,10 +45,20 @@ interface DaySummary {
 }
 interface DayReviewPayload {
   date: string
-  review: { summary?: string; cooling_line?: string; trades?: CritiqueItem[] } | null
+  review: { summary?: string; cooling_line?: string; trades?: CritiqueItem[]; verdict_counts?: VerdictCounts } | null
   verdict?: string
   model?: string | null
   updated_at?: string
+  is_partial?: boolean
+  is_fallback?: boolean
+  ai_error?: string | null
+  verdict_counts?: VerdictCounts
+}
+interface VerdictCounts {
+  good: number
+  mixed: number
+  mistake: number
+  unclear: number
 }
 
 const props = withDefaults(defineProps<{ refreshKey?: number }>(), { refreshKey: 0 })
@@ -115,11 +129,29 @@ function verdictShort(value: string) {
   if (value === '较差') return '较差'
   return '待判'
 }
+function dayBadgeText(day: { review?: ReviewMark }) {
+  if (!day.review) return ''
+  if (day.review.is_fallback) return '兜底'
+  if (day.review.is_partial) return '部分'
+  return verdictShort(day.review.verdict)
+}
+function dayTagType(review: DayReviewPayload): 'success' | 'warning' | 'error' | 'default' | 'info' {
+  if (review.is_fallback) return 'warning'
+  if (review.is_partial) return 'default'
+  if (review.verdict === '合规') return 'success'
+  if (review.verdict === '较差') return 'error'
+  return 'warning'
+}
+function dayTagLabel(review: DayReviewPayload) {
+  if (review.is_fallback) return '规则兜底（非AI评级）'
+  if (review.is_partial) return '部分指正（未整日评级）'
+  return review.verdict || '已复盘'
+}
 function critiqueLabel(value: CritiqueItem['verdict']) {
   if (value === 'good') return '合规'
   if (value === 'mixed') return '有瑕疵'
   if (value === 'mistake') return '错误'
-  return '数据不足'
+  return '待核实'
 }
 function critiqueType(value: CritiqueItem['verdict']): 'success' | 'warning' | 'error' | 'default' {
   if (value === 'good') return 'success'
@@ -286,23 +318,26 @@ watch(
             muted: !day.inMonth,
             today: day.isToday,
             'has-review': Boolean(day.review),
-            'review-good': day.review?.verdict === '合规',
-            'review-mixed': day.review?.verdict === '一般',
-            'review-bad': day.review?.verdict === '较差'
+            'review-good': day.review?.verdict === '合规' && !day.review.is_fallback && !day.review.is_partial,
+            'review-mixed': day.review?.verdict === '一般' && !day.review.is_fallback && !day.review.is_partial,
+            'review-bad': day.review?.verdict === '较差' && !day.review.is_fallback && !day.review.is_partial,
+            'review-fallback': Boolean(day.review?.is_fallback),
+            'review-partial': Boolean(day.review?.is_partial)
           }"
           :disabled="!day.inMonth"
-          :aria-label="`${day.key}${day.review ? '，复盘：' + day.review.verdict : ''}${day.item ? '，' + day.item.trades + '笔交易' : ''}`"
+          :aria-label="`${day.key}${day.review ? '，复盘：' + dayBadgeText(day) : ''}${day.item ? '，' + day.item.trades + '笔交易' : ''}`"
           @click="openDay(day.key)"
         >
           <span>{{ day.day }}</span>
-          <strong v-if="day.review">{{ verdictShort(day.review.verdict) }}</strong>
+          <strong v-if="day.review">{{ dayBadgeText(day) }}</strong>
           <small v-if="day.item">{{ day.item.trades }} 笔</small>
           <small v-else-if="day.review">已复盘</small>
         </button>
       </div>
       <div class="calendar-legend">
         <span><i class="profit"></i>合规</span><span><i class="warn-dot"></i>一般</span
-        ><span><i class="loss"></i>较差</span><span><i class="empty"></i>未复盘</span>
+        ><span><i class="loss"></i>较差</span><span><i class="fallback-dot"></i>部分/兜底</span
+        ><span><i class="empty"></i>未复盘</span>
       </div>
     </div>
 
@@ -318,13 +353,32 @@ watch(
             :disabled="!dayTrades.length"
             :loading="analyzing"
             @click="analyzeDay"
-            >{{ dayReview ? '重新生成指正' : '生成本日逐笔指正' }}</n-button
+            >{{ dayReview && !dayReview.is_partial ? '重新生成指正' : '生成本日逐笔指正' }}</n-button
           >
         </div>
-        <div v-if="dayReview" class="critique-day-meta">
-          <n-tag size="small" type="info" round>{{ dayReview.verdict || '已复盘' }}</n-tag>
-          <span v-if="dayReview.review?.summary">{{ dayReview.review.summary }}</span>
-        </div>
+        <template v-if="dayReview">
+          <div class="critique-day-meta">
+            <n-tag size="small" :type="dayTagType(dayReview)" round>{{ dayTagLabel(dayReview) }}</n-tag>
+            <span v-if="dayReview.verdict_counts && !dayReview.is_partial" class="critique-verdict-counts">
+              合规 {{ dayReview.verdict_counts.good }} · 瑕疵 {{ dayReview.verdict_counts.mixed }} · 失误
+              {{ dayReview.verdict_counts.mistake }}
+            </span>
+            <span v-if="dayReview.review?.summary" class="critique-day-summary-text">{{
+              dayReview.review.summary
+            }}</span>
+          </div>
+          <n-alert
+            v-if="dayReview.is_fallback"
+            type="warning"
+            size="small"
+            :bordered="false"
+            class="critique-fallback-alert"
+            title="本次为本地规则统计参考，不是 AI 评级"
+          >
+            {{ dayReview.ai_error || 'AI 未成功返回结果' }}。可点击上方「重新生成指正」重新调用
+            AI（成功后自动同步新版笔记）。
+          </n-alert>
+        </template>
         <p v-else class="critique-no-review">
           这一天还没有生成 AI 逐笔指正。点击上方“生成本日逐笔指正”，或直接点某笔交易查看详情。
         </p>
@@ -345,6 +399,9 @@ watch(
               >
               <strong>{{ trade.symbol }}</strong>
               <span>{{ trade.direction }} · {{ trade.lots }} 手</span>
+              <span v-if="resolveHoldSeconds(trade) !== null" class="trade-hold-duration">
+                持仓 {{ formatHoldDuration(resolveHoldSeconds(trade)) }}
+              </span>
               <b :class="Number(trade.return_amount) >= 0 ? 'positive' : 'negative'">{{
                 money(trade.return_amount)
               }}</b>

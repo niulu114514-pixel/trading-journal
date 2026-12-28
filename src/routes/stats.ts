@@ -1,6 +1,7 @@
 import type { Hono } from 'hono'
 import type { AppEnv } from '../app-types'
 import { avgRiskRewardSql, effectiveRiskRewardSql, isValidDateKey, statsPeriodSql } from '../lib/stats'
+import { computeHoldSeconds } from '../lib/hold-duration'
 import { querySymbolStats, queryTradeOverview } from '../services/stats'
 
 function boundedLimit(value: string | undefined, fallback: number, maximum: number): number {
@@ -102,13 +103,20 @@ export function registerStatsRoutes(app: Hono<AppEnv>): void {
       .first()
     const trades = await context.env.DB.prepare(
       `SELECT id, symbol, direction, lots, entry_time, exit_time, entry_price, exit_price,
-       return_amount, risk_reward_ratio, ${effectiveRiskRewardSql()} as effective_rr, result, timeframe, exit_type
+       return_amount, risk_reward_ratio, ${effectiveRiskRewardSql()} as effective_rr, result, timeframe, exit_type, review
        FROM trades WHERE strftime('%Y-%m-%d', entry_time) = ?
        ORDER BY entry_time DESC, id DESC`
     )
       .bind(date)
       .all()
-    return context.json({ date, summary, trades: trades.results })
+    const items = (trades.results || []).map((row: any) => {
+      const { review, ...rest } = row
+      return {
+        ...rest,
+        hold_seconds: computeHoldSeconds({ entry_time: row.entry_time, exit_time: row.exit_time, review })
+      }
+    })
+    return context.json({ date, summary, trades: items })
   })
 
   app.get('/api/stats/symbols', async (context) => {

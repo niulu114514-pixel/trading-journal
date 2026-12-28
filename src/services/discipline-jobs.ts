@@ -1,18 +1,21 @@
 import type { WorkflowStep, WorkflowStepConfig } from 'cloudflare:workers'
 import type { Bindings } from '../app-types'
 import {
+  beautifyHoldDurationInText,
   buildFallbackReview,
   buildKlineFlags,
   buildMarketContext,
   buildMarkdown,
-  buildPrompt,
   buildSummary,
   buildTradeMarketContext,
+  computeHoldSeconds,
   extractJsonObject,
   formatBeijingTimestamp,
+  formatHoldDuration,
   normalizeReview,
   type DisciplineReview,
-  type ReviewTrade
+  type ReviewTrade,
+  type ReviewTradeItem
 } from '../lib/discipline'
 import { fetchKlinesForSymbols } from './market'
 import { yafAddMemo, yafDeleteMemo } from './yaf'
@@ -23,13 +26,21 @@ import { computeNeurons, extractUsageTokens, recordAiUsage } from './ai-usage'
 import { updateMaintenanceJob } from './maintenance-jobs'
 import {
   ensureQuantifiedRules,
-  enrichCritiqueComment,
   isQuantifiedRule,
   marketForAi,
   mustKeepRulesFromChecks,
   synthesizeRuleChecks,
   buildSingleCritiqueSystemPrompt
 } from '../lib/discipline-rules'
+import {
+  buildDaySummaryPrompt,
+  buildTradeBatchPrompt,
+  buildTradeRuleCritique,
+  buildTradeSequenceFacts,
+  calibrateDayVerdict,
+  normalizeDaySummaryPart,
+  normalizeTradeCritiqueItem
+} from '../lib/discipline-critique'
 import type { BackupWorkflowParams } from '../workflows/types'
 
 interface ReviewRow {
@@ -159,21 +170,116 @@ export function buildYafReviewTagUrl(env?: { YAF_MCP_URL?: string }): string {
   return `${origin}/#tag=${encodeURIComponent(NOTE_TAG)}`
 }
 
+/** 判断一行是否已保存了真正由 AI 生成的完整复盘（空 JSON 或规则兜底不算，保护时只保护真复盘）。 */
+export function hasRealAiReview(row: ReviewRow): boolean {
+  if (!row.model || row.model === '规则降级' || row.model === '规则兜底') return false
+  const doc = parseJson<Partial<DisciplineReview>>(row.review_json, {})
+  if (
+    isPartialReviewLike({
+      status: row.status,
+      summary: row.summary,
+      kline_meta: row.kline_meta,
+      review: doc
+    })
+  ) {
+    return false
+  }
+  return Boolean(
+    String(row.summary || '').trim() && (String(doc.summary || '').trim() || doc.problems?.length || doc.trades?.length)
+  )
+}
+
+/** 判断一行是否为「仅单笔分析占位」记录（兼容历史已存在的占位行，不把它当成整日 AI 评级）。 */
+export function isPartialReviewLike(input: {
+  status?: string
+  summary?: string | null
+  kline_meta?: string | null
+  review?: any
+}): boolean {
+  if (input.status === 'partial' || input.review?.partial_day === true) return true
+  if (String(input.summary || '').includes('尚未生成整日总结')) return true
+  const meta =
+    typeof input.kline_meta === 'string' ? parseJson<Record<string, any>>(input.kline_meta, {}) : input.kline_meta || {}
+  return Boolean(meta?.single_trade_id)
+}
+
+export function summarizeVerdictCounts(items: Array<{ verdict?: string }> | undefined) {
+  const counts = { good: 0, mixed: 0, mistake: 0, unclear: 0 }
+  for (const item of items || []) {
+    if (item.verdict === 'good') counts.good += 1
+    else if (item.verdict === 'mixed') counts.mixed += 1
+    else if (item.verdict === 'mistake') counts.mistake += 1
+    else counts.unclear += 1
+  }
+  return counts
+}
+
+/** 列表/日历用的轻量序列化：标记部分指正与规则兜底，避免历史占位或兜底行在日历上显示成「一般」。 */
+export function serializeReviewListItem(row: {
+  trade_date: string
+  verdict: string
+  summary: string
+  model: string | null
+  kline_meta?: string | null
+  updated_at: string
+}) {
+  const isPartial = isPartialReviewLike({ summary: row.summary, kline_meta: row.kline_meta })
+  const isFallback = row.model === '规则降级'
+  return {
+    trade_date: row.trade_date,
+    verdict: isPartial ? '部分指正' : isFallback ? '规则兜底' : row.verdict,
+    summary: beautifyHoldDurationInText(row.summary || ''),
+    model: row.model,
+    is_partial: isPartial,
+    is_fallback: isFallback,
+    updated_at: row.updated_at
+  }
+}
+
 export function serializeReview(row: ReviewRow, noteUrl = buildYafReviewTagUrl()) {
+  const rawReview = parseJson<DisciplineReview | null>(row.review_json, null)
+  const klineMeta = parseJson<Record<string, any>>(row.kline_meta, {})
+  const isPartial = isPartialReviewLike({
+    status: row.status,
+    summary: row.summary,
+    kline_meta: row.kline_meta,
+    review: rawReview
+  })
+  const isFallback = row.model === '规则降级'
+  const review: DisciplineReview | null = rawReview
+    ? {
+        ...rawReview,
+        summary: beautifyHoldDurationInText(rawReview.summary || row.summary || ''),
+        trades: (rawReview.trades || []).map((item) => ({
+          ...item,
+          comment: beautifyHoldDurationInText(item.comment || '')
+        }))
+      }
+    : null
+  const aiError = isFallback
+    ? rawReview?.ai_error ||
+      String(row.summary || '').match(/(?:AI [^。，]*超时|AI [^。，]*不可用|AI [^。，]*失败)/)?.[0] ||
+      'AI 未成功完成本次分析'
+    : rawReview?.ai_error || null
+
   return {
     date: row.trade_date,
     status: row.status,
-    summary: row.summary,
-    verdict: row.verdict,
-    review: parseJson<DisciplineReview | null>(row.review_json, null),
+    summary: review?.summary || beautifyHoldDurationInText(row.summary || ''),
+    verdict: isPartial ? '部分指正' : isFallback ? '无法判断' : row.verdict,
+    review,
     markdown: row.markdown,
     model: row.model,
     data_source: row.data_source,
-    kline_meta: parseJson<Record<string, any>>(row.kline_meta, {}),
+    kline_meta: klineMeta,
     note_memo_id: row.note_memo_id,
     note_url: noteUrl,
     note_uploaded_at: row.note_uploaded_at,
     note_error: row.note_error,
+    is_partial: isPartial,
+    is_fallback: isFallback,
+    ai_error: aiError,
+    verdict_counts: review?.verdict_counts || summarizeVerdictCounts(review?.trades),
     created_at: formatBeijingTimestamp(row.created_at),
     updated_at: formatBeijingTimestamp(row.updated_at)
   }
@@ -186,13 +292,75 @@ export async function queryDisciplineReview(db: D1Database, date: string, env?: 
   return serializeReview(row, buildYafReviewTagUrl(env))
 }
 
+function shortModelLabel(model: string): string {
+  return model.split('/').pop() || model
+}
+
+/** 从 Workers AI 各种返回结构中稳健提取文本与 JSON 对象（兼容字符串/对象 response、OpenAI content 数组、think 标签）。 */
+function extractAiPayloadContent(payload: any): unknown {
+  if (payload === null || payload === undefined) return null
+  if (typeof payload === 'string') return extractJsonObject(payload)
+  if (typeof payload !== 'object') return null
+  if (payload.response && typeof payload.response === 'object') return payload.response
+
+  const texts: string[] = []
+  if (typeof payload.response === 'string') texts.push(payload.response)
+  const msgContent = payload?.choices?.[0]?.message?.content
+  if (typeof msgContent === 'string') texts.push(msgContent)
+  else if (Array.isArray(msgContent)) {
+    const joined = msgContent.map((part: any) => (typeof part === 'string' ? part : String(part?.text || ''))).join('')
+    if (joined.trim()) texts.push(joined)
+  }
+  if (typeof payload?.result?.response === 'string') texts.push(payload.result.response)
+  if (typeof payload?.output_text === 'string') texts.push(payload.output_text)
+
+  for (const text of texts) {
+    if (!text.trim()) continue
+    const parsed = extractJsonObject(text)
+    if (parsed) return parsed
+  }
+  if (payload.summary !== undefined || payload.trades !== undefined || payload.comment !== undefined) {
+    return payload
+  }
+  return null
+}
+
+async function runAiBindingOnce(
+  env: Bindings,
+  model: string,
+  params: Record<string, unknown>,
+  timeoutMs: number
+): Promise<any> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      (env.AI.run as any)(model, params),
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`AI 响应超时（>${Math.round(timeoutMs / 1000)}秒未返回）`)),
+          timeoutMs
+        )
+      })
+    ])
+  } finally {
+    // 无论成功、报错还是超时都必须清掉计时器，避免悬挂定时器误触发。
+    if (timer) clearTimeout(timer)
+  }
+}
+
 export async function requestAiReview(
   env: Bindings,
   system: string,
   user: string,
-  options: { maxTokens?: number; timeoutMs?: number } = {}
+  options: { maxTokens?: number; timeoutMs?: number; models?: string[]; isValid?: (raw: unknown) => boolean } = {}
 ): Promise<{ raw: unknown; model: string; error?: string }> {
-  const models = [env.AI_MODEL_PRIMARY || PRIMARY_MODEL, env.AI_MODEL_FALLBACK || FALLBACK_MODEL, THIRD_MODEL]
+  const models = [
+    ...new Set(
+      options.models?.length
+        ? options.models
+        : [env.AI_MODEL_PRIMARY || PRIMARY_MODEL, env.AI_MODEL_FALLBACK || FALLBACK_MODEL, THIRD_MODEL]
+    )
+  ]
   if (!env.AI) {
     await recordAiUsage(env.DB, {
       model: '规则降级',
@@ -207,60 +375,67 @@ export async function requestAiReview(
     return { raw: null, model: '规则降级', error: 'Workers AI 未绑定' }
   }
   const maxTokens = options.maxTokens ?? 4096
-  const timeoutMs = options.timeoutMs ?? 32_000
-  let lastError = 'AI 未返回结果'
-  for (const model of models) {
-    let payload: any = null
-    try {
-      const result = await Promise.race([
-        (env.AI.run as any)(model, {
+  const timeoutMs = options.timeoutMs ?? 45_000
+  const errors: string[] = []
+
+  for (let modelIdx = 0; modelIdx < models.length; modelIdx += 1) {
+    const model = models[modelIdx]
+    // 主模型遇到瞬时非超时错误（如 5xx/限流抖动）最多原地快重试 1 次；超时不原地重试，直接换下一个模型避免双倍等待。
+    const maxAttemptsForModel = modelIdx === 0 ? 2 : 1
+    for (let attempt = 0; attempt < maxAttemptsForModel; attempt += 1) {
+      let payload: any = null
+      try {
+        const params: Record<string, unknown> = {
           messages: [
             { role: 'system', content: system },
             { role: 'user', content: user }
           ],
           temperature: 0.15,
           max_tokens: maxTokens
-        }),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('AI 调用超时')), timeoutMs))
-      ])
-      payload = result as any
-      let raw: unknown = null
-      if (payload && typeof payload === 'object' && typeof payload.response === 'object') raw = payload.response
-      const text =
-        typeof payload === 'string'
-          ? payload
-          : typeof payload?.response === 'string'
-            ? payload.response
-            : typeof payload?.choices?.[0]?.message?.content === 'string'
-              ? payload.choices[0].message.content
-              : typeof payload?.result?.response === 'string'
-                ? payload.result.response
-                : ''
-      if (!raw) raw = extractJsonObject(text)
-      const u = extractUsageTokens(payload, system, user)
-      await recordAiUsage(env.DB, {
-        model,
-        tokensIn: u.tokensIn,
-        tokensOut: u.tokensOut,
-        neurons: computeNeurons(model, u.tokensIn, u.tokensOut),
-        success: Boolean(raw),
-        estimated: u.estimated
-      })
-      if (raw) return { raw, model }
-      lastError = `${model} 返回内容无法解析为 JSON`
-    } catch (error) {
-      lastError = error instanceof Error ? error.message : 'AI 调用失败'
-      const u = extractUsageTokens(payload, system, user)
-      await recordAiUsage(env.DB, {
-        model,
-        tokensIn: u.tokensIn,
-        tokensOut: u.tokensOut,
-        neurons: computeNeurons(model, u.tokensIn, u.tokensOut),
-        success: false,
-        estimated: true
-      })
+        }
+        payload = await runAiBindingOnce(env, model, params, timeoutMs)
+        const raw = extractAiPayloadContent(payload)
+        const valid = Boolean(raw) && (!options.isValid || options.isValid(raw))
+        const u = extractUsageTokens(payload, system, user)
+        await recordAiUsage(env.DB, {
+          model,
+          tokensIn: u.tokensIn,
+          tokensOut: u.tokensOut,
+          neurons: computeNeurons(model, u.tokensIn, u.tokensOut),
+          success: valid,
+          estimated: u.estimated
+        })
+        if (valid) return { raw, model }
+        const invalidMsg = '返回内容为空或缺少必需字段（非有效业务 JSON）'
+        if (attempt + 1 < maxAttemptsForModel) {
+          await new Promise((r) => setTimeout(r, 500))
+          continue
+        }
+        errors.push(`${shortModelLabel(model)}：${invalidMsg}`)
+        break
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'AI 调用失败'
+        const isTimeout = /超时|timeout/i.test(msg)
+        const u = extractUsageTokens(payload, system, user)
+        await recordAiUsage(env.DB, {
+          model,
+          tokensIn: u.tokensIn,
+          tokensOut: u.tokensOut,
+          neurons: computeNeurons(model, u.tokensIn, u.tokensOut),
+          success: false,
+          estimated: true
+        })
+        if (!isTimeout && attempt + 1 < maxAttemptsForModel) {
+          await new Promise((r) => setTimeout(r, 600))
+          continue
+        }
+        errors.push(`${shortModelLabel(model)}：${msg.slice(0, 80)}`)
+        break
+      }
     }
   }
+
+  const error = errors.join('；') || 'AI 未返回结果'
   await recordAiUsage(env.DB, {
     model: '规则降级',
     tokensIn: 0,
@@ -271,7 +446,7 @@ export async function requestAiReview(
     countCall: false,
     usedRuleFallback: true
   })
-  return { raw: null, model: '规则降级', error: lastError }
+  return { raw: null, model: '规则降级', error }
 }
 
 async function uploadNote(env: Bindings, review: ReviewRow): Promise<{ memoId: string | null; error: string | null }> {
@@ -301,52 +476,50 @@ async function deleteOldNote(env: Bindings, memoId: string): Promise<{ ok: boole
   return { ok: false, error: lastError.slice(0, 200) }
 }
 
-function buildSingleRuleCritique(
-  trade: ReviewTrade,
-  market: ReturnType<typeof buildTradeMarketContext>,
-  flags: string[]
-): { verdict: CritiqueVerdict; issues: string[]; comment: string } {
-  const ret = Number(trade.return_amount || 0)
-  const hold = market.hold_seconds
-  const isFastExit = hold !== null && hold <= 120
-  let verdict: CritiqueVerdict = 'mixed'
-  if (flags.length >= 2 || (hold !== null && hold <= 30)) verdict = 'mistake'
-  else if (flags.length === 0 && ret >= 0) verdict = 'good'
-  const issues = (flags.length ? flags : [ret < 0 ? '单笔亏损需复盘入场依据' : '关注入场信号一致性']).slice(0, 3)
-  const parts: string[] = []
-  if (hold !== null) parts.push(`持仓 ${hold} 秒`)
-  if (market.range_position_pct !== null) parts.push(`入场处于当日区间 ${market.range_position_pct}% 位置`)
-  if (market.mfe_pct_60m !== null && market.mae_pct_60m !== null) {
-    parts.push(`入场后60分钟最大浮盈/浮亏约 ${market.mfe_pct_60m}% / ${market.mae_pct_60m}%`)
+/** 从批次模型返回中提取原始逐笔数组（支持 {trades:[...]}、纯数组、单条对象）。 */
+function extractRawBatchItems(raw: unknown): any[] {
+  if (!raw || typeof raw !== 'object') return Array.isArray(raw) ? raw : []
+  if (Array.isArray(raw)) return raw
+  const obj = raw as Record<string, any>
+  if (Array.isArray(obj.trades)) return obj.trades
+  if (obj.verdict || obj.comment) return [obj]
+  return []
+}
+
+/** 均衡切分批次：n=39 切为 [10,10,10,9] 而非 [10,10,10,9] 以外的 10+1 尾巴批，充分利用并发又不留 1 笔小批。 */
+export function splitBalancedBatches<T>(list: T[], batchSize = 10): T[][] {
+  if (!list.length) return []
+  const batchCount = Math.ceil(list.length / batchSize)
+  const base = Math.floor(list.length / batchCount)
+  let remainder = list.length % batchCount
+  const out: T[][] = []
+  let cursor = 0
+  for (let i = 0; i < batchCount; i += 1) {
+    const size = base + (remainder > 0 ? 1 : 0)
+    if (remainder > 0) remainder -= 1
+    out.push(list.slice(cursor, cursor + size))
+    cursor += size
   }
-  const safeMarket = marketForAi(market)
-  if (hold !== null && hold > 3600) {
-    // 长持仓规则简评只引用持仓全程 MFE/MAE，剔除 60 分钟窗口片段，避免误评
-    const idx60 = parts.findIndex((p) => p.includes('60分钟'))
-    if (idx60 >= 0) parts.splice(idx60, 1)
-    if (market.mfe_pct_hold !== null && market.mae_pct_hold !== null) {
-      parts.push(
-        `持仓全程最大浮盈/浮亏约 ${market.mfe_pct_hold}% / ${market.mae_pct_hold}%${market.hold_window_complete === false ? '（部分区间参考）' : ''}`
-      )
+  return out
+}
+
+/** 有限并发池：默认最多 4 个逐笔批次同时请求 AI，避免瞬时并发过高触发限流。 */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let nextIndex = 0
+  const workers = Array.from({ length: Math.min(limit, Math.max(1, items.length)) }, async () => {
+    while (nextIndex < items.length) {
+      const current = nextIndex
+      nextIndex += 1
+      results[current] = await fn(items[current], current)
     }
-  } else if (safeMarket && safeMarket.mfe_pct_60m === null) {
-    const idx60 = parts.findIndex((p) => p.includes('60分钟'))
-    if (idx60 >= 0) parts.splice(idx60, 1)
-  }
-  const summaryEvidence = parts.length
-    ? parts.join('，')
-    : `盈亏 ${ret.toFixed(2)}，${isFastExit ? '快速离场' : '常规持仓'}`
-  const advice =
-    verdict === 'mistake'
-      ? '建议这类形态下次先列入冷静观察名单，同类信号连续出现两次未改善前暂停该形态开仓'
-      : verdict === 'mixed'
-        ? '建议下次开仓前把止损位和入场理由先写下来再下单，单笔止损后至少等 3 分钟再决定是否重开'
-        : '本次执行较稳，继续保持按既定信号进出场'
-  return {
-    verdict,
-    issues,
-    comment: `本笔结果 ${ret >= 0 ? '+' : ''}${ret.toFixed(2)}，${summaryEvidence}（规则简评）。${advice}。`
-  }
+  })
+  await Promise.all(workers)
+  return results
 }
 
 /**
@@ -405,7 +578,7 @@ export async function runDayReview(
         const rules = Array.isArray(doc.tomorrow_rules)
           ? doc.tomorrow_rules
               .map((r) => String(r || '').trim())
-              .filter(Boolean)
+              .filter((r) => Boolean(r) && isQuantifiedRule(r))
               .slice(0, 3)
           : []
         if (rules.length) {
@@ -453,7 +626,7 @@ export async function runDayReview(
   )
   const trades = prepared.trades
 
-  await setJobStage(env, hooks, 'day-ai-start', 30, 100, 'AI 正在分析全天纪律与逐笔指正…')
+  await setJobStage(env, hooks, 'day-ai-start', 30, 100, 'AI 并行生成日评总评与分批逐笔指正…')
   const analyzed = await runStep(
     hooks.step,
     '复盘2-AI 生成复盘内容',
@@ -461,9 +634,15 @@ export async function runDayReview(
     async () => {
       const settingsForRules = await readDisciplineSettings(env.DB)
       const effectivePreviousRules = settingsForRules.rule_check_enabled ? prepared.previousRules : null
-      const prompt = buildPrompt(
+      const contextTrades = trades.slice(0, 100)
+      const factsMap = buildTradeSequenceFacts(contextTrades)
+      const validIds = new Set(contextTrades.map((t) => t.id))
+
+      // 1) 总评 Prompt（输出 ~1000-1400 token）与 2) 分批逐笔 Prompt（每批 ~10 笔、输出 ~900 token）同时并行发起。
+      //    单个模型单次超时上限分别为 50s / 42s，远小于 Workflow 步骤 6 分钟超时；批次之间互不拖累。
+      const dayPrompt = buildDaySummaryPrompt(
         date,
-        trades,
+        contextTrades,
         prepared.summary,
         prepared.marketContexts,
         prepared.tradeContexts,
@@ -471,42 +650,135 @@ export async function runDayReview(
         prepared.promptMemories,
         { previousRules: effectivePreviousRules }
       )
-      const ai = await requestAiReview(env, prompt.system, prompt.user, { maxTokens: 6144 })
-      let review = ai.raw ? normalizeReview(ai.raw, trades, prepared.tradeContexts) : null
-      let model = ai.model
-      let aiError = ai.error || ''
-      if (!review) {
-        review = buildFallbackReview(date, trades, prepared.summary, aiError || 'AI 返回格式不可用')
-        model = '规则降级'
-        aiError = aiError || 'AI 返回格式不可用'
+      const batches = splitBalancedBatches(contextTrades, 10)
+      const memoriesBrief = prepared.promptMemories.map((m) => ({ content: m.content, pinned: m.pinned }))
+
+      const [dayAi, batchAiResults] = await Promise.all([
+        requestAiReview(env, dayPrompt.system, dayPrompt.user, {
+          maxTokens: 2400,
+          timeoutMs: 50_000,
+          isValid: (raw) =>
+            Boolean(raw && typeof (raw as any).summary === 'string' && (raw as any).summary.trim().length > 0)
+        }),
+        mapWithConcurrency(batches, 4, async (batch) => {
+          const batchPrompt = buildTradeBatchPrompt(date, batch, prepared.tradeContexts, factsMap, {
+            previousRules: effectivePreviousRules,
+            memories: memoriesBrief
+          })
+          const res = await requestAiReview(env, batchPrompt.system, batchPrompt.user, {
+            maxTokens: 1800,
+            timeoutMs: 42_000,
+            isValid: (raw) => extractRawBatchItems(raw).length >= Math.max(1, Math.ceil(batch.length * 0.6))
+          })
+          return { batch, res }
+        })
+      ])
+
+      const tradeItemMap = new Map<number, ReviewTradeItem>()
+      for (const { batch, res } of batchAiResults) {
+        if (!res.raw) continue
+        const batchIds = new Set(batch.map((t) => t.id))
+        const rawList: any[] = Array.isArray(res.raw)
+          ? res.raw
+          : Array.isArray((res.raw as any)?.trades)
+            ? (res.raw as any).trades
+            : (res.raw as any)?.verdict || (res.raw as any)?.comment
+              ? [res.raw]
+              : []
+        for (const rawItem of rawList) {
+          let tradeId = Number(rawItem?.trade_id ?? rawItem?.id)
+          // 模型偶尔漏写 trade_id：仅在单元素批次中可唯一归属时回填，严禁按位置硬塞多笔。
+          if (!batchIds.has(tradeId) && batch.length === 1 && rawList.length === 1) tradeId = batch[0].id
+          if (!batchIds.has(tradeId)) continue
+          const trade = batch.find((t) => t.id === tradeId)!
+          const item = normalizeTradeCritiqueItem(rawItem, trade, prepared.tradeContexts[tradeId])
+          if (item) tradeItemMap.set(tradeId, item)
+        }
       }
-      // 规则层统一质量兜底：昨日验收对齐、未达标规则优先保留迭代、明日规则 100% 含数字阈值且最多 3 条。
-      review.rule_checks = synthesizeRuleChecks(
+
+      // 只有真正缺失（或解析无效）的逐笔槽位用本地规则补全；其他批次成功仍保留 AI 点评。
+      let localFallbackCount = 0
+      const orderedItems: ReviewTradeItem[] = contextTrades.map((trade) => {
+        const found = tradeItemMap.get(trade.id)
+        if (found) return found
+        localFallbackCount += 1
+        return buildTradeRuleCritique(trade, prepared.tradeContexts[trade.id], factsMap.get(trade.id))
+      })
+
+      const dayPart = normalizeDaySummaryPart(dayAi.raw, validIds)
+      if (dayPart) {
+        const review = normalizeReview(
+          {
+            summary: dayPart.summary,
+            verdict: dayPart.verdict,
+            problems: dayPart.problems,
+            trades: orderedItems,
+            tomorrow_rules: dayPart.tomorrow_rules,
+            cooling_line: dayPart.cooling_line,
+            rule_checks: dayPart.rule_checks
+          },
+          contextTrades,
+          prepared.tradeContexts
+        )
+        if (!review) throw new Error('日评总评规整失败')
+
+        review.rule_checks = synthesizeRuleChecks(
+          effectivePreviousRules,
+          review.rule_checks,
+          settingsForRules.rule_check_enabled
+        )
+        if (review.rule_checks.length && effectivePreviousRules) {
+          review.rule_check_source_date = effectivePreviousRules.date
+        }
+        review.tomorrow_rules = ensureQuantifiedRules(review.tomorrow_rules, prepared.summary, {
+          mustKeepRules: mustKeepRulesFromChecks(review.rule_checks)
+        })
+        review.trades = orderedItems.map((item) => ({
+          ...item,
+          comment: beautifyHoldDurationInText(item.comment)
+        }))
+        // 日评级由逐笔分布 + 硬性行为红线确定性校准，保证与逐笔判定一致、不再清一色「一般」。
+        const calibrated = calibrateDayVerdict(review.trades, prepared.summary, review.problems)
+        review.verdict = calibrated.verdict
+        review.verdict_counts = calibrated.counts
+        if (localFallbackCount > 0) review.partial_fallback_count = localFallbackCount
+        review.ai_error = null
+
+        const model = dayAi.model
+        const aiError = localFallbackCount > 0 ? `其中 ${localFallbackCount} 笔逐笔由本地规则补全` : ''
+        const markdown = buildMarkdown(date, review, prepared.summary, {
+          model,
+          dataSource: prepared.dataSource,
+          warnings: prepared.warnings,
+          trades
+        })
+        return { review, model, aiError, isFallback: false, markdown }
+      }
+
+      // 日评总评三模型全失败：用本地规则总评 + 已成功的 AI 逐笔（若有）形成参考结果，明确标注规则兜底。
+      const reason = dayAi.error || 'AI 日评总评未返回有效结果'
+      const ruleItems = contextTrades.map(
+        (trade) =>
+          tradeItemMap.get(trade.id) ||
+          buildTradeRuleCritique(trade, prepared.tradeContexts[trade.id], factsMap.get(trade.id))
+      )
+      const fallback = buildFallbackReview(date, contextTrades, prepared.summary, reason, { tradeItems: ruleItems })
+      fallback.rule_checks = synthesizeRuleChecks(
         effectivePreviousRules,
-        review.rule_checks,
+        undefined,
         settingsForRules.rule_check_enabled
       )
-      if (review.rule_checks.length && effectivePreviousRules)
-        review.rule_check_source_date = effectivePreviousRules.date
-      review.tomorrow_rules = ensureQuantifiedRules(review.tomorrow_rules, prepared.summary, {
-        mustKeepRules: mustKeepRulesFromChecks(review.rule_checks)
-      })
-      review.trades = review.trades.map((item) => {
-        const trade = trades.find((t) => t.id === item.trade_id)
-        return trade
-          ? {
-              ...item,
-              comment: enrichCritiqueComment(item.comment, trade, prepared.tradeContexts[item.trade_id], item.verdict)
-            }
-          : item
-      })
-      const markdown = buildMarkdown(date, review, prepared.summary, {
+      if (fallback.rule_checks.length && effectivePreviousRules)
+        fallback.rule_check_source_date = effectivePreviousRules.date
+      fallback.verdict_counts = summarizeVerdictCounts(ruleItems)
+      const model = '规则降级'
+      const markdown = buildMarkdown(date, fallback, prepared.summary, {
         model,
         dataSource: prepared.dataSource,
         warnings: prepared.warnings,
         trades
       })
-      return { review, model, aiError, markdown }
+      return { review: fallback, model, aiError: reason, isFallback: true, markdown }
     }
   )
 
@@ -516,9 +788,15 @@ export async function runDayReview(
     '复盘3-写入数据库与同步 YAF',
     { retries: { limit: 1, delay: '3 seconds' }, timeout: '3 minutes' },
     async () => {
-      const { review, model, aiError, markdown } = analyzed
+      const { review, model, aiError, isFallback, markdown } = analyzed
       const settings = await readDisciplineSettings(env.DB)
       const existing = await readReview(env.DB, date)
+
+      // 已有真实完整 AI 复盘时，本次 AI 彻底失败绝不用规则兜底覆盖；直接报错保留原结果。
+      if (isFallback && existing && hasRealAiReview(existing)) {
+        throw new Error(`本次 AI 未成功完成（${aiError}），已保留原有 AI 复盘不被覆盖，请稍后点击重新分析`)
+      }
+
       const fingerprint = await sha256Text(
         JSON.stringify({
           date,
@@ -535,7 +813,9 @@ export async function runDayReview(
         })
       )
 
-      const shouldUpload = settings.auto_upload_note && (!existing?.note_memo_id || existing.markdown !== markdown)
+      // 规则兜底结果只存本地供参考，绝不自动上传/覆盖 YAF 笔记；AI 成功后自动先传新版再删旧版。
+      const shouldUpload =
+        settings.auto_upload_note && !isFallback && (!existing?.note_memo_id || existing.markdown !== markdown)
       let memoId = existing?.note_memo_id || null
       let noteUploadedAt = existing?.note_uploaded_at || null
       let noteError: string | null = existing?.note_error || null
@@ -560,8 +840,12 @@ export async function runDayReview(
         } else {
           noteError = uploaded.error
         }
+      } else if (isFallback && settings.auto_upload_note) {
+        noteWarning = '本次 AI 未成功，已保存本地规则统计参考，不自动上传或覆盖 YAF 笔记'
       }
 
+      const rowStatus = 'completed'
+      const rowVerdict = isFallback ? '无法判断' : review.verdict
       await env.DB.prepare(
         `INSERT INTO discipline_reviews
          (trade_date,status,summary,verdict,review_json,markdown,model,data_source,kline_meta,input_fingerprint,note_memo_id,note_uploaded_at,note_error,created_at,updated_at)
@@ -576,9 +860,9 @@ export async function runDayReview(
       )
         .bind(
           date,
-          'completed',
+          rowStatus,
           review.summary,
-          review.verdict,
+          rowVerdict,
           JSON.stringify(review),
           markdown,
           model,
@@ -591,23 +875,25 @@ export async function runDayReview(
         )
         .run()
 
-      try {
-        // 自清洁：只保留置顶承诺、手动记录与量化规则；清掉历史按日期堆积的无数字口号记忆，防止套话喂回 AI。
-        await env.DB.prepare(
-          "DELETE FROM discipline_memories WHERE pinned = 0 AND (source = 'auto-rule' OR (source LIKE 'review:%' AND content NOT GLOB '*[0-9]*'))"
-        ).run()
-        const quantifiedRules = review.tomorrow_rules.filter((r) => isQuantifiedRule(r)).slice(0, 3)
-        const evidenceIds = [...new Set(review.problems.flatMap((p) => p.trade_ids || []))].slice(0, 10)
-        for (const rule of quantifiedRules) {
+      if (!isFallback) {
+        try {
+          // 自清洁：只保留置顶承诺、手动记录与量化规则；规则兜底不写记忆库，避免非 AI 结论污染后续复盘。
           await env.DB.prepare(
-            `INSERT INTO discipline_memories (kind, content, trigger_text, pinned, source, evidence_trade_ids)
-             VALUES ('rule', ?, ?, 0, 'auto-rule', ?)`
-          )
-            .bind(rule.slice(0, 200), `${date} 明日规则`, JSON.stringify(evidenceIds))
-            .run()
+            "DELETE FROM discipline_memories WHERE pinned = 0 AND (source = 'auto-rule' OR (source LIKE 'review:%' AND content NOT GLOB '*[0-9]*'))"
+          ).run()
+          const quantifiedRules = review.tomorrow_rules.filter((r) => isQuantifiedRule(r)).slice(0, 3)
+          const evidenceIds = [...new Set(review.problems.flatMap((p) => p.trade_ids || []))].slice(0, 10)
+          for (const rule of quantifiedRules) {
+            await env.DB.prepare(
+              `INSERT INTO discipline_memories (kind, content, trigger_text, pinned, source, evidence_trade_ids)
+               VALUES ('rule', ?, ?, 0, 'auto-rule', ?)`
+            )
+              .bind(rule.slice(0, 200), `${date} 明日规则`, JSON.stringify(evidenceIds))
+              .run()
+          }
+        } catch {
+          /* 记忆候选写入失败不影响复盘本身 */
         }
-      } catch {
-        /* 记忆候选写入失败不影响复盘本身 */
       }
 
       const saved = await readReview(env.DB, date)
@@ -616,22 +902,24 @@ export async function runDayReview(
           ...(saved ? serializeReview(saved, buildYafReviewTagUrl(env)) : {}),
           stats: prepared.summary,
           ai_error: aiError || null,
-          note_uploaded: Boolean(memoId),
+          note_uploaded: Boolean(!isFallback && memoId),
           note_upload_failed: Boolean(shouldUpload && noteError),
           note_warning: noteWarning,
-          note_skipped: !settings.auto_upload_note,
+          note_skipped: !settings.auto_upload_note || isFallback,
           note_tag: NOTE_TAG
         },
         compact: {
           date,
-          verdict: review.verdict,
+          verdict: rowVerdict,
           summary: review.summary,
           model,
+          is_fallback: isFallback,
+          ai_error: aiError || null,
           updated_at: saved ? formatBeijingTimestamp(saved.updated_at) : '',
-          note_uploaded: Boolean(memoId),
+          note_uploaded: Boolean(!isFallback && (memoId || saved?.note_memo_id)),
           note_upload_failed: Boolean(shouldUpload && noteError),
           note_warning: noteWarning,
-          note_skipped: !settings.auto_upload_note
+          note_skipped: !settings.auto_upload_note || isFallback
         }
       }
     }
@@ -697,6 +985,9 @@ export async function runSingleTradeAnalysis(
       const market = buildTradeMarketContext(reviewTrade, bars, { alignMt5: true })
       const flags = buildKlineFlags(reviewTrade, market)
       const aligned = resolveBeijingTimes(reviewTrade, 'mt5_auto')
+      const dayTrades = await readTrades(env.DB, date)
+      const factsMap = buildTradeSequenceFacts(dayTrades)
+      const seqFacts = factsMap.get(id)
 
       const memoryRows = await env.DB.prepare(
         "SELECT kind, content, pinned FROM discipline_memories WHERE pinned = 1 OR source = 'manual' OR content GLOB '*[0-9]*' ORDER BY pinned DESC, updated_at DESC LIMIT 15"
@@ -720,22 +1011,38 @@ export async function runSingleTradeAnalysis(
           entry_time_recorded: reviewTrade.entry_time,
           exit_time_recorded: reviewTrade.exit_time,
           entry_beijing: aligned.entryBeijing,
-          exit_beijing: aligned.exitBeijing
+          exit_beijing: aligned.exitBeijing,
+          hold_duration: formatHoldDuration(computeHoldSeconds(reviewTrade))
         },
-        kline_market: { ...(marketForAi(market) || market), flags, bars_matched: bars.length > 0 }
+        sequence_notes: seqFacts?.notes || [],
+        kline_market: { ...(marketForAi(market) || market), flags, bars_matched: bars.length > 0 },
+        bars_note: bars.length
+          ? '已匹配行情K线'
+          : '未取到该时段K线（周末/休市/时区差均有可能），请基于成交数据与sequence_notes判定，不要判unclear'
       }
       const ai = await requestAiReview(env, system, JSON.stringify(userPayload), {
-        maxTokens: 1200,
-        timeoutMs: 24_000
+        maxTokens: 1600,
+        timeoutMs: 40_000,
+        isValid: (raw) => {
+          const obj: any = raw && typeof raw === 'object' ? raw : null
+          const item = Array.isArray(obj?.trades) && obj.trades.length ? obj.trades[0] : obj
+          return Boolean(item && typeof item.comment === 'string' && item.comment.trim())
+        }
       })
 
       const rawObj: any = ai.raw && typeof ai.raw === 'object' ? ai.raw : null
       const itemRaw = Array.isArray(rawObj?.trades) && rawObj.trades.length ? rawObj.trades[0] : rawObj
-      let verdict: CritiqueVerdict | '' = (
-        ['good', 'mixed', 'mistake', 'unclear'].includes(String(itemRaw?.verdict || '').trim())
-          ? String(itemRaw?.verdict).trim()
-          : ''
-      ) as CritiqueVerdict | ''
+      const verdictMap: Record<string, CritiqueVerdict> = {
+        good: 'good',
+        mixed: 'mixed',
+        mistake: 'mistake',
+        unclear: 'unclear',
+        合规: 'good',
+        有瑕疵: 'mixed',
+        错误: 'mistake',
+        数据不足: 'unclear'
+      }
+      let verdict: CritiqueVerdict | '' = verdictMap[String(itemRaw?.verdict || '').trim()] || ''
       let issues: string[] = []
       if (Array.isArray(itemRaw?.issues)) {
         issues = itemRaw.issues.map((x: unknown) => String(x || '').trim()).filter(Boolean)
@@ -745,13 +1052,17 @@ export async function runSingleTradeAnalysis(
           .map((x: string) => x.trim())
           .filter(Boolean)
       }
-      issues = issues.slice(0, 3).map((s) => s.slice(0, 24))
-      let comment = typeof itemRaw?.comment === 'string' ? itemRaw.comment.trim().slice(0, 300) : ''
+      issues = issues
+        .filter((s) => s !== '无问题' && s !== '无')
+        .slice(0, 3)
+        .map((s) => s.slice(0, 20))
+      let comment =
+        typeof itemRaw?.comment === 'string' ? beautifyHoldDurationInText(itemRaw.comment.trim()).slice(0, 300) : ''
 
       const usedFallback = !ai.raw || !verdict || !comment
       if (usedFallback) {
-        const fb = buildSingleRuleCritique(reviewTrade, market, flags)
-        verdict = verdict || fb.verdict
+        const fb = buildTradeRuleCritique(reviewTrade, market, seqFacts)
+        verdict = fb.verdict
         if (!issues.length) issues = fb.issues
         if (!comment) comment = fb.comment
       }
@@ -778,7 +1089,7 @@ export async function runSingleTradeAnalysis(
       if (existing) {
         const prevReview = parseJson<DisciplineReview>(existing.review_json, {
           summary: existing.summary || '',
-          verdict: existing.verdict || '一般',
+          verdict: existing.verdict || '无法判断',
           problems: [],
           trades: [],
           tomorrow_rules: [],
@@ -788,37 +1099,54 @@ export async function runSingleTradeAnalysis(
         const idx = list.findIndex((t) => Number(t.trade_id) === id)
         if (idx >= 0) list[idx] = item
         else list.push(item)
-        const merged: DisciplineReview = { ...prevReview, trades: list }
+        const partialDay = isPartialReviewLike({
+          status: existing.status,
+          summary: existing.summary,
+          kline_meta: existing.kline_meta,
+          review: prevReview
+        })
+        const merged: DisciplineReview = {
+          ...prevReview,
+          trades: list,
+          partial_day: partialDay || undefined,
+          verdict_counts: summarizeVerdictCounts(list)
+        }
+        const nextVerdict = partialDay ? '无法判断' : existing.verdict
         await env.DB.prepare(
-          "UPDATE discipline_reviews SET review_json=?, model=CASE WHEN model IS NULL OR model='' THEN ? ELSE model END, updated_at=datetime('now') WHERE trade_date=?"
+          "UPDATE discipline_reviews SET verdict=?, review_json=?, model=CASE WHEN model IS NULL OR model='' OR model='规则降级' THEN ? ELSE model END, updated_at=datetime('now') WHERE trade_date=?"
         )
-          .bind(JSON.stringify(merged), aiModel, date)
+          .bind(
+            nextVerdict,
+            JSON.stringify(merged),
+            usedFallback && existing.model === '规则降级' ? '规则降级' : aiModel,
+            date
+          )
           .run()
         savedRow = await readReview(env.DB, date)
       } else {
-        const verdict = item.verdict
-        const dayVerdict = verdict === 'good' ? '合规' : verdict === 'mistake' ? '较差' : '一般'
         const reviewDoc: DisciplineReview = {
           summary: `${date} 单笔 AI 分析（尚未生成整日总结）`,
-          verdict: dayVerdict,
+          verdict: '无法判断',
           problems: [],
           trades: [item],
           tomorrow_rules: [],
-          cooling_line: '单笔分析仅更新当前交易点评，完整日评请在纪律页生成。'
+          cooling_line: '单笔分析仅更新当前交易点评，完整日评请在纪律页生成。',
+          partial_day: true,
+          verdict_counts: summarizeVerdictCounts([item])
         }
-        const md = `## 单笔逐笔指正（交易 ${id}）\n\n- 判定：${item.verdict}\n- 问题：${item.issues.join('、') || '无'}\n- 点评：${item.comment}\n\n#交易日志/纪律复盘`
+        const md = `## 单笔逐笔指正（交易 ${id}）\n\n- 判定：${item.verdict}\n- 问题：${item.issues.join('、') || '无'}\n- 点评：${item.comment}\n\n（单笔点评，非整日评级）`
         await env.DB.prepare(
           `INSERT INTO discipline_reviews (trade_date,status,summary,verdict,review_json,markdown,model,data_source,kline_meta,created_at,updated_at)
            VALUES (?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))`
         )
           .bind(
             date,
-            'completed',
+            'partial',
             reviewDoc.summary,
-            dayVerdict,
+            '无法判断',
             JSON.stringify(reviewDoc),
             md,
-            aiModel,
+            usedFallback ? '规则兜底' : aiModel,
             barsMatched ? '行情 MCP（1 分钟）' : '仅交易记录',
             JSON.stringify({ single_trade_id: id })
           )

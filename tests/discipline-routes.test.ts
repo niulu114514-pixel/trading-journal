@@ -135,7 +135,15 @@ describe('discipline overview routes', () => {
     const payload = await response.json<{ month: string; reviews: Array<{ trade_date: string; verdict: string }> }>()
     expect(payload.month).toBe('2026-12')
     expect(payload.reviews).toEqual([
-      { trade_date: '2026-12-05', verdict: '较差', summary: '十二月', model: null, updated_at: expect.any(String) }
+      {
+        trade_date: '2026-12-05',
+        verdict: '较差',
+        summary: '十二月',
+        model: null,
+        updated_at: expect.any(String),
+        is_partial: false,
+        is_fallback: false
+      }
     ])
 
     expect(
@@ -221,9 +229,31 @@ describe('discipline overview routes', () => {
       })
 
     const originalFetch = globalThis.fetch.bind(globalThis)
+    const originalAi = (env as any).AI
     const toolCalls: Array<{ name: string; args: Record<string, unknown> }> = []
     let failAdd = false
     ;(env as any).YAF_MCP_TOKEN = 'test-yaf-token'
+    ;(env as any).AI = {
+      run: async () => ({
+        response: JSON.stringify({
+          summary: '今日执行整体有回撤，已识别亏损后追单风险。',
+          verdict: '较差',
+          problems: [
+            {
+              title: '追单亏损',
+              severity: 'medium',
+              trade_ids: [],
+              detail: '亏损后 1 分钟内再次开单',
+              fix: '平仓后至少等 3 分钟'
+            }
+          ],
+          trades: [],
+          tomorrow_rules: ['每10分钟最多开2笔，超出暂停20分钟'],
+          cooling_line: '慢一点，只做计划内的信号。'
+        }),
+        usage: { prompt_tokens: 900, completion_tokens: 150 }
+      })
+    }
     vi.stubGlobal('fetch', async (input: any, init?: any) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url
       if (!String(url).startsWith('https://yaf.benttey.de5.net')) return originalFetch(input, init)
@@ -285,6 +315,96 @@ describe('discipline overview routes', () => {
     } finally {
       vi.unstubAllGlobals()
       delete (env as any).YAF_MCP_TOKEN
+      ;(env as any).AI = originalAi
+    }
+  })
+
+  it('never uploads rule-fallback notes to YAF or overwrites an existing good AI review when AI fails', async () => {
+    const cookie = await setupOwner()
+    const headers = { 'Content-Type': 'application/json', Cookie: cookie }
+    const date = '2026-12-24'
+    await SELF.fetch('https://example.com/api/trades', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        symbol: 'XAUUSD',
+        entry_time: `${date} 09:00:05`,
+        direction: '多',
+        lots: 0.1,
+        return_amount: -20
+      })
+    })
+    ;(env as any).YAF_MCP_TOKEN = 'test-yaf-token'
+    const originalAi = (env as any).AI
+    ;(env as any).AI = {
+      run: async () => {
+        throw new Error('模拟 AI 全部模型不可用')
+      }
+    }
+    const originalFetch = globalThis.fetch.bind(globalThis)
+    let yafAdds = 0
+    vi.stubGlobal('fetch', async (input: any, init?: any) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url
+      if (String(url).startsWith('https://yaf.benttey.de5.net')) {
+        const body = JSON.parse(String(init?.body || '{}'))
+        if (body.params?.name === 'add_memo') yafAdds += 1
+      }
+      return originalFetch(input, init)
+    })
+
+    try {
+      // 1) 无历史复盘：落本地规则兜底（is_fallback=true、verdict=无法判断），但绝不上传 YAF
+      const r1 = await SELF.fetch('https://example.com/api/discipline/reviews', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ date })
+      })
+      expect(r1.status).toBe(200)
+      const b1 = await r1.json<any>()
+      expect(b1.model).toBe('规则降级')
+      expect(b1.verdict).toBe('无法判断')
+      expect(b1.is_fallback).toBe(true)
+      expect(b1.note_uploaded).toBe(false)
+      expect(b1.ai_error).toBeTruthy()
+      expect(yafAdds).toBe(0)
+
+      const fallbackDoc = JSON.parse(
+        (await env.DB.prepare('SELECT review_json FROM discipline_reviews WHERE trade_date=?').bind(date).first<any>())
+          .review_json
+      )
+      expect(fallbackDoc.trades[0].verdict).not.toBe('unclear') // 兜底逐笔也给具体规则判断，不再清一色数据不足
+
+      // 2) 预置一份已有真实 AI 复盘，再让 AI 全挂 -> 返回错误且原 AI 复盘完全不被覆盖
+      const originalJson = JSON.stringify({
+        summary: '原有的真实 AI 复盘结论',
+        verdict: '合规',
+        problems: [],
+        trades: [{ trade_id: 1, verdict: 'good', issues: [], comment: '原有点评内容保持不变。' }],
+        tomorrow_rules: ['每10分钟最多开2笔'],
+        cooling_line: '稳住'
+      })
+      await env.DB.prepare(
+        "UPDATE discipline_reviews SET model='@cf/meta/llama-3.3-70b-instruct-fp8-fast', summary='原有的真实 AI 复盘结论', verdict='合规', review_json=? WHERE trade_date=?"
+      )
+        .bind(originalJson, date)
+        .run()
+
+      const r2 = await SELF.fetch('https://example.com/api/discipline/reviews', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ date })
+      })
+      expect(r2.status).toBe(500)
+      const after = await env.DB.prepare('SELECT review_json, verdict FROM discipline_reviews WHERE trade_date=?')
+        .bind(date)
+        .first<any>()
+      expect(after.review_json).toBe(originalJson)
+      expect(after.verdict).toBe('合规')
+      expect(yafAdds).toBe(0)
+    } finally {
+      vi.unstubAllGlobals()
+      delete (env as any).YAF_MCP_TOKEN
+      ;(env as any).AI = originalAi
     }
   })
 })

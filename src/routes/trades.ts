@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { AppEnv } from '../app-types'
 import { effectiveRiskRewardSql, isValidDateKey, monthBounds } from '../lib/stats'
 import { normalizeEntryTime, normalizeMistakeTags, normalizeTradeTimeframes } from '../lib/trades'
+import { computeHoldSeconds } from '../lib/hold-duration'
 
 const timeframeSchema = z
   .union([z.string().min(1).max(255), z.array(z.string().min(1).max(20)).min(1).max(20)])
@@ -307,7 +308,16 @@ export function registerTradeRoutes(app: Hono<AppEnv>, dependencies: TradeRouteD
       .first<Record<string, unknown>>()
     if (!trade) return context.json({ error: 'Not found' }, 404)
     const links = await listDailyChartLinks(context.env.DB, String(trade.entry_time || '').slice(0, 10))
-    return context.json({ ...trade, daily_chart_images: links, daily_chart_count: links.length })
+    return context.json({
+      ...trade,
+      hold_seconds: computeHoldSeconds({
+        entry_time: String(trade.entry_time || ''),
+        exit_time: trade.exit_time ? String(trade.exit_time) : null,
+        review: trade.review ? String(trade.review) : null
+      }),
+      daily_chart_images: links,
+      daily_chart_count: links.length
+    })
   })
 
   app.post('/api/trades', async (context) => {

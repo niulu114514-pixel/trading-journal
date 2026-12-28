@@ -6,6 +6,7 @@ export interface TradeDetailData {
   lots: number
   entry_time: string
   exit_time?: string | null
+  hold_seconds?: number | null
   entry_price?: number | null
   exit_price?: number | null
   timeframe?: string | null

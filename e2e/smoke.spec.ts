@@ -1237,6 +1237,8 @@ test('TradingView 在线行情文案统一、无项目内嵌图表、点击直�
     trades: Array<{ id: number; entry_time: string; symbol: string }>
   }
   const target = list.trades.find((t) => t.entry_time.startsWith('2026-12-24')) || list.trades[0]
+  const targetDate = String(target.entry_time || '').slice(0, 10)
+  expect(targetDate).toMatch(/^\d{4}-\d{2}-\d{2}$/)
   expect(target).toBeTruthy()
 
   let tvEmbeddedRequests = 0
@@ -1311,7 +1313,7 @@ test('TradingView 在线行情文案统一、无项目内嵌图表、点击直�
   const pagesAfterDetail = context.pages()
   expect(pagesAfterDetail.length).toBe(pagesBeforeDetail + 1) // 只新增 1 个标签页
   const clipDetail = await page.evaluate(() => navigator.clipboard.readText())
-  expect(clipDetail).toMatch(/^2026-12-24 \d{2}:\d{2}$/) // 匹配目标日期（target 是 12-24 交易）
+  expect(clipDetail).toMatch(new RegExp(`^${targetDate} \\d{2}:\\d{2}$`)) // 剪贴板开盘日期与所点交易日期一致
   const newTabUrl = pagesAfterDetail[pagesAfterDetail.length - 1].url()
   expect(newTabUrl).toContain('https://www.tradingview.com/chart/')
   await pagesAfterDetail[pagesAfterDetail.length - 1].close()

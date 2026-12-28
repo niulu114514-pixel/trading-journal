@@ -151,7 +151,7 @@ describe('AI usage calculation and discipline settings routes', () => {
     expect(r1.status).toBe(200)
     const body1 = await r1.json<any>()
     expect(body1.critique.verdict).toBe('mistake')
-    expect(body1.critique.comment).toContain('77秒')
+    expect(body1.critique.comment).toContain('1分钟17秒')
     expect(body1.used_fallback).toBe(false)
 
     // 再次分析（模拟 AI 返回更新后的点评）-> 替换同 trade_id 而非追加重复项
@@ -245,6 +245,155 @@ describe('AI usage calculation and discipline settings routes', () => {
       expect(yafCalls).toBe(0)
     } finally {
       ;(globalThis as any).fetch = originalFetch
+    }
+  })
+})
+
+describe('AI timeout resilience and batched parallel review', () => {
+  it('requestAiReview retries transient empty payloads on primary and falls back on per-model timeout', async () => {
+    const { requestAiReview } = await import('../src/services/discipline-jobs')
+    const cookie = await setupOwner()
+    expect(cookie).toBeTruthy()
+    await env.DB.prepare("DELETE FROM app_config WHERE config_key='discipline_ai_usage'").run()
+
+    let llamaCalls = 0
+    ;(env as any).AI = {
+      run: async (model: string) => {
+        if (String(model).includes('llama')) {
+          llamaCalls += 1
+          // 第一次返回空 JSON（如被引导解码退化成 {}），第二次返回有效业务对象
+          return { response: llamaCalls === 1 ? '{}' : JSON.stringify({ ok: 1 }) }
+        }
+        return { response: JSON.stringify({ ok: 99 }) }
+      }
+    }
+    const r1 = await requestAiReview(env as any, 'sys', 'user', {
+      timeoutMs: 500,
+      isValid: (raw) => Boolean((raw as any)?.ok)
+    })
+    expect(r1.raw).toEqual({ ok: 1 })
+    expect(r1.model).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast')
+    expect(llamaCalls).toBe(2)
+
+    // 主模型挂起超时（40ms 测试超时） -> 自动切备用 gpt-oss 成功，错误摘要里记录主模型超时原因
+    ;(env as any).AI = {
+      run: async (model: string) => {
+        if (String(model).includes('llama')) return new Promise(() => {})
+        return { response: JSON.stringify({ ok: 2 }) }
+      }
+    }
+    const r2 = await requestAiReview(env as any, 'sys', 'user', { timeoutMs: 40 })
+    expect(r2.raw).toEqual({ ok: 2 })
+    expect(String(r2.model)).toContain('gpt-oss')
+  })
+
+  it('keeps AI day summary and healthy trade batches when one trade batch fails completely', async () => {
+    const cookie = await setupOwner()
+    const headers = { 'Content-Type': 'application/json', Cookie: cookie }
+    await env.DB.prepare("DELETE FROM app_config WHERE config_key='discipline_ai_usage'").run()
+
+    const date = '2026-12-23'
+    const tradeIds: number[] = []
+    for (let i = 0; i < 12; i += 1) {
+      const hh = String(9 + Math.floor(i / 2)).padStart(2, '0')
+      const mm = String((i % 2) * 30).padStart(2, '0')
+      const r = await SELF.fetch('https://example.com/api/trades', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          symbol: 'XAUUSD',
+          entry_time: `${date} ${hh}:${mm}:00`,
+          exit_time: `${date} ${hh}:${mm}:45`,
+          direction: '多',
+          lots: 0.1,
+          return_amount: 12
+        })
+      })
+      const t = await r.json<any>()
+      tradeIds.push(Number(t.id))
+    }
+    const targetFailId = tradeIds[8] // 第 2 批中的交易
+
+    ;(env as any).AI = {
+      run: async (_model: string, params: any) => {
+        const user = JSON.parse(params.messages[1].content)
+        if (user.batch_ids) {
+          if (user.batch_ids.includes(targetFailId)) throw new Error('模拟该批次模型全部超时失败')
+          return {
+            response: JSON.stringify({
+              trades: user.batch_ids.map((id: number) => ({
+                trade_id: id,
+                verdict: 'good',
+                issues: [],
+                comment: `本笔持仓 45秒，盈亏 +12.00 按计划止盈离场，保持当前信号标准即可。`
+              }))
+            })
+          }
+        }
+        return {
+          response: JSON.stringify({
+            summary: '整日 AI 总评成功返回：执行平稳，按计划止盈止损。',
+            verdict: '合规',
+            problems: [],
+            tomorrow_rules: ['每10分钟最多开2笔，超出暂停20分钟'],
+            cooling_line: '继续保持节奏。',
+            rule_checks: []
+          })
+        }
+      }
+    }
+
+    const originalFetch = globalThis.fetch.bind(globalThis)
+    let yafAdds = 0
+    ;(globalThis as any).fetch = async (input: any, init?: any) => {
+      const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url
+      if (String(u).includes('yaf.benttey.de5.net')) {
+        yafAdds += 1
+        return new Response(
+          'event: message\ndata: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"已记录 memo-new-1"}]}}\n\n',
+          {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' }
+          }
+        )
+      }
+      if (String(u).includes('fx.312522.xyz')) {
+        return new Response(
+          JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: '{"values":[]}' }] } }),
+          {
+            status: 200
+          }
+        )
+      }
+      return originalFetch(input, init)
+    }
+    await SELF.fetch('https://example.com/api/discipline/settings', {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ auto_upload_note: true })
+    })
+    ;(env as any).YAF_MCP_TOKEN = 'test-yaf-token'
+
+    try {
+      const res = await SELF.fetch('https://example.com/api/discipline/reviews', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ date })
+      })
+      expect(res.status).toBe(200)
+      const body = await res.json<any>()
+      expect(body.is_fallback).toBe(false)
+      expect(body.model).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast')
+      expect(body.review.summary).toContain('整日 AI 总评成功返回')
+      expect(body.review.trades).toHaveLength(12)
+      expect(body.review.partial_fallback_count).toBe(6) // 12 笔均衡切 2 批各 6 笔，仅失败那批 6 笔本地补位
+      const aiComments = body.review.trades.filter((t: any) => t.comment.includes('按计划止盈离场'))
+      expect(aiComments).toHaveLength(6)
+      expect(body.review.verdict).toBe('合规')
+      expect(yafAdds).toBe(1) // 整体是 AI 复盘，正常上传 YAF
+    } finally {
+      ;(globalThis as any).fetch = originalFetch
+      delete (env as any).YAF_MCP_TOKEN
     }
   })
 })

@@ -9,6 +9,7 @@
 
 import type { DailySummary, ReviewTrade, RuleCheckItem, RuleCheckStatus, TradeMarketContext } from './discipline'
 import { resolveWallClockTimes, wallClockToEpochSeconds } from './market-time'
+import { computeHoldSeconds, formatHoldDuration } from './hold-duration'
 
 export type { RuleCheckItem, RuleCheckStatus }
 
@@ -67,8 +68,8 @@ export function buildQuantifiedRulePool(summary: DailySummary): string[] {
     },
     {
       key: 'hold_minimum',
-      text: `非触发预设止损不提前平仓，单笔持仓原则上不少于 3 分钟（180 秒），避免几十秒内反复进出`,
-      relevant: summary.quick_exits > 0
+      text: `杜绝30秒内冲动秒平：未确认信号不开仓，出现 2 笔持仓不足 30 秒的亏损单后，当日暂停开仓 30 分钟`,
+      relevant: Number(summary.impulsive_exits || 0) > 0
     }
   ]
   pool.sort((a, b) => Number(b.relevant) - Number(a.relevant))
@@ -82,7 +83,7 @@ function mapSloganToQuantified(rule: string, pool: string[]): string | null {
     return pool.find((p) => p.includes('手数不得超过')) || pool.find((p) => p.includes('净亏损')) || pool[0]
   }
   if (/入场|追单|追高|杀跌|位置|点位/.test(text)) return pool.find((p) => p.includes('85%')) || pool[0]
-  if (/持仓|平仓|止盈|拿不住|过早|秒平/.test(text)) return pool.find((p) => p.includes('180 秒')) || pool[0]
+  if (/持仓|平仓|止盈|拿不住|过早|秒平/.test(text)) return pool.find((p) => p.includes('30 秒')) || pool[0]
   if (/亏损|连亏|加仓|报复|情绪/.test(text)) return pool.find((p) => p.includes('净亏损')) || pool[0]
   if (/间隔|休息|等待|确认/.test(text)) return pool.find((p) => p.includes('3 分钟')) || pool[0]
   return null
@@ -91,7 +92,7 @@ function mapSloganToQuantified(rule: string, pool: string[]): string | null {
 function dedupeKey(text: string): string {
   return toHalfWidthDigits(text)
     .replace(/[\s，。、：:（）()「」]/g, '')
-    .slice(0, 14)
+    .slice(0, 10)
 }
 
 /**
@@ -111,6 +112,8 @@ export function ensureQuantifiedRules(
       .trim()
       .replace(/\s+/g, ' ')
       .slice(0, 72)
+    // 拒绝一刀切“最低持仓时长”规则：短线止盈止损节奏因人而异，只约束冲动/频率/仓位行为，不强制拿满秒数。
+    if (/持仓(?:时间)?\s*(?:至少|不少于|不低于|不得少于|满)\s*\d/.test(clean) || /拿满/.test(clean)) return false
     if (!isQuantifiedRule(clean)) return false
     const key = dedupeKey(clean)
     if (seen.has(key)) return false
@@ -147,6 +150,10 @@ export function marketForAi(context: TradeMarketContext | undefined): Record<str
     notes.push(
       '本笔持仓超过60分钟，浮盈浮亏请只引用 mfe_pct_hold / mae_pct_hold（持仓全程口径）；mfe_pct_60m/mae_pct_60m 已置空，禁止提及60分钟窗口指标'
     )
+  } else if (context.hold_seconds !== null && context.hold_seconds < 3600 && context.mfe_pct_60m !== null) {
+    notes.push(
+      '本笔持仓不足60分钟，mfe_pct_60m/mae_pct_60m 即为实际持仓期间浮盈浮亏（不含平仓后行情），请表述为“持仓期间”而非“60分钟内”'
+    )
   }
   if (context.hold_window_complete === false) {
     notes.push('持仓区间 K 线未完整覆盖，mfe_pct_hold / mae_pct_hold 为部分区间近似值，点评引用时须注明“部分区间参考”')
@@ -158,6 +165,7 @@ export function marketForAi(context: TradeMarketContext | undefined): Record<str
     mfe_pct_60m: isLongHold ? null : context.mfe_pct_60m,
     mae_pct_60m: isLongHold ? null : context.mae_pct_60m,
     hold_seconds: context.hold_seconds,
+    hold_duration: formatHoldDuration(context.hold_seconds),
     mfe_pct_hold: context.mfe_pct_hold,
     mae_pct_hold: context.mae_pct_hold,
     hold_window_complete: context.hold_window_complete ?? null,
@@ -188,9 +196,10 @@ export function enrichCritiqueComment(
 
   const facts: string[] = []
   const ret = trade.return_amount === null || trade.return_amount === undefined ? null : Number(trade.return_amount)
+  const holdSec = market?.hold_seconds ?? computeHoldSeconds(trade)
   if (ret !== null && Number.isFinite(ret)) facts.push(`本笔结果 ${ret >= 0 ? '+' : ''}${ret.toFixed(2)}`)
-  if (market?.hold_seconds !== null && market?.hold_seconds !== undefined) {
-    facts.push(`持仓约 ${market.hold_seconds} 秒`)
+  if (holdSec !== null && holdSec !== undefined) {
+    facts.push(`持仓 ${formatHoldDuration(holdSec)}`)
   }
   if (market?.range_position_pct !== null && market?.range_position_pct !== undefined) {
     facts.push(`开仓处于当日区间 ${market.range_position_pct}% 位置`)
@@ -213,12 +222,31 @@ export function enrichCritiqueComment(
       ? stripped.replace(/[。]+$/, '')
       : `表现为「${stripped}」`
 
-  const advice =
-    verdict === 'good'
-      ? '继续保持：下次下单仍先确认止损价与失效条件，持仓未触及离场条件前不因短时波动在 5 分钟内提前平仓'
-      : verdict === 'mixed'
-        ? '改进：下次开仓前至少等当前这根信号 K 线收线确认，开仓后 3 分钟（180 秒）内不因浮亏来回反复手动干预'
-        : '改进：下次先把止损价写进交易单再进场，单笔亏损触及预设止损立即离场，不在亏损后 10 分钟内放大手数追单'
+  // 同档建议按品种/方向与结果给 3 种贴合场景的表述，避免补全时整屏几十句一模一样的套话。
+  const variant = trade.id % 3
+  const adviceSets: Record<string, string[]> = {
+    good: [
+      '执行到位：本次进出场按计划完成，下次继续先确认止损位与失效条件再下单',
+      '保持即可：仓位与离场节奏平稳，下次仍按同一信号标准筛选开仓机会',
+      '属于规范执行：入场与离场未出现失控迹象，延续当前止盈止损纪律即可'
+    ],
+    mixed: [
+      '改进：下次开仓前多等 1 根信号 K 线确认方向，避免在波动未明朗时仓促进场',
+      '改进：下单前先写好离场条件，持仓中不因短时跳动频繁手动改动止盈止损',
+      '改进：单笔未达预期后先间隔 3 分钟冷静观察，确认结构未破坏再决定是否重做'
+    ],
+    mistake: [
+      '改进：下次先把止损价写进交易单再进场，触及预设止损立即离场，亏损后 10 分钟内不加仓追单',
+      '改进：连续出现同类冲动单时立即停手 20 分钟，当天剩余交易手数固定不再放大',
+      '改进：开仓前强制核对近 15 分钟是否已连亏，触发连亏阈值先暂停 30 分钟再评估'
+    ],
+    unclear: [
+      '建议：在日志中补充出场原因与止损位置后再复核本笔执行质量，未复盘前维持原手数',
+      '建议：先补记本笔计划进场依据与实际离场触发点，后续同类单按同一标准对照执行'
+    ]
+  }
+  const pool = adviceSets[verdict || 'unclear'] || adviceSets.unclear
+  const advice = pool[variant % pool.length]
 
   return `${factSentence}。${detailSentence}；${advice}。`.slice(0, 300)
 }
@@ -390,13 +418,23 @@ export function detectBehaviorTagsForTrades(trades: TimedTrade['trade'][]): Map<
   )
 }
 
+/** 逐笔判定的统一标准说明（日评批次与单笔立即分析共用，保证口径一致）。 */
+export const TRADE_VERDICT_RUBRIC = [
+  'verdict 判定标准（评价执行纪律，不看单笔盈亏正负；亏损但按计划止损离场同样可判 good）：',
+  '- good：正常止盈或止损离场、仓位合理、没有追单或亏后报复性下单等证据。持仓时间短本身完全不算瑕疵，13 秒止盈也可以是 good。',
+  '- mixed：轻度瑕疵但未到失控——如追在区间极端位置小亏、平仓后 1-3 分钟内反复重开、浮盈大幅回吐后才勉强离场。',
+  '- mistake：明确行为失控证据——亏后放大手数（sequence_notes 有“亏后加码”）、60 秒内追单且亏损、30 秒内亏损秒平、≥4 小时亏损硬扛、或 sequence_notes 指出的连亏伴随密集追开。',
+  '- unclear：仅当盈亏与持仓时长全部缺失才用；严禁仅因无 K 线、timeframe 未记录或区间位置缺失而判 unclear。',
+  '注意：return_amount 是美元（USD）盈亏，引用时写“+12.00美元”或直接写“+12.00”，严禁写成人民币“元”（例如禁止写“亏损6元”）。'
+].join('\n')
+
 /** 单笔立即分析 system prompt（runSingleTradeAnalysis 与测试共用同一来源）。 */
 export function buildSingleCritiqueSystemPrompt(): string {
   return [
-    '你是一名严格、简洁的交易纪律复盘教练，只针对这一笔交易做具体逐笔指正。',
-    '只根据提供的成交数据、对齐后的 K 线特征和历史记忆分析，严禁编造行情点位或指标，不预测下一笔涨跌。',
-    'verdict 只能是 good（执行合规）、mixed（有瑕疵）、mistake（纪律失误）、unclear（证据不足）。',
-    'comment 写作要求：写 70-140 字的 2-3 句完整中文句子：第 1 句引用至少 2 个真实数字指标陈述事实（持仓秒数、区间位置%、持仓期 MFE/MAE、盈亏、开平秒级时刻任选其二），第 2 句说明本笔好在哪里或错在哪里（注意：持仓超过 60 分钟时 mfe_pct_60m/mae_pct_60m 已置空，严禁提60分钟指标；window_note 提示部分区间时必须注明），第 3 句给出带数字阈值的具体改进动作。严禁只写一句短语或只复述点评标签。',
-    '只输出一个 JSON 对象：{"verdict":"good|mixed|mistake|unclear","issues":["不超过3个简短问题标签，每个12字内"],"comment":"完整2-3句具体点评"}'
+    '你是一名严格、客观的交易纪律复盘教练，只针对这一笔交易做具体逐笔指正。',
+    '只根据提供的成交数据、sequence_notes 序列事实、对齐后的 K 线特征和历史记忆分析，严禁编造行情点位或指标，不预测下一笔涨跌。exit_type 含“止损”且盈利的交易通常是移动止损保护利润，属于良好纪律。',
+    TRADE_VERDICT_RUBRIC,
+    'comment 写作要求：写 65-130 字的 2-3 句完整中文句子：第 1 句引用至少 2 个真实数字陈述事实（持仓时长直接引用 market.hold_duration 如“8小时36分钟05秒”，严禁写“789秒”这类原始秒数），第 2 句结合本笔独有特点（浮盈回撤、入场点位、与上一笔间隔、手数变化）讲清为什么是这个档位（严禁照抄判定标准原句），第 3 句给出带数字阈值的具体动作。',
+    '只输出一个 JSON 对象：{"verdict":"good|mixed|mistake|unclear","issues":["不超过3个简短标签，每个10字内；good 且无问题时可为空数组"],"comment":"完整2-3句具体点评"}'
   ].join('\n')
 }

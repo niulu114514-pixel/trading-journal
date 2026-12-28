@@ -137,8 +137,9 @@ describe('discipline review helpers', () => {
       trades
     })
     expect(markdown).toContain('09:00:00–09:00:45')
-    expect(markdown).toContain('持仓 45 秒')
-    expect(markdown).toContain('最短持仓 45 秒')
+    expect(markdown).toContain('持仓 45秒')
+    expect(markdown).toContain('最短持仓 45秒，平均持仓 1分钟15秒')
+    expect(fallback.verdict).toBe('无法判断')
   })
 
   it('validates AI output, filters unknown trade ids and fills missing trades', () => {
@@ -176,7 +177,13 @@ describe('discipline review helpers', () => {
       dataSource: '无行情数据（仅交易记录）',
       trades
     })
-    expect(markdown).toContain('# 2026-12-24 交易纪律复盘（AI）')
+    expect(markdown).toContain('# 2026-12-24 交易纪律统计（规则兜底，非 AI 评级）')
+    const aiMarkdown = buildMarkdown('2026-12-24', { ...fallback, verdict: '合规' }, summary, {
+      model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      dataSource: '行情 MCP（1 分钟）',
+      trades
+    })
+    expect(aiMarkdown).toContain('# 2026-12-24 交易纪律复盘（AI）')
     expect(markdown).toContain('## 降温提醒')
     expect(markdown.trim().endsWith('#交易日志/纪律复盘')).toBe(true)
     // 不包含原始 K 线数组或其他旧标签
@@ -213,12 +220,45 @@ describe('K-line flags', () => {
       prior_day_change_pct: -1.2,
       direction_alignment: '与前一交易日涨跌反向'
     })
-    expect(flags).toContain('在当日高位区间追多')
-    expect(flags).toContain('入场后60分钟逆向波动大于顺势空间')
+    expect(flags).toContain('在高位区间（85%以上）追多')
+    expect(flags).toContain('入场后短期逆向波动明显大于顺势空间')
     expect(flags).toContain('逆 M15 均线空头排列做多')
-    expect(flags).toContain('与前一交易日涨跌方向相反')
-    expect(flags).toContain('开仓后仅 45 秒即平仓')
     expect(flags).toContain('持仓期间最大浮盈 0.4% 但最终亏损')
+    // 中性状态（与昨日反向）与 45 秒普通离场不再直接当成问题标签
+    expect(flags).not.toContain('与前一交易日涨跌方向相反')
+
+    // 多空位置方向修正：高位做空、低位做多是好位置，绝不标成问题；低位追空才是风险
+    const baseCtx = {
+      entry_vs_bar_pct: 0.1,
+      mfe_pct_60m: 0.1,
+      mae_pct_60m: 0.1,
+      ema20_m15: 1,
+      ema60_m15: 2,
+      hold_seconds: 45,
+      mfe_pct_hold: 0.1,
+      mae_pct_hold: 0.1,
+      trend_at_entry: '价格在 M15 EMA20/60 上方（偏多排列）',
+      prior_day_change_pct: 0.2,
+      direction_alignment: '与前一交易日涨跌同向'
+    }
+    const shortAtHigh = buildKlineFlags(trade({ direction: '空', return_amount: 10 }), {
+      ...baseCtx,
+      range_position_pct: 88
+    })
+    expect(shortAtHigh.some((f) => f.includes('区间') || f.includes('追') || f.includes('高位'))).toBe(false)
+    const longAtLow = buildKlineFlags(trade({ direction: '多', return_amount: 10 }), {
+      ...baseCtx,
+      range_position_pct: 12
+    })
+    expect(longAtLow).toEqual([]) // 低位顺势做多 + 止盈，0 问题标签
+    const shortAtLow = buildKlineFlags(trade({ direction: '空', return_amount: -5 }), {
+      ...baseCtx,
+      range_position_pct: 10
+    })
+    expect(shortAtLow).toContain('在低位区间（15%以下）追空')
+    // 30 秒内亏损秒平才标冲动秒平，且时长用统一可读格式
+    const impulse = buildKlineFlags(trade({ return_amount: -8 }), { ...baseCtx, hold_seconds: 18 })
+    expect(impulse.some((f) => f.includes('18秒'))).toBe(true)
   })
 })
 

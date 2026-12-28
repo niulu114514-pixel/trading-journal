@@ -6,6 +6,7 @@ import { useJobsStore } from '../stores/jobs'
 import ImageLightbox from './ImageLightbox.vue'
 import { buildTvChartUrl, marketOpenBeijing } from '../lib/tv'
 import type { TradeDetailData } from '../lib/trade-detail'
+import { formatHoldDuration, resolveHoldSeconds } from '../lib/hold-duration'
 
 type TradeDetail = TradeDetailData
 interface CritiqueItem {
@@ -58,6 +59,7 @@ const visible = computed({
   set: (value: boolean) => emit('update:show', value)
 })
 const isPublic = computed(() => Boolean(props.publicTrade))
+const holdDurationText = computed(() => (detail.value ? formatHoldDuration(resolveHoldSeconds(detail.value)) : '—'))
 const publicCharts = ref<string[]>([])
 const chartImages = computed<string[]>(() => {
   const detailItem = detail.value
@@ -165,7 +167,7 @@ function critiqueLabel(value: CritiqueItem['verdict']) {
   if (value === 'good') return '合规'
   if (value === 'mixed') return '有瑕疵'
   if (value === 'mistake') return '错误'
-  return '数据不足'
+  return '待核实'
 }
 function critiqueType(value: CritiqueItem['verdict']): 'success' | 'warning' | 'error' | 'default' {
   if (value === 'good') return 'success'
@@ -326,6 +328,9 @@ watch(
         <span class="exec-label">平仓</span>
         <strong class="exec-price">{{ formatPrice(detail.exit_price) }}</strong>
         <time class="exec-time">{{ detail.exit_time ? formatTradeTime(detail.exit_time) : '未记录平仓时间' }}</time>
+        <div v-if="holdDurationText !== '—'" class="exec-hold-line">
+          持仓时长 <strong>{{ holdDurationText }}</strong>
+        </div>
       </div>
       <div>
         <span>时间级别</span><strong>{{ splitTimeframes(detail.timeframe) || '—' }}</strong>

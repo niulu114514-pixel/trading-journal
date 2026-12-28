@@ -5454,8 +5454,32 @@ button.discipline-pill.status-pill:hover {
 }
 .discipline-stats {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 10px;
+}
+.discipline-hold-card strong {
+  font-size: 16.5px !important;
+  letter-spacing: -0.2px;
+  white-space: nowrap;
+}
+.discipline-hold-card small {
+  white-space: normal;
+}
+.verdict-breakdown {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.discipline-fallback-alert {
+  margin-bottom: 12px;
+}
+.alert-inline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  flex-wrap: wrap;
 }
 .discipline-stats > div {
   display: flex;
@@ -6832,6 +6856,54 @@ button.discipline-pill.status-pill:hover {
 }
 .calendar-legend i.warn-dot {
   background: var(--yellow);
+}
+.calendar-day.review-fallback,
+.calendar-day.review-partial {
+  background: color-mix(in srgb, var(--muted) 9%, var(--panel)) !important;
+}
+.calendar-day.review-fallback > strong {
+  color: var(--yellow);
+}
+.calendar-day.review-partial > strong {
+  color: var(--muted);
+}
+.calendar-legend i.fallback-dot {
+  background: color-mix(in srgb, var(--muted) 38%, var(--panel));
+  border: 1px dashed var(--muted);
+}
+.critique-verdict-counts {
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.critique-fallback-alert {
+  margin-bottom: 12px;
+}
+.trade-hold-duration {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  color: var(--text-2) !important;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.trade-detail .exec-hold-line {
+  margin-top: 4px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--line);
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.trade-detail .exec-hold-line strong {
+  margin-left: 6px;
+  color: var(--text-strong) !important;
+  font:
+    650 12.5px/1.3 ui-monospace,
+    'PingFang SC',
+    monospace !important;
+  letter-spacing: 0;
 }
 .critique-day-summary {
   display: flex;

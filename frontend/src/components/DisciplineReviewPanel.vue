@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useMessage, useDialog } from 'naive-ui'
 import { api } from '../services/api'
 import { useJobsStore } from '../stores/jobs'
+import { formatHoldDuration } from '../lib/hold-duration'
 import DisciplineOverview from './DisciplineOverview.vue'
 import DisciplineCritiqueCalendar from './DisciplineCritiqueCalendar.vue'
 
@@ -33,6 +34,8 @@ interface DailySummary {
   max_loss_streak: number
   after_loss_lot_increase: number
   max_trades_60m: number
+  avg_hold_seconds?: number | null
+  min_hold_seconds?: number | null
 }
 interface ReviewProblem {
   title: string
@@ -77,6 +80,10 @@ interface ReviewData {
   note_url: string | null
   note_uploaded_at: string | null
   note_error: string | null
+  is_partial?: boolean
+  is_fallback?: boolean
+  ai_error?: string | null
+  verdict_counts?: { good: number; mixed: number; mistake: number; unclear: number }
   updated_at: string
 }
 interface ServiceHealth {
@@ -103,6 +110,8 @@ interface ContextPayload {
     summary: string
     model: string | null
     note_memo_id: string | null
+    is_partial?: boolean
+    is_fallback?: boolean
   }>
   config: { market: boolean; yaf_note: boolean }
 }
@@ -139,6 +148,18 @@ const review = computed(() => context.value?.review || null)
 const hasTrades = computed(() => trades.value.length > 0)
 const tradeMap = computed(() => new Map(trades.value.map((trade) => [trade.id, trade])))
 const recent = computed(() => context.value?.recent || [])
+const avgHoldText = computed(() => formatHoldDuration(summary.value?.avg_hold_seconds))
+const minHoldText = computed(() => formatHoldDuration(summary.value?.min_hold_seconds))
+function reviewTagType(item: ReviewData): 'success' | 'warning' | 'error' | 'default' {
+  if (item.is_fallback) return 'warning'
+  if (item.is_partial) return 'default'
+  return verdictType(item.verdict)
+}
+function reviewTagLabel(item: ReviewData): string {
+  if (item.is_fallback) return '规则兜底'
+  if (item.is_partial) return '部分指正'
+  return verdictLabel(item.verdict)
+}
 
 function servicePill(kind: 'market' | 'yaf_note') {
   const label = kind === 'yaf_note' ? '笔记' : '行情'
@@ -394,7 +415,7 @@ watch(date, () => void load())
             :disabled="loading || !hasTrades || !disciplineSettings.ai_review_enabled"
             @click="analyze()"
           >
-            {{ review ? '重新分析' : '分析这一天' }}
+            {{ review && !review.is_partial ? '重新分析' : '分析这一天' }}
           </n-button>
         </div>
         <p v-if="!disciplineSettings.ai_review_enabled" class="ai-disabled-hint">
@@ -443,6 +464,10 @@ watch(date, () => void load())
               <span>总手数</span><strong>{{ summary.total_lots }}</strong
               ><small>连亏 {{ summary.max_loss_streak }} 笔 · 亏后加码 {{ summary.after_loss_lot_increase }} 次</small>
             </div>
+            <div class="panel discipline-hold-card" title="按已出平仓时间的交易计算平均与最短持仓时长（精确到秒）">
+              <span>平均持仓时长</span><strong>{{ avgHoldText }}</strong
+              ><small :title="`最短持仓 ${minHoldText}`">最短 {{ minHoldText }}</small>
+            </div>
           </div>
         </template>
 
@@ -455,8 +480,8 @@ watch(date, () => void load())
           <div class="panel discipline-result-head">
             <div class="discipline-verdict">
               <div class="discipline-verdict-row">
-                <n-tag :type="verdictType(review.verdict)" size="medium" round :bordered="false">{{
-                  verdictLabel(review.verdict)
+                <n-tag :type="reviewTagType(review)" size="medium" round :bordered="false">{{
+                  reviewTagLabel(review)
                 }}</n-tag>
                 <a
                   v-if="review.note_url"
@@ -471,8 +496,16 @@ watch(date, () => void load())
                 <strong v-else>{{ date }} 纪律复盘</strong>
               </div>
               <small class="discipline-verdict-meta"
-                >{{ review.updated_at }} · {{ review.model || 'AI' }} · {{ review.data_source || '无行情数据' }}</small
+                >{{ review.updated_at }} · {{ review.is_fallback ? '本地规则统计（非 AI）' : review.model || 'AI' }} ·
+                {{ review.data_source || '无行情数据' }}</small
               >
+              <div v-if="review.verdict_counts && !review.is_partial && !review.is_fallback" class="verdict-breakdown">
+                逐笔分布：合规 {{ review.verdict_counts.good }} · 有瑕疵 {{ review.verdict_counts.mixed }} · 失误
+                {{ review.verdict_counts.mistake
+                }}<template v-if="review.verdict_counts.unclear">
+                  · 待核实 {{ review.verdict_counts.unclear }}</template
+                >
+              </div>
             </div>
             <div class="discipline-note-state">
               <template v-if="review.note_memo_id">
@@ -525,8 +558,36 @@ watch(date, () => void load())
             </ul>
           </div>
 
+          <n-alert
+            v-if="review.is_fallback"
+            type="warning"
+            :bordered="false"
+            class="discipline-fallback-alert"
+            title="本次 AI 未成功完成，以下不是 AI 评级"
+          >
+            <div class="alert-inline-row">
+              <span>
+                {{ review.ai_error || 'AI 接口超时或未返回有效内容' }}。当前展示本地规则统计供参考，未自动上传或覆盖 YAF
+                笔记。
+              </span>
+              <n-button size="small" type="warning" secondary :loading="analyzing" @click="analyze(true)">
+                重新 AI 分析
+              </n-button>
+            </div>
+          </n-alert>
+          <n-alert
+            v-else-if="review.is_partial"
+            type="info"
+            :bordered="false"
+            class="discipline-fallback-alert"
+            title="当前仅为单笔 AI 指正，尚未做整日评级"
+          >
+            已有
+            {{ review.review?.trades?.length || 0 }} 笔单笔点评。点击右上角「分析这一天」即可生成完整的整日纪律复盘。
+          </n-alert>
+
           <div class="panel discipline-summary">
-            <h3>今日结论</h3>
+            <h3>{{ review.is_fallback ? '规则统计概览' : '今日结论' }}</h3>
             <p>{{ review.review.summary }}</p>
             <div v-if="review.review.cooling_line" class="cooling-line">
               <span>降温提醒</span>
