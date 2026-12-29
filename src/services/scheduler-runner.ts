@@ -7,6 +7,7 @@ import { readDisciplineSettings } from './discipline-settings'
 import { readAiUsageSummary } from './ai-usage'
 import { appendInAppReminder } from './in-app-reminders'
 import { createMaintenanceJob, findActiveJobByDedupe } from './maintenance-jobs'
+import { dispatchPushEvent, executePushToChannels, readPushChannels, type PushDeliveryResult } from './push'
 
 /**
  * 由 routes/backups.ts 注入的备份执行闭包（避免 service <-> route 循环依赖）。
@@ -53,6 +54,67 @@ async function finalizeRun(
       )
       .bind(status, detailClean, run.scheduled_for, run.task_id)
   ])
+}
+
+async function pushStep(step: StepLike, label: string, fn: () => Promise<void>): Promise<void> {
+  try {
+    await stepDo(step, label, { retries: { limit: 1, delay: '2 seconds' }, timeout: '1 minute' }, async () => {
+      await fn()
+      return true
+    })
+  } catch (e) {
+    console.error('[scheduler-push-hook-error]', String((e as Error)?.message || e))
+  }
+}
+
+/** 定时备份成功结果推送（订阅了 backup 事件的启用渠道）。 */
+async function notifyScheduledBackupResult(
+  env: Bindings,
+  step: StepLike,
+  runId: string,
+  detail: string,
+  label: string
+): Promise<void> {
+  await pushStep(step, '定时备份-推送结果到Webhook', async () => {
+    await dispatchPushEvent(
+      env,
+      'backup',
+      {
+        title: '定时备份完成',
+        body: `${label}\n${detail}`,
+        level: 'success',
+        event: 'backup'
+      },
+      { dedupeKey: `sched:${runId}:backup-ok` }
+    )
+  })
+}
+
+/** 定时任务失败告警（优先发订阅 task_failed 的渠道；若为备份失败且无人订阅 task_failed，回退发给订阅 backup 的渠道）。 */
+async function notifyScheduledTaskFailure(
+  env: Bindings,
+  step: StepLike,
+  input: { runId: string; taskType: string; taskName: string; detail: string }
+): Promise<void> {
+  await pushStep(step, '定时任务-发送失败告警Webhook', async () => {
+    const all = (await readPushChannels(env.DB, env.CONFIG_ENCRYPTION_KEY || '')).filter((c) => c.enabled)
+    let targets = all.filter((c) => (c.events || []).includes('task_failed'))
+    if (!targets.length && input.taskType === 'backup') {
+      targets = all.filter((c) => (c.events || []).includes('backup'))
+    }
+    if (!targets.length) return
+    await executePushToChannels(
+      env,
+      targets,
+      {
+        title: `定时任务失败告警：${input.taskName}`.slice(0, 120),
+        body: input.detail.slice(0, 600),
+        level: 'error',
+        event: 'task_failed'
+      },
+      { eventKey: 'task_failed', dedupeKey: `sched:${input.runId}:failed` }
+    )
+  })
 }
 
 /**
@@ -122,6 +184,7 @@ export async function executeScheduledTaskRun(
           detail
         )
       )
+      await notifyScheduledBackupResult(env, step, runId, detail, String((result as any).label || labelPrefix))
       return { status: 'completed', detail }
     }
 
@@ -302,11 +365,36 @@ export async function executeScheduledTaskRun(
         }
       }
 
+      // 统一消息推送中心渠道：指定 push_channel_ids 时发给指定渠道；否则发给订阅了「定时提醒」事件的启用渠道。
+      const selectedChannelIds = Array.isArray(params.push_channel_ids)
+        ? (params.push_channel_ids as unknown[]).map((x) => String(x || '')).filter(Boolean)
+        : []
+      let pushResults: PushDeliveryResult[] = []
+      await stepDo(
+        step,
+        '定时提醒-推送消息中心渠道',
+        { retries: { limit: 1, delay: '2 seconds' }, timeout: '2 minutes' },
+        async () => {
+          pushResults = await dispatchPushEvent(
+            env,
+            'reminder',
+            { title, body, level: 'info', event: 'reminder' },
+            { channelIds: selectedChannelIds.length ? selectedChannelIds : undefined, dedupeKey: `reminder:${runId}` }
+          )
+          return true
+        }
+      )
+      for (const r of pushResults) {
+        if (r.ok) channelNotes.push(`推送渠道「${r.channel_name}」成功${r.skipped ? '（已送达去重）' : ''}`)
+        else channelNotes.push(`推送渠道「${r.channel_name}」失败：${(r.error || '').slice(0, 60)}`)
+      }
+
       // 外部推送若全部失败（且用户勾选了外部渠道），状态标 failed 方便一眼发现，但站内提醒已留存。
-      const externalRequested = Boolean(params.notify_telegram || params.webhook_url)
+      const externalRequested = Boolean(params.notify_telegram || params.webhook_url || pushResults.length > 0)
       const externalOk =
         (!params.notify_telegram || channelNotes.some((n) => n === 'Telegram 推送成功')) &&
-        (!params.webhook_url || channelNotes.some((n) => n.startsWith('Webhook 推送成功')))
+        (!params.webhook_url || channelNotes.some((n) => n.startsWith('Webhook 推送成功'))) &&
+        (pushResults.length === 0 || pushResults.every((r) => r.ok))
       const status = externalRequested && !externalOk ? 'failed' : 'completed'
       const detail = `${beijingNow} ｜ ${channelNotes.join('；')}`
 
@@ -339,6 +427,12 @@ export async function executeScheduledTaskRun(
     } catch {
       /* 兜底落库失败不再抛出 */
     }
+    await notifyScheduledTaskFailure(env, step, {
+      runId,
+      taskType: String(type || run.task_type || ''),
+      taskName: String(name || run.task_name || '定时任务'),
+      detail
+    })
     return { status: 'failed', detail }
   }
 }

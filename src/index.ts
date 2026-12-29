@@ -3,6 +3,7 @@ import { runSchedulerTick } from './services/scheduler'
 import { getSchedulerBackupRunner } from './routes/backups'
 import { registerAiModelRoutes } from './routes/ai-models'
 import { registerSchedulerRoutes } from './routes/scheduler'
+import { registerPushRoutes } from './routes/push'
 import type { AppEnv, Bindings } from './app-types'
 import { d1SessionConstraint, sessionBackedDatabase } from './lib/d1-session'
 import { registerSecurityMiddleware } from './middleware/security'
@@ -49,6 +50,7 @@ registerMarketRoutes(app)
 registerCurrencyRoutes(app)
 registerAiModelRoutes(app)
 registerSchedulerRoutes(app)
+registerPushRoutes(app)
 
 export default {
   async fetch(request: Request, env: Bindings, ctx: ExecutionContext) {

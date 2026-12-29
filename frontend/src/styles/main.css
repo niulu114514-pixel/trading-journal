@@ -7969,3 +7969,11 @@ button.discipline-pill.status-pill:hover {
 .scheduler-settings-link:hover {
   text-decoration: underline;
 }
+
+.push-inline-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+.push-inline-link:hover {
+  text-decoration: underline;
+}

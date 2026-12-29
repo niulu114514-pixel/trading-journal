@@ -118,7 +118,14 @@ export function normalizeTaskParams(
         .slice(0, 100) || name,
     body: String(p.body || '').slice(0, 1000),
     notify_telegram: Boolean(p.notify_telegram),
-    webhook_url: webhookUrl
+    webhook_url: webhookUrl,
+    push_channel_ids: Array.isArray(p.push_channel_ids)
+      ? [
+          ...new Set(
+            p.push_channel_ids.map((x) => String(x || '').trim()).filter((x) => /^[a-zA-Z0-9_-]{1,80}$/.test(x))
+          )
+        ].slice(0, 20)
+      : []
   }
 }
 

@@ -91,8 +91,22 @@ const form = reactive({
   title: '',
   body: '',
   notify_telegram: false,
-  webhook_url: ''
+  webhook_url: '',
+  push_channel_ids: [] as string[]
 })
+
+const pushChannels = ref<Array<{ id: string; name: string; enabled: boolean }>>([])
+const pushChannelOptions = computed(() =>
+  pushChannels.value.filter((c) => c.enabled).map((c) => ({ label: c.name, value: c.id }))
+)
+async function loadPushChannels() {
+  try {
+    const data = await api.get<{ channels: Array<{ id: string; name: string; enabled: boolean }> }>('/push/settings')
+    pushChannels.value = data.channels || []
+  } catch {
+    pushChannels.value = []
+  }
+}
 
 const customCron = ref(false)
 const preset = ref<'daily' | 'workday' | 'weekly' | 'monthly'>('daily')
@@ -243,6 +257,8 @@ function openCreate(type: TaskType) {
   form.body = ''
   form.notify_telegram = false
   form.webhook_url = ''
+  form.push_channel_ids = []
+  void loadPushChannels()
   customCron.value = false
   preset.value = 'daily'
   timeStr.value = def.time
@@ -273,6 +289,8 @@ function openEdit(task: ScheduledTask) {
   form.body = String(p.body || '')
   form.notify_telegram = Boolean(p.notify_telegram)
   form.webhook_url = String(p.webhook_url || '')
+  form.push_channel_ids = Array.isArray(p.push_channel_ids) ? (p.push_channel_ids as unknown[]).map(String) : []
+  void loadPushChannels()
   applyCronToPreset(form.cron_expr)
   runAtLocal.value =
     toLocalInputFromEpoch(task.run_at) || new Date(Date.now() + 8 * 3600_000 + 2 * 3600_000).toISOString().slice(0, 16)
@@ -350,6 +368,7 @@ function buildPayload(): Record<string, unknown> {
     params.body = form.body
     params.notify_telegram = Boolean(form.notify_telegram)
     params.webhook_url = form.webhook_url.trim()
+    params.push_channel_ids = [...form.push_channel_ids]
   }
   const body: Record<string, unknown> = {
     name: form.name.trim(),
@@ -842,6 +861,22 @@ onUnmounted(() => {
             </div>
             <n-form-item label="自定义 Webhook 地址（可选，http/https POST JSON）">
               <n-input v-model:value="form.webhook_url" placeholder="https://example.com/webhook（留空不推送）" />
+            </n-form-item>
+            <n-form-item label="推送到消息推送渠道（支持自定义请求头与 Body 模板）">
+              <div class="w-full">
+                <n-select
+                  v-model:value="form.push_channel_ids"
+                  multiple
+                  clearable
+                  class="reminder-push-channels-select"
+                  :options="pushChannelOptions"
+                  placeholder="不选则推给「消息推送」中订阅了定时提醒的启用渠道"
+                />
+                <small class="field-hint"
+                  >未选择时按订阅规则自动分发；需要多平台模板请到
+                  <router-link class="push-inline-link" to="/settings/push">设置 → 消息推送</router-link> 配置。
+                </small>
+              </div>
             </n-form-item>
           </template>
         </div>

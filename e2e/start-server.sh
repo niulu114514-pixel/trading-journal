@@ -32,7 +32,7 @@ if [ "${E2E_SKIP_BUILD:-0}" != "1" ]; then
 fi
 
 # 直接调用 node 入口，不经过多层 pnpm exec 包装，确保退出时子进程能被完整回收。
-WRANGLER=(node ./node_modules/wrangler/bin/wrangler.js)
+WRANGLER=(node --import "$(pwd)/e2e/wrangler-loopback-guard.mjs" ./node_modules/wrangler/bin/wrangler.js)
 
 "${WRANGLER[@]}" d1 execute trading-journal-db --local --persist-to "$DATA_DIR" --file=./schema.sql
 "${WRANGLER[@]}" d1 migrations apply trading-journal-db --local --persist-to "$DATA_DIR"

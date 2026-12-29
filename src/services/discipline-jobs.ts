@@ -34,6 +34,7 @@ import {
 } from '../lib/discipline-rules'
 import { callCustomOpenAiChat, DEFAULT_CUSTOM_AI_SETTINGS, readCustomAiSettings } from './custom-ai'
 import { estimateTokensFromText } from './ai-usage'
+import { dispatchPushEvent } from './push'
 import {
   buildDaySummaryPrompt,
   buildTradeBatchPrompt,
@@ -982,7 +983,66 @@ export async function runDayReview(
   )
 
   await finishJob(env, hooks, outcome.compact)
+  // 推送复盘结果到订阅了「AI 复盘完成」的自定义 Webhook 渠道（独立 Workflow step，失败不影响复盘结果）
+  await runStep(
+    hooks.step,
+    '复盘4-推送结果到Webhook渠道',
+    { retries: { limit: 1, delay: '2 seconds' }, timeout: '1 minute' },
+    async () => {
+      await sendReviewCompletedPush(env, date, outcome.full, prepared.summary)
+      return true
+    }
+  )
   return outcome.full
+}
+
+/** AI 日评完成自动推送（内部完全容错，绝不影响复盘落库与返回；dedupeKey 防 Workflow 重试重复推送）。 */
+export async function sendReviewCompletedPush(
+  env: Bindings,
+  date: string,
+  full: Record<string, any>,
+  stats: { net?: number; win_rate?: number; total?: number }
+): Promise<void> {
+  try {
+    const verdictLabel = full.is_fallback
+      ? '规则兜底（非 AI 评级）'
+      : String(full.verdict || full.review?.verdict || '—')
+    const items: Array<{ verdict?: string }> = Array.isArray(full.review?.trades) ? full.review.trades : []
+    const cnt = (v: string) => items.filter((t) => t.verdict === v).length
+    const lines: string[] = []
+    if (typeof stats?.net === 'number') {
+      lines.push(
+        `净盈亏：${stats.net >= 0 ? '+' : ''}${Number(stats.net).toFixed(2)} USD ｜ 胜率 ${Number(stats.win_rate ?? 0).toFixed(1)}% ｜ ${stats.total ?? 0} 笔`
+      )
+    }
+    if (items.length) {
+      lines.push(
+        `逐笔判定：合规 ${cnt('good')} · 有瑕疵 ${cnt('mixed')} · 失误 ${cnt('mistake')} · 数据不足 ${cnt('unclear')}`
+      )
+    }
+    const summaryText = String(full.review?.summary || full.summary || '').trim()
+    if (summaryText) lines.push(`今日结论：${summaryText.slice(0, 220)}`)
+    const rules = Array.isArray(full.review?.tomorrow_rules) ? full.review.tomorrow_rules.slice(0, 3) : []
+    if (rules.length) {
+      lines.push('明日规则：')
+      rules.forEach((r: unknown, i: number) => lines.push(`${i + 1}. ${String(r).slice(0, 100)}`))
+    }
+    await dispatchPushEvent(
+      env,
+      'review',
+      {
+        title: `纪律复盘 ${date}：${verdictLabel}`,
+        body: lines.join('\n'),
+        level: full.is_fallback || verdictLabel === '较差' ? 'warning' : verdictLabel === '合规' ? 'success' : 'info',
+        event: 'review'
+      },
+      {
+        dedupeKey: `review:${date}:${String(full.updated_at || '')}:${items.length}:${full.model || ''}`
+      }
+    )
+  } catch (e) {
+    console.error('[review-push-error]', String((e as Error)?.message || e))
+  }
 }
 
 /** 单笔交易 AI 立即分析：只更新该笔逐笔指正，不触碰 YAF 笔记。 */

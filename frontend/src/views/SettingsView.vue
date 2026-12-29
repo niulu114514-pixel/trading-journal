@@ -7,6 +7,7 @@ import DisciplineSettingsPanel from '../components/DisciplineSettingsPanel.vue'
 import CurrencySettingsPanel from '../components/CurrencySettingsPanel.vue'
 import AiModelsSettingsPanel from '../components/AiModelsSettingsPanel.vue'
 import SchedulerSettingsPanel from '../components/SchedulerSettingsPanel.vue'
+import PushSettingsPanel from '../components/PushSettingsPanel.vue'
 import { api } from '../services/api'
 import { useTheme, type ThemeMode } from '../stores/theme'
 import { useAuthStore } from '../stores/auth'
@@ -63,6 +64,7 @@ const detailMeta: Record<string, { label: string; hint: string }> = {
   discipline: { label: '纪律复盘', hint: 'AI 使用额度、功能开关与页面模块显示' },
   'ai-models': { label: 'AI 模型接口', hint: '自定义 OpenAI 兼容接口与模型来源选择' },
   scheduler: { label: '定时任务与提醒', hint: '单 Cron 多任务：定时备份、AI 复盘与提醒' },
+  push: { label: '消息推送', hint: '自定义 Webhook 推送渠道与自动通知' },
   storage: { label: '图片存储', hint: '图片保存策略与 Telegram 备份设置' },
   appearance: { label: '外观', hint: '选择浅色、深色或跟随系统' },
   backup: { label: '数据备份', hint: '创建、导出、导入与恢复完整备份' },
@@ -75,7 +77,8 @@ const detailIcons: Record<string, string> = {
   appearance: '◐',
   storage: '▧',
   'ai-models': 'AI',
-  scheduler: '⏰'
+  scheduler: '⏰',
+  push: '⇪'
 }
 const groups = [
   {
@@ -87,8 +90,8 @@ const groups = [
   {
     key: 'system',
     title: '系统',
-    hint: '应用基础设置、币种汇率、AI 模型、纪律复盘与图片存储',
-    items: ['system', 'currency', 'discipline', 'ai-models', 'storage', 'appearance']
+    hint: '应用基础设置、币种汇率、AI 模型、消息推送、纪律复盘与图片存储',
+    items: ['system', 'currency', 'discipline', 'ai-models', 'push', 'storage', 'appearance']
   },
   { key: 'data', title: '数据', hint: '完整备份、定时任务与导入恢复', items: ['backup', 'scheduler'] },
   { key: 'account', title: '账户', hint: '登录密码与安全', items: ['account'] }
@@ -697,6 +700,8 @@ onBeforeUnmount(() => {
 
           <!-- 定时任务与提醒 -->
           <SchedulerSettingsPanel v-else-if="active === 'scheduler'" />
+
+          <PushSettingsPanel v-else-if="active === 'push'" />
 
           <!-- 纪律复盘设置 -->
           <DisciplineSettingsPanel v-else-if="active === 'discipline'" />
