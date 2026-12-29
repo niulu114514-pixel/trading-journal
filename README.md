@@ -11,7 +11,7 @@
 ## 分支
 
 - `main`：网页版（当前线上版本）。
-- `android-app`：原生安卓 App 源码，说明见该分支 README。
+- `android-app`：原生安卓 App 源码，说明见该分支 README（未成品）。
 - `archive/mindmap-rules`：归档分支，保留已移除的脑图与交易规则功能，不再跟随主线更新；不能直接连接当前线上数据库。
 
 ## 界面与功能预览
